@@ -1,0 +1,183 @@
+// tick.ts — 每日步进、每周世界层、快进（advance）与重放（replay）。
+//
+// 游戏模式、推演模式、离线推进和自动玩家都调用这里的同一个 stepDayInPlace（硬规则 3）。
+//
+// 【每日固定模块顺序】（不要调换；新模块只能插在文档写明的位置，并更新这张表）
+//    0  economy.beginDayEconomy   清当天账，按月/年滚账
+//    1  events.stepEvents         排程：董事会、租约到期、世界线事件、模型发布 → 可能开决策
+//    2  companies.stepCompanies   汽车/储能/Robotaxi、Starlink、Optimus、Neuralink、Boring 的经营现金流；合并审查期
+//    3  projects.stepProjects     拨款、推进、完工（写 completedToday）、承诺到期 → 信誉
+//    4  chips.stepChips           外购到货、Terafab 产出
+//    5  ground.stepGround         并网排队、新机房、装芯片
+//    6  launch.stepLaunch         飞行、复用、加注；写 launch.today（读昨天收盘的 orbital.manifest）
+//    7  orbital.stepOrbital       入轨记账、退化、造星进 manifest
+//    8  compute.stepCompute       算力合计与三分、租金、服务收入
+//    9  research.stepResearch     Grok：训练算力 → G_p、扩散、反超
+//   10  economy.stepEconomy       利息、融资、关联交易、市值、资金压力
+//   11  phases.stepPhases         阶段门槛
+//   12  （每 7 天）世界层 stepWorldInPlace，WorldExo 带上玩家的在轨算力和 Grok 的 G
+//   13  day += 1；history.recordHistory；（可选）invariants.checkInvariants
+//
+// 一天内开出的决策不会打断当天剩下的模块；它阻塞的是下一天的开始（stepDayInPlace 在 pending 时拒绝推进）。
+//
+// 性能：热路径不分配内存（模块各自遵守；世界层读数每周分配一次）。目标每天远低于 50 微秒。
+
+import { POLICY_INTERVAL_DAYS } from '../data/balance';
+import { P0_GW, W_PER_GW } from '../data/priors';
+import { START } from '../data/start2027';
+import { observeWorld, stepWorldInPlace, type StepOptions, type WorldExo } from './world';
+import { beginDayEconomy, stepEconomy } from './economy';
+import { stepEvents } from './events';
+import { stepCompanies } from './companies';
+import { stepProjects } from './projects';
+import { stepChips } from './chips';
+import { stepGround } from './ground';
+import { stepLaunch } from './launch';
+import { stepOrbital } from './orbital';
+import { stepCompute } from './compute';
+import { stepResearch } from './research';
+import { stepPhases } from './phases';
+import { recordHistory } from './history';
+import { checkInvariants } from './invariants';
+import { isWorldStepDay } from './calendar';
+import { applyAction, type ActionLogEntry, type ActionResult } from './actions';
+import { cloneState, toReading, type GameState } from './state';
+import type { Policy } from './policy';
+
+export interface StepContext {
+  /** 每天结束时检查不变量（测试打开；游戏和平衡测试可关掉省时间）。 */
+  checkInvariants: boolean;
+  /** 世界层选项（推演模式的 noPowerCap 等）；默认不传。 */
+  worldOpts?: StepOptions;
+}
+
+export const DEFAULT_STEP_CONTEXT: StepContext = { checkInvariants: false };
+
+/** 世界层 2027 年初的物理算力 C0，FLOP/s = 起点 AI 用电 × 起点每瓦算力（WorldExo.extraComputeRel 的单位）。 */
+export const WORLD_C0_FLOPS = P0_GW * W_PER_GW * START.engineering.chipEfficiencyH100.value;
+
+/** 世界层外部输入的共用对象（不分配）。 */
+const EXO: WorldExo = { extraComputeRel: 0, frontierG: null };
+
+export class TimeBlockedError extends Error {
+  constructor(decisionId: string) { super(`有待决事件 ${decisionId}，时间不能推进`); this.name = 'TimeBlockedError'; }
+}
+
+/** 推进世界层一周（只由 stepDayInPlace 调用）。 */
+function stepWorldWeek(s: GameState, ctx: StepContext): void {
+  EXO.extraComputeRel = s.orbital.metrics.flops / WORLD_C0_FLOPS;
+  EXO.frontierG = s.grok.G;
+  stepWorldInPlace(s.world.state, s.world.params, EXO, ctx.worldOpts);
+  s.world.steps++;
+  s.world.reading = toReading(observeWorld(s.world.state, s.world.params, EXO, ctx.worldOpts), s.world.reading.G);
+}
+
+/** 原地推进一天。有待决决策时抛 TimeBlockedError（时间不走）。 */
+export function stepDayInPlace(s: GameState, ctx: StepContext = DEFAULT_STEP_CONTEXT): void {
+  if (s.events.pending !== null) throw new TimeBlockedError(s.events.pending.id);
+  beginDayEconomy(s);
+  stepEvents(s);
+  stepCompanies(s);
+  stepProjects(s);
+  stepChips(s);
+  stepGround(s);
+  stepLaunch(s);
+  stepOrbital(s);
+  stepCompute(s);
+  stepResearch(s);
+  stepEconomy(s);
+  stepPhases(s);
+  if (isWorldStepDay(s.day)) stepWorldWeek(s, ctx);
+  s.day++;
+  s.stats.daysStepped++;
+  recordHistory(s);
+  if (ctx.checkInvariants) checkInvariants(s);
+}
+
+/** 纯函数版：拷贝后推进一天，原状态不变。 */
+export function step(s: GameState, ctx: StepContext = DEFAULT_STEP_CONTEXT): GameState {
+  const next = cloneState(s);
+  stepDayInPlace(next, ctx);
+  return next;
+}
+
+// ============================================================================
+// 快进
+// ============================================================================
+
+export interface AdvanceOptions {
+  /** 决策和日常操作由谁来做；不给则遇到决策就停。 */
+  policy?: Policy;
+  /** 成功应用的行动追加到这里（回放用）。 */
+  log?: ActionLogEntry[];
+  ctx?: StepContext;
+  /** 进入这个阶段时停下（例如 2 = 阶段一完成）。 */
+  stopAtPhase?: number;
+  /** 策略的询问间隔，天；默认 POLICY_INTERVAL_DAYS。 */
+  policyIntervalDays?: number;
+}
+
+export type StopReason = 'days' | 'decision' | 'phase' | 'policyError';
+
+export interface AdvanceResult {
+  daysStepped: number;
+  stoppedBy: StopReason;
+  /** stoppedBy = 'policyError' 时，被拒绝的行动和原因。 */
+  rejected?: { action: unknown; result: ActionResult };
+}
+
+/** 一天之内为了答完连环决策最多询问策略几次。 */
+const MAX_POLICY_ROUNDS_PER_DAY = 16;
+
+/**
+ * 原地快进最多 days 天。每天开始时：若有待决决策或到了询问日，询问策略并应用它返回的行动（成功的记进 log）；
+ * 若仍有待决决策则停下（stoppedBy = 'decision'）。自动玩家、离线推进（M3：到下一个需要拍板的事件为止）都用它。
+ * 策略返回的行动被拒绝时：决策回答被拒绝 → 停下（'policyError'）；其他行动被拒绝 → 忽略，继续。
+ */
+export function advance(s: GameState, days: number, opts: AdvanceOptions = {}): AdvanceResult {
+  const ctx = opts.ctx ?? DEFAULT_STEP_CONTEXT;
+  const interval = opts.policyIntervalDays ?? POLICY_INTERVAL_DAYS;
+  const policy = opts.policy;
+  let n = 0;
+  while (n < days) {
+    if (policy) {
+      let rounds = 0;
+      const due = s.day % interval === 0;
+      while ((due && rounds === 0) || (s.events.pending !== null && rounds < MAX_POLICY_ROUNDS_PER_DAY)) {
+        const pendingBefore = s.events.pending?.id ?? null;
+        const actions = policy(s);
+        rounds++;
+        for (const a of actions) {
+          const r = applyAction(s, a);
+          if (r.ok) opts.log?.push({ day: s.day, action: a });
+          else if (a.type === 'answerDecision') return { daysStepped: n, stoppedBy: 'policyError', rejected: { action: a, result: r } };
+        }
+        if (s.events.pending !== null && s.events.pending.id === pendingBefore) break; // 策略没有回答，别空转
+      }
+    }
+    if (s.events.pending !== null) return { daysStepped: n, stoppedBy: 'decision' };
+    stepDayInPlace(s, ctx);
+    n++;
+    if (opts.stopAtPhase !== undefined && s.phase.current >= opts.stopAtPhase) return { daysStepped: n, stoppedBy: 'phase' };
+  }
+  return { daysStepped: n, stoppedBy: 'days' };
+}
+
+/**
+ * 重放：从初始状态（会被拷贝，不改）出发，按日志在每天开始时应用行动，推进到 toDay。
+ * 日志里的行动必须全部成功、并且能解开每个决策，否则抛错（日志与初始状态不匹配）。
+ */
+export function replay(initial: GameState, log: readonly ActionLogEntry[], toDay: number, ctx: StepContext = DEFAULT_STEP_CONTEXT): GameState {
+  const s = cloneState(initial);
+  let i = 0;
+  while (s.day < toDay) {
+    while (i < log.length && log[i].day === s.day) {
+      const r = applyAction(s, log[i].action);
+      if (!r.ok) throw new Error(`replay: 第 ${s.day} 天的行动被拒绝：${r.message}`);
+      i++;
+    }
+    if (i < log.length && log[i].day < s.day) throw new Error('replay: 日志没有按日期排序');
+    stepDayInPlace(s, ctx);
+  }
+  return s;
+}

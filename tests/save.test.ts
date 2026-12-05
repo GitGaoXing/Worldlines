@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import { createInitialState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
+import { advance } from '../src/sim/tick';
+import { defaultPolicy } from '../src/sim/policy';
+import { deserializeState, exportString, importString, migrate, serializeState, SAVE_FORMAT, type Migration } from '../src/save/codec';
+import { createSaveManager, type KeyValueStorage } from '../src/save/storage';
+import { DAYS_PER_YEAR } from '../src/data/balance';
+
+function played(days: number): GameState {
+  const s = createInitialState(42);
+  advance(s, days, { policy: defaultPolicy });
+  return s;
+}
+
+class MemoryStorage implements KeyValueStorage {
+  private m = new Map<string, string>();
+  getItem(k: string): string | null { return this.m.has(k) ? this.m.get(k)! : null; }
+  setItem(k: string, v: string): void { this.m.set(k, v); }
+  removeItem(k: string): void { this.m.delete(k); }
+  key(i: number): string | null { return [...this.m.keys()][i] ?? null; }
+  get length(): number { return this.m.size; }
+}
+
+describe('存档编解码', () => {
+  it('序列化往返不变', () => {
+    const s = played(200);
+    const r = deserializeState(serializeState(s));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.state).toEqual(s);
+      expect(JSON.stringify(r.state)).toBe(JSON.stringify(s));
+      expect(r.migratedFrom).toBeNull();
+    }
+  });
+
+  it('导出字符串往返不变（含中文日志）', () => {
+    const s = played(10);
+    expect(s.events.log.length).toBeGreaterThan(0);
+    const r = importString(exportString(s));
+    expect(r.ok && JSON.stringify(r.state)).toBe(JSON.stringify(s));
+  });
+
+  it('迁移：旧版本逐版升级（用一张假的迁移表）', () => {
+    const s = played(5);
+    // 假设第 0 版没有 stats 字段，0 → 1 的迁移补上。
+    const old = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
+    delete old.stats;
+    old.schema = 0;
+    const migrations: Record<number, Migration> = { 0: (o) => ({ ...o, stats: { daysStepped: 5, actionsApplied: 1, decisionsAnswered: 1 } }) };
+    const text = JSON.stringify({ format: SAVE_FORMAT, schema: 0, state: old });
+    const r = deserializeState(text, { target: 1, migrations });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.migratedFrom).toBe(0);
+      expect(r.state.schema).toBe(1);
+      expect(r.state.stats.daysStepped).toBe(5);
+    }
+    expect(() => migrate(old, 0, 2, migrations)).toThrow(/第 1 版到第 2 版/);
+  });
+
+  it('拒绝坏存档和更新版本的存档', () => {
+    expect(deserializeState('not json').ok).toBe(false);
+    expect(deserializeState(JSON.stringify({ format: 'other', schema: 1, state: {} })).ok).toBe(false);
+    const r = deserializeState(JSON.stringify({ format: SAVE_FORMAT, schema: SCHEMA_VERSION + 1, state: {} }));
+    expect(r.ok).toBe(false);
+    expect(importString('%%%').ok).toBe(false);
+  });
+});
+
+describe('浏览器存档适配层（内存 storage）', () => {
+  it('保存、读取、按年留检查点、清除', () => {
+    const storage = new MemoryStorage();
+    let state: GameState | null = createInitialState(7);
+    advance(state, 3, { policy: defaultPolicy });
+    const saves = createSaveManager({ getState: () => state, storage, now: () => 1234 });
+    expect(saves.saveNow()).toEqual({ ok: true });
+    expect(saves.savedAt()).toBe(1234);
+    advance(state, DAYS_PER_YEAR, { policy: defaultPolicy });
+    saves.saveNow();
+    expect(saves.listCheckpoints().map((c) => c.year)).toEqual([2027, 2028]);
+    const cur = saves.loadCurrent();
+    expect(cur.ok && cur.state.day).toBe(state.day);
+    const cp = saves.loadCheckpoint(2027);
+    expect(cp.ok && cp.state.day).toBe(3);
+    expect(saves.importString(saves.exportCurrent()!).ok).toBe(true);
+    saves.clear();
+    expect(saves.loadCurrent().ok).toBe(false);
+    state = null;
+    expect(saves.saveNow().ok).toBe(false);
+  });
+});

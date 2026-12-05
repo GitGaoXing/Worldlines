@@ -14,7 +14,7 @@
 - `npm test`：Vitest 全部测试。`npm run typecheck`：`tsc --noEmit`。
 - `npm run forecast -- [条数] [种子] [--json 文件]`：无头推演。
 - `npm run check:forecast`：与 `prototype/forecast_v1.json` 逐键比较。`npm run check:calibrate`：观测加权对照原型的路标分组表。
-- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。
+- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run simulate`：无头平衡模拟（自动玩家）。
 - `npm run dev`：开发服务器。`npm run build`：构建。
 
 ## 硬规则
