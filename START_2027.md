@@ -1,0 +1,88 @@
+# 2027 起点
+
+游戏和推演都从 2027 年 1 月 1 日开始；下面是起点取值，每个数字带日期和来源，实现时写进 `src/data/start2027.ts`。
+
+## 集团家底
+
+2026 年 12 月初能查到的数据。游戏从 2027-01-01 开始，起点状态直接取这些值；“游戏初值”一栏是要写进 `start2027.ts` 的数，现实值有区间或口径冲突时取保守一侧。
+
+**Tesla**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 现金 | 现金与投资 454 亿美元，另有 300 亿美元未动用授信（2026-09-30） | 450 亿美元 | [Electrek](https://electrek.co/2026/10/22/tesla-cuts-2026-capex-guidance-q3-cash-flow/) |
+| 营收与现金流 | 2026 年前三季度营收 787 亿美元，自由现金流 18.8 亿，资本开支 130 亿；全年资本开支指引约 200 亿 | 年营收 1,050 亿，自由现金流 25 亿 | [Q3 2026 股东信](https://www.sec.gov/Archives/edgar/data/1318605/000162828026066738/exhibit9914.htm) |
+| 汽车交付 | 2025 年 163.6 万辆；2026 年前三季度 132.5 万辆 | 年 185 万辆 | [Electrek](https://electrek.co/2026/01/02/tesla-tsla-releases-q4-delivery-results/)、Q3 股东信 |
+| 储能部署 | 2025 年 46.7 GWh；2026 年前三季度 36.0 GWh | 年 50 GWh | Q3 股东信 |
+| Robotaxi | 8 个城市无人监督运营；得州登记 1,107 辆 Cybercab 和 734 辆 Model Y（2026-11-26） | 车队 1,800 辆 | [Electrek](https://electrek.co/2026/11/09/tesla-robotaxi-san-antonio-launch-geofence/)、[Tesla North](https://teslanorth.com/2026/11/30/kimbal-musk-tesla-robotaxi-fleet-austin-dallas) |
+| Cybercab 产线 | 2026 年 4 月在得州投产，设计产能超过 12.5 万辆/年；实际约 150 辆/周，是推算值 | 年产 8,000 辆，可扩产 | [Electrek](https://electrek.co/2026/04/23/tesla-cybercab-production-starts-no-nhtsa-2500-vehicle-cap/) |
+| FSD | 活跃订阅 174 万（2026 年 Q3） | 180 万 | Q3 股东信 |
+| Optimus | 2026-10-21 宣布在 Fremont 进入“早期生产”；周产量没有官方数字，非官方估计为数百台；对外交付目标在 2027 年底 | 年产 2 万台，灵巧手和泛化能力待研究解锁 | [Electrek](https://electrek.co/2026/09/25/tesla-optimus-production-ramp-hands-ai-generalization-problems/) |
+| Terafab | 2026-03-21 宣布，目前仍是框架协议；试产线在 Giga Texas，主厂址在得州 Grimes 县；测试芯片约 2027 年年中，量产约 2028 年 Q3 | 未建成，可立项，建设期 18–30 个月 | [Electrek](https://electrek.co/2026/03/22/tesla-spacex-terafab-chip-factory-ai-desperation/)、[Electrek](https://electrek.co/2026/12/02/tesla-spacex-terafab-merger-delay-asml-intel/)、[得州州长办公室](https://gov.texas.gov/news/post/governor-abbott-announces-spacex-expansion-in-grimes-county) |
+| 市值与薪酬方案 | 市值约 1.58 万亿美元（2026-11-27）；2025 年薪酬方案共 12 档，第一档的市值门槛是 2.0 万亿，目前一档都没有解锁 | 同现实值 | [SEC 委托书](https://www.sec.gov/Archives/edgar/data/1318605/000110465925087598/tm252289-4_pre14a.htm) |
+
+**SpaceX（2026 年 2 月收购 xAI，6 月上市）**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 上市与市值 | 2026-06-11 以每股 135 美元定价，募资 750 亿美元；市值 1.79 万亿美元（2026-12-04） | 同现实值 | [The Star](https://www.thestar.com.my/tech/tech-news/2026/06/12/musk039s-spacex-raises-75-billion-in-largest-ipo-ever)、[Stock Analysis](https://stockanalysis.com/stocks/spcx/) |
+| 营收与投入 | 2026 年 Q1–Q3 营收 46.9、78、146 亿美元；Q3 里 AI 板块营收 75.6 亿，资本开支 164 亿 | 年化营收 600 亿，AI 资本开支每月 55 亿 | [10-Q](https://www.sec.gov/Archives/edgar/data/1181412/000162828026066880/spcx-20260930.htm) |
+| Starlink | 用户 1,360 万，每户月均 69 美元（2026-09-30）；在轨 11,179 颗，其中 9,278 颗在运行 | 同现实值 | [Q3 电话会](https://s21.q4cdn.com/184289198/files/content_files/SpaceX-Third-Quarter-2026-Webcast-Transcript.pdf)、[McDowell](https://planet4589.org/space/con/star/stats.html) |
+| Falcon | 2025 年发射 165 次，2026 年到 12 月 4 日 129 次；Falcon 9 报价 7,400 万美元 | 年 150 次，内部成本约 1,500 美元/kg | [Wikipedia](https://en.wikipedia.org/wiki/Falcon_9) |
+| Starship | 累计 15 次综合飞行，2026 年 4 次，全部是 V3；2026-09-28 首次入轨并部署 26 颗 Starlink V3；2026-11-14 首次用塔臂接住飞船；还没有飞船复飞，也没有做过在轨加注；实际节奏是 7–9 周一飞 | 1 个发射台，年 6 次，每次约 1 亿美元（约 1,000 美元/kg），复用和加注待解锁 | [Wikipedia](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[Spaceflight Now](https://spaceflightnow.com/2026/09/28/starship-returns-to-earth-rocket-splashes-down-north-of-hawaii-after-three-hour-flight/)、[Al Jazeera](https://www.aljazeera.com/news/2026/11/15/almost-magic-as-spacex-craft-caught-mid-air-why-it-matters) |
+| 算力 | 铭牌 1.7 GW（2026-09-30），一年前是 0.6 GW；Colossus 2 约 148 万 H100 当量 | 1.7 GW | 10-Q、[Epoch](https://epoch.ai/data/ai-data-centers/directory/colossus-2) |
+| 算力出租 | Anthropic 每月付 12.5 亿美元，到 2029 年 5 月；Google 每月付 9.2 亿美元，2026-10 到 2029-06 | 年租金 260 亿美元，占用约三成算力 | [S-1/A](https://www.sec.gov/Archives/edgar/data/1181412/000162828026040364/spaceexplorationtechnologib.htm)、[TechCrunch](https://techcrunch.com/2026/06/05/google-will-pay-spacex-920m-per-month-for-compute/) |
+| Grok | 最新版本是 Grok 4.7（2026-09-21）；Artificial Analysis 智能指数 35，领先的三家是 62–65；METR 的时间跨度榜上没有 Grok | 落后前沿约 1 个量级有效算力，是设定值 | [SpaceXSI](https://spacexsi.com/news)、[Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) |
+| 轨道数据中心 | FCC 在 2026-11-25 批准“Starmind”星座：首星须在 2033-11-25 前入轨，2035 年前部署 10%，2038 年前 50%，2040 年前全部；AI1 卫星的设计值是平均算力 175 kW、太阳翼 210 kW、散热板 160 m²；还没有发射，首飞目标是 2027 年 Q4 | 在轨算力 0，AI1 已定型 | [FCC DA 26-1273](https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt)、[Wikipedia](<https://en.wikipedia.org/wiki/Starmind_(satellite)>) |
+| 与 Tesla 合并 | 双方的委员会在评估换股合并，到 2026-12-03 还没有协议 | 开局的第一个决策事件 | [Electrek](https://electrek.co/2026/11/30/tesla-tsla-stock-spacex-merger-january-rush/) |
+
+**Neuralink 与 Boring**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| Neuralink 植入人数 | 官方口径“超过 30 人”；FDA 在 2026-11-25 批准了 LINK 关键性试验 | 35 人 | [Neuralink](https://neuralink.com/updates/neuralink-receives-fda-approval-to-launch-link-pivotal-study/) |
+| 人机带宽 | 光标控制纪录 11.32 bit/s；N1 有 1,024 个电极，下一代 3,000 个 | 10 bit/s | [Neuralink](https://neuralink.com/updates/pretraining-on-50000-hours/)、[Neuralink](https://neuralink.com/updates/two-years-of-telepathy/) |
+| Neuralink 估值 | 上一轮融资 6.5 亿美元，估值约 90 亿（2025-06）；二级市场成交价对应 290–420 亿 | 300 亿美元 | [Business Insider](https://www.businessinsider.jp/article/2607-investors-valuing-elon-musks-neuralink-at-42-billion/) |
+| Boring | Vegas Loop 运营 3.5 英里、14 站；Nashville 自 2026-02-25 开始掘进；D 轮融资 30 亿美元，估值 230 亿（2026-09-09）；Prufrock 的目标是每周 1 英里，实际速度没有公布 | 掘进速度取目标的三分之一 | [Vegas Loop](https://www.boringcompany.com/vegas-loop)、[D 轮公告](https://www.boringcompany.com/series-d)、[Prufrock](https://www.boringcompany.com/prufrock) |
+
+三处数据有冲突或缺口，M0 写入时要再核一遍：Terafab 的投资额，各方说法从一期 168 亿美元到长期“超过 1,000 亿”不等；Optimus 的周产量没有官方数字；Starship 的 FAA 年发射上限（调研得到的是 Starbase 25 次、LC-39A 44 次）没有找到一手文件。
+
+## 世界基线
+
+| 量 | 2027 年初取值 | 来源 |
+| --- | --- | --- |
+| 前沿模型的时间跨度 | 40 小时（50% 成功率口径），最近的翻倍时间是 110 天 | [METR，2026-11-20](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) |
+| 全球 AI 数据中心 IT 功率 | 约 35 GW。Epoch 跟踪的 101 个站点合计 16.3 GW，按它给出的 46% 覆盖率推算 | [Epoch](https://epoch.ai/data/data-centers) |
+| AI 芯片存量 | 累计售出约 3,200 万 H100 当量（2026 年 Q2），每年增长 2.6 倍 | [Epoch](https://epoch.ai/data-insights/agentic-inference-capacity-growth) |
+| AI 资本开支 | 四大云厂商 2026 年合计约 7,200–7,400 亿美元，加上 SpaceX 约 8,000–8,300 亿，相当于世界产出的 0.65% | [The Deep Feed](https://www.thedeepfeed.ai/posts/2026-10-29-hyperscaler-capex-hits-supply/) |
+| 头部实验室收入 | Anthropic 年化约 810 亿美元（2026-10-31）；OpenAI 年化接近 700 亿（2026-09） | [24/7 Wall St](https://247wallst.com/investing/2026/11/11/anthropic-says-its-revenue-run-rate-jumped-to-an-81-billion-run-rate/)、[The Star](https://www.thestar.com.my/tech/tech-news/2026/09/29/openai039s-annual-recurring-revenue-nears-70-billion-axios-reports) |
+| 世界产出 | 名义 128.0 万亿美元，增速 3.1%，劳动报酬占 52.3% | IMF《世界经济展望》2026 年 10 月 |
+| 能源 | 一次能源 600 EJ，平均 19 TW；发电量 32,200 TWh，平均 3.7 TW（2025 年） | 调研汇总，M0 核对原始出处 |
+| 光伏 | 2025 年新增 664 GW；组件产能约 1,300–1,900 GW/年 | [pv magazine](https://www.pv-magazine.com/2026/06/22/global-solar-additions-reached-664-gw-in-2025/) |
+| 电网约束 | 美国并网排队的中位时间超过 5 年 | [LBNL](https://eta-publications.lbl.gov/publications/queued-2026-edition-characteristics) |
+| 先进封装与制程 | 台积电 CoWoS 约 13 万片/月，2027 年 20 万片以上，2028 年 26 万片 | [TrendForce](https://www.trendforce.com/news/2026-09-14/news-tsmc-reportedly-targets-22-2nm-16-3nm-capacity-boost-by-mid-2027-cowos-to-double-by-2028/) |
+| 数据中心造价 | 每 GW IT 功率约 380 亿美元 | [Epoch](https://epoch.ai/data-insights/ai-datacenter-cost-breakdown) |
+| 人形机器人 | 2026 年上半年出货超过 2.2 万台，全年预计超过 5 万台 | [Counterpoint](https://counterpointresearch.com/en/insights/global-humanoid-robot-shipments-soar-nearly-300-percent-yoy-in-h1-2026) |
+| 入轨质量 | 2025 年全球约 2,700–3,200 吨，其中 SpaceX 2,213 吨 | 调研汇总，M0 核对原始出处 |
+| 轨道算力的同行 | Google Suncatcher 原型在 2026-10-01 发射，Google 认为发射成本降到 200 美元/kg 以下才划算；SemiAnalysis 估计太空算力成本约为地面的 4 倍，2040 年前后持平 | [Google](https://blog.google/innovation-and-ai/models-and-research/google-research/project-suncatcher-prototype/)、[SemiAnalysis](https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters) |
+
+## 物理与工程常数
+
+这些数不随世界线变化，写进 `physics.ts` 和学习曲线的参数里。
+
+| 常数 | 取值 | 用在哪里 | 来源 |
+| --- | --- | --- | --- |
+| 太阳光度 | 3.828×10²⁶ W | K 指数、戴森群 | [NASA](https://nssdc.gsfc.nasa.gov/planetary/factsheet/sunfact.html) |
+| Kardashev 指数 | K = (log₁₀ P − 6) / 10，P 以瓦计；人类 2021 年约 0.73 | 进度条 | [Wikipedia](https://en.wikipedia.org/wiki/Kardashev_scale) |
+| 辐射散热 | 双面散热板每平方米散 2εσT⁴：ε = 0.9 时，300 K 约 830 W/m²，350 K 约 1,530 W/m² | 卫星质量配比 | Stefan–Boltzmann 定律，自行计算 |
+| 散热板面密度 | ISS 是 14–17 kg/m²，热管式约 5 kg/m²，潜力约 2 kg/m² | 卫星质量配比 | [NASA](https://www.nasa.gov/wp-content/uploads/2021/02/473486main_iss_atcs_overview.pdf)、[NTRS](https://ntrs.nasa.gov/citations/19870010920) |
+| 太阳翼比功率 | ISS 约 28 W/kg，ROSA 是 71–124 W/kg | 卫星质量配比 | [Wikipedia](https://en.wikipedia.org/wiki/Electrical_system_of_the_International_Space_Station)、[Redwire](https://rdw.com/product-archive/power/rosa/) |
+| 整星比功率 | 分歧很大：批评方算出 17–29 W/kg，AI1 的设计值折算约 55–90 W/kg，Starcloud 的白皮书隐含 250 W/kg 以上 | 游戏初值取 60 W/kg | [Turyshev 2026](https://arxiv.org/abs/2604.27197)、[Starcloud](https://starcloudinc.github.io/wp.pdf) |
+| Landauer 极限 | 300 K 下每擦除 1 bit 至少耗能 2.87×10⁻²¹ J | 算力能效的终极上限 | [Wikipedia](https://en.wikipedia.org/wiki/Landauer%27s_principle) |
+| 芯片能效 | H100 约 1.4×10¹² FLOP/J（FP16）；CMOS 的上限约为它的 200 倍 | η 和 η\_max | [arXiv 2312.08595](https://arxiv.org/abs/2312.08595) |
+| 学习率 | 累计产量每翻一倍，成本下降：光伏组件 20–27%，锂电约 20%，发射约 21%（同一火箭家族内只有约 6%） | Wright 定律 | [Our World in Data](https://ourworldindata.org/learning-curve)、[MIT](https://dspace.mit.edu/handle/1721.1/132660)、[PNAS Nexus](https://doi.org/10.1093/pnasnexus/pgag217) |
+| 入轨成本的地板 | Starship 目前约 1,000 美元/kg；复用 10 次约 60 美元/kg，100 次约 15 美元/kg，其中推进剂约 8 美元/kg | 发射成本公式 | [Google](https://arxiv.org/abs/2511.19468) |
+| 自复制 | NASA 1980 年的方案：100 吨的种子工厂 1 年复制一次；光伏的能量回收期约 1 年 | T\_ind 和 T\_sp 的锚点 | [NASA 1980](https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5.3)、[Fraunhofer](https://www.ise.fraunhofer.de/content/dam/ise/de/documents/publications/studies/Photovoltaics-Report.pdf) |
+| 月面质量投射器 | O'Neill 1975 年的方案：出口速度 2.4 km/s，每年 110 万吨，耗电 192 MW | 地月阶段 | [NSS](https://settlement.nss.org/75SummerStudy/Chapt5.html) |
+| 水星 | 质量 3.30×10²³ kg，逃逸速度 4.25 km/s（9.0 MJ/kg），引力结合能约 1.8×10³⁰ J，日照 9,083 W/m² | 戴森群阶段 | [NASA](https://nssdc.gsfc.nasa.gov/planetary/factsheet/mercuryfact.html)，结合能自行计算 |
+| “Elon 时间” | 实际用时与公开承诺之比：硬件 2–4 倍（Falcon Heavy 3 倍，Model 3 周产 5,000 辆 2 倍，Cybertruck 2 倍，Semi 2.5–4 倍）；Starship 入轨 7–14 倍；自动驾驶 8 倍以上 | 承诺与信誉机制 | 由维基百科的公开日期计算：[Falcon Heavy](https://en.wikipedia.org/wiki/Falcon_Heavy)、[Starship](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[FSD](https://en.wikipedia.org/wiki/List_of_predictions_for_autonomous_Tesla_vehicles_by_Elon_Musk) |

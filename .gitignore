@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.vite/
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
+out/
