@@ -1,5 +1,5 @@
 // rng.ts — 带种子的伪随机数发生器与抽样工具。
-// 算术与 prototype/world_v0.mjs 的 mulberry32 / gauss / logn / norm / clamp 逐位相同：
+// 算术与 prototype/world_v1.mjs（与 v0 相同）的 mulberry32 / gauss / logn / norm / clamp 逐位相同：
 // 同一个种子给出同一串数。生成器的内部状态是一个 32 位整数，可以随时读出、写回（存档用）。
 
 /** 标准正态的 95% 分位数：先验一律写成 90% 区间（5%–95%），半宽 = 1.645 σ。 */

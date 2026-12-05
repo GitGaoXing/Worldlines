@@ -6,13 +6,15 @@
 
 - `PLAN.md`：设计与里程碑 M0–M6。`WORLD_MODEL.md`：方程、先验、原型结果。`START_2027.md`：起点数据与来源。
 - 这三份是从设计文档导出的，不要手改。设计有变，先改文档再重新导出。
-- `prototype/world_v0.mjs`：世界模型的可运行原型。方程以它为准；文档和原型不一致时以原型为准，并报告差异。
+- `prototype/world_v1.mjs`：世界模型的可运行原型（当前版本；`world_v0.mjs` 留作历史）。方程以它为准；文档和原型不一致时以原型为准，并报告差异。改方程或先验时，原型和 `src/` 两边一起改，重新生成 `prototype/forecast_v1.json`，并提升 `src/data/priors.ts` 里的 `MODEL_VERSION`。
 - `PROGRESS.md`：每个里程碑一条进展记录（做了什么、验收结果、文档没定义而自行决定的设计、文档与原型的差异）。进展写在这里，不追加到 `PLAN.md`，免得重新导出时被覆盖。
 
 ## 命令
 
 - `npm test`：Vitest 全部测试。`npm run typecheck`：`tsc --noEmit`。
 - `npm run forecast -- [条数] [种子] [--json 文件]`：无头推演。
+- `npm run check:forecast`：与 `prototype/forecast_v1.json` 逐键比较。`npm run check:calibrate`：观测加权对照原型的路标分组表。
+- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。
 - `npm run dev`：开发服务器。`npm run build`：构建。
 
 ## 硬规则

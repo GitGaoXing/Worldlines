@@ -1,0 +1,152 @@
+/* charts.css — 图表标记。细线、发丝网格、2px 中位线；文字用文字墨色，不用系列色。 */
+
+.axis-label { font-size: 12px; fill: var(--text-2); font-variant-numeric: tabular-nums; font-family: var(--font-sans); }
+.grid-line { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+.axis-line { stroke: var(--axis); stroke-width: 1; shape-rendering: crispEdges; }
+
+.chart-svg { overflow: visible; }
+.chart-svg--interactive { touch-action: pan-y; cursor: crosshair; outline: none; }
+.chart-svg--interactive:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: var(--r-sm); }
+.chart-readout { font-size: var(--fs-sm); color: var(--text-1); min-height: 1.55em; margin-bottom: var(--sp-1); }
+.crosshair-line { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 3 3; }
+.crosshair-dot { fill: var(--accent); stroke: var(--surface-1); stroke-width: 2; }
+
+.chart-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-xs); color: var(--text-2); }
+.chart-legend__item { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- 状态 */
+.chart-state {
+  display: grid; align-content: center; justify-items: start; gap: var(--sp-2);
+  padding: var(--sp-4); border-radius: var(--r-md);
+  background: var(--surface-2); color: var(--text-2);
+}
+.chart-state__text { font-size: var(--fs-sm); }
+.chart-state--loading { justify-items: stretch; }
+.skeleton-bar {
+  display: block; height: 10px; border-radius: 5px;
+  background: linear-gradient(90deg, var(--surface-3) 0%, color-mix(in oklab, var(--surface-3) 60%, var(--text-3)) 50%, var(--surface-3) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton-bar { animation: none; } }
+
+/* ---- IntervalChart */
+.ivl { display: grid; gap: 2px; min-width: 0; }
+.ivl__axis { margin-bottom: -2px; }
+.ivl__rows { list-style: none; display: grid; gap: 2px; }
+.ivl-row {
+  display: grid; gap: 2px; width: 100%;
+  padding: 8px 0 6px; margin: 0;
+  background: transparent; border: 0; border-radius: var(--r-md);
+  text-align: left; color: inherit;
+  --box: var(--accent);
+}
+.ivl-row--cog { --box: var(--cog); }
+.ivl-row--phys { --box: var(--phys); }
+.ivl-row--button { min-height: var(--touch); transition: background var(--dur-fast) var(--ease); }
+.ivl-row--button:hover { background: color-mix(in oklab, var(--surface-3) 50%, transparent); }
+.ivl-row.is-selected { background: var(--surface-2); box-shadow: 0 0 0 1px var(--border-strong) inset; }
+.ivl-row__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); padding: 0 10px; }
+.ivl-row__label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-md); line-height: 1.35; min-width: 0; }
+.ivl-row__median { font-size: var(--fs-md); font-weight: var(--fw-bold); white-space: nowrap; }
+.ivl-row__note { font-size: var(--fs-xs); color: var(--text-2); padding: 0 10px; }
+.ivl-row__detail { display: grid; gap: 4px; padding: 4px 10px 2px; }
+.ivl-row__sub { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; }
+.ivl-row__q { font-size: var(--fs-sm); color: var(--text-1); line-height: 1.5; }
+.ivl-whisker { stroke: var(--box); stroke-width: 2; stroke-linecap: round; opacity: 0.7; }
+.ivl-box { fill: color-mix(in oklab, var(--box) 55%, var(--surface-1)); stroke: var(--box); stroke-width: 1; }
+.ivl-median { fill: var(--text-1); stroke: var(--surface-1); stroke-width: 2; paint-order: stroke; }
+.ivl-row.is-selected .ivl-median { stroke: var(--surface-2); }
+.ivl-arrow { fill: var(--box); opacity: 0.8; }
+/* 图例用中性色：同一图例要同时说明主色、认知色和体力色的行 */
+.chart-legend { --box: var(--text-2); }
+
+/* ---- CdfChart */
+.cdf { min-width: 0; }
+.cdf-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.cdf-area { fill: color-mix(in oklab, var(--accent) 16%, transparent); }
+
+/* ---- BandChart */
+.band { min-width: 0; }
+.band-series, .chart-legend__item, .chart-legend { --series: var(--accent); }
+.band--accent { --series: var(--accent); }
+.band--prior { --series: var(--prior); }
+.band--cog { --series: var(--cog); }
+.band--phys { --series: var(--phys); }
+.band-80 { fill: color-mix(in oklab, var(--series) 18%, transparent); }
+.band-50 { fill: color-mix(in oklab, var(--series) 34%, transparent); }
+.band-median { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band--prior .band-80 { fill: color-mix(in oklab, var(--series) 10%, transparent); stroke: color-mix(in oklab, var(--series) 45%, transparent); stroke-width: 1; stroke-dasharray: 2 3; }
+.band--prior .band-50 { fill: color-mix(in oklab, var(--series) 16%, transparent); }
+.band--prior .band-median { stroke-dasharray: 5 4; }
+.crosshair-dot.band--prior { fill: var(--prior); }
+.crosshair-dot.band--cog { fill: var(--cog); }
+.crosshair-dot.band--phys { fill: var(--phys); }
+.band--compact .chart-readout { font-size: var(--fs-xs); color: var(--text-2); }
+
+.multiples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-3); }
+@media (min-width: 640px) { .multiples { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.multiples__cell { min-width: 0; display: grid; gap: 2px; align-content: start; }
+.multiples__title { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.multiples .chart-state { padding: var(--sp-3); }
+
+/* ---- ProbTable */
+.prob-table-wrap, .table-wrap {
+  overflow-x: auto; overscroll-behavior-x: contain;
+  margin: 0 calc(-1 * var(--sp-4)); padding: 0 var(--sp-4);
+  outline: none;
+}
+.prob-table-wrap:focus-visible, .table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.prob-table { border-collapse: separate; border-spacing: 2px; font-size: var(--fs-sm); min-width: 100%; }
+.prob-table th, .prob-table td { padding: 0; }
+.prob-table thead th { font-weight: var(--fw-medium); color: var(--text-2); font-size: var(--fs-xs); padding: 0 0 4px; text-align: center; }
+.prob-table td {
+  min-width: 46px; height: 40px; text-align: center; border-radius: 4px;
+  color: var(--text-1); background: var(--surface-1);
+}
+.prob-table__rowhead {
+  position: sticky; left: 0; z-index: 1;
+  background: var(--surface-1);
+  text-align: left !important; font-weight: var(--fw-regular);
+  min-width: 7em; max-width: 9em; padding-right: var(--sp-2) !important;
+  box-shadow: 6px 0 6px -6px rgba(0, 0, 0, 0.5);
+}
+.prob-table__select {
+  border: 0; background: transparent; padding: 4px 0; text-align: left;
+  font-size: var(--fs-sm); line-height: 1.3; color: var(--text-1);
+  min-height: 40px; width: 100%;
+}
+.prob-table tr.is-selected .prob-table__select { color: var(--accent-text); font-weight: var(--fw-bold); }
+.prob-table__sub { display: block; font-size: var(--fs-xs); color: var(--text-2); }
+
+.data-table { border-collapse: collapse; font-size: var(--fs-sm); min-width: 100%; }
+.data-table th, .data-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.data-table thead th { color: var(--text-2); font-weight: var(--fw-medium); font-size: var(--fs-xs); }
+.data-table th[scope="row"], .data-table thead th:first-child { text-align: left; font-weight: var(--fw-regular); color: var(--text-1); }
+
+/* ---- BarList */
+.barlist { display: grid; gap: var(--sp-2); }
+.barlist__rows { list-style: none; display: grid; gap: 0; }
+.barlist__row, .barlist__poles {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 3.4em;
+  align-items: center; gap: var(--sp-2);
+}
+.barlist__row { min-height: var(--touch); padding: 6px 0; border-bottom: 1px solid var(--border); }
+.barlist__row:last-child { border-bottom: 0; }
+.barlist__label { display: grid; gap: 1px; min-width: 0; }
+.barlist__name { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-sm); line-height: 1.35; }
+.barlist__name .tag { margin-top: 1px; }
+.barlist__sub { font-size: var(--fs-xs); color: var(--text-2); font-family: var(--font-sans); }
+.barlist__track { position: relative; height: 14px; }
+.barlist__zero { position: absolute; left: 50%; top: -6px; bottom: -6px; width: 1px; background: var(--axis); }
+.barlist__bar { position: absolute; top: 0; height: 14px; min-width: 1px; }
+.barlist__bar--pos { background: var(--pos); border-radius: 0 4px 4px 0; }
+.barlist__bar--neg { background: var(--neg); border-radius: 4px 0 0 4px; }
+.barlist__value { font-size: var(--fs-sm); text-align: right; font-weight: var(--fw-medium); }
+.barlist__poles { font-size: var(--fs-xs); color: var(--text-2); }
+.barlist__poles-mid { display: flex; justify-content: space-between; gap: 4px; line-height: 1.3; }
+.barlist__poles-mid > span:last-child { text-align: right; }
+.barlist__caption { font-size: var(--fs-sm); color: var(--text-2); }
+.barlist__more { font-size: var(--fs-xs); color: var(--text-2); }
+.cdf-line--prior { stroke: var(--prior); stroke-dasharray: 5 4; stroke-width: 1.5; }

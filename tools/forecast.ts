@@ -1,4 +1,4 @@
-// forecast.ts — 无头推演命令行。输出与 prototype/world_v0.mjs 的命令行逐行相同。
+// forecast.ts — 无头推演命令行。输出与 prototype/world_v1.mjs 的命令行逐行相同。
 // 用法：npm run forecast -- [条数=5000] [种子=20270101] [--json 输出文件] [--trace]
 
 import { writeFileSync } from 'node:fs';
@@ -49,6 +49,12 @@ for (const [name, row] of Object.entries(rep.signposts)) {
   console.log(`  [${name}，${(row.share * 100).toFixed(0)}%] 2027 年翻倍天数 ${row.dblDays2027.join(' / ')}；2027 年底跨度 ${row.h2027.join(' / ')} h；2028 年底 ${row.h2028.join(' / ')} h；2027 年软件进步 ${row.softOOM2027.join(' / ')} OOM；2028 年初 AI 用电 ${row.power2028.join(' / ')} GW；2030 年初 ${row.power2030.join(' / ')} GW；认知已替代份额 2028 年初 ${row.cog2028.join(' / ')}，2030 年初 ${row.cog2030.join(' / ')}`);
 }
 
+console.log('\n路标分组表（2027 年的读数 → 占世界线 / AR 在 2030 年前的概率 / AR 中位 / COG50 中位）');
+for (const [name, [share, pAR, arMed, cogMed]] of Object.entries(d.signpostTableRaw)) {
+  const ys = (x: number): string => (x === Infinity ? '之后' : x.toFixed(2));
+  console.log(`  ${name}：占 ${(share * 100).toFixed(1)}%；AR<2030 ${(pAR * 100).toFixed(1)}%；AR 中位 ${ys(arMed)}；COG50 中位 ${ys(cogMed)}`);
+}
+
 console.log('\nASI 之前电力约束生效的时间占比 p25/p50/p75: %s；占比超过一半的世界线: %s%%', d.capShare.map((x) => x.toFixed(2)).join(' / '), (d.capShareOverHalf * 100).toFixed(0));
 console.log('电力约束造成的推迟（年，前 %d 条）AR p50/p90: %s / %s；ASI p50/p90: %s / %s', d.powerDelayRuns, d.delayAR[0].toFixed(2), d.delayAR[1].toFixed(2), d.delayASI[0].toFixed(2), d.delayASI[1].toFixed(2));
 console.log('AI 用电 2030 年初 p10/p50/p90: %s GW；2035 年初: %s GW', q3s(d.aiPower2030), q3s(d.aiPower2035));
@@ -64,7 +70,7 @@ for (const [target, s] of Object.entries(d.sensitivityRaw)) {
 
 const jsonPath = flag('--json');
 if (typeof jsonPath === 'string') {
-  const { milestonesRaw: _m, byYearRaw: _b, sensitivityRaw: _s, ...summary } = d;
+  const { milestonesRaw: _m, byYearRaw: _b, sensitivityRaw: _s, signpostTableRaw: _t, ...summary } = d;
   writeFileSync(jsonPath, JSON.stringify({ ...toPrototypeJson(rep), details: summary }, null, 1));
   console.log('\n已写出 ' + jsonPath);
 }

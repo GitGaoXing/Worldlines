@@ -1,17 +1,19 @@
 // world.ts — 世界层：算力、G、研发反馈、六类工作、机器人、世界产出、太空。
-// 逐式移植自 prototype/world_v0.mjs 的 run()；变量名与原型保持一致，方便对照。
+// 逐式移植自 prototype/world_v1.mjs 的 run()；变量名与原型保持一致，方便对照。
+// v1 相对 v0 的改动（详见原型文件头）：基线算力需求增速按 ψ = c_W·P/Y 饱和而不是按日历衰减；AR 之前 AI 研究劳动力供给取 AR 时的值；
+// 整数时钟 t = t0 + k/52；六类工作工资份额重新校准（数据在 priors.ts）。
 // 每一步 = 原型 while 循环的一次迭代，顺序不变：推导（deriveWorld）→ 写回本周更新 → 标记里程碑 → 积分。
-// 单位：时间为小数年；算力、软件、电力用相对 2027-01-01 的自然对数；G 是有效算力高出 2026 年底前沿的量级数（OOM）。
+// 单位：时间为小数年；算力、软件、电力用相对起点（默认 2027-01-01，见 WorldStart）的自然对数；G 是有效算力高出起点前沿的量级数（OOM）。
 
 import {
   ABSORB_SPEEDUP_EXTRA, ABSORB_SPEEDUP_SLOPE, AHAT_MAX, AMDAHL_AT_AR, AMDAHL_POST_AR_EXP, AR_SHARE_AT_AR, CATS,
   CLOSURE_CAP, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, FAB_CAP_OOM, GOV_SLOW,
   GOV_TRIGGER_OOM, GWP_BASE_GROWTH, G_THRESHOLD_FLOOR, IND_PRECLOSURE_FACTOR, K1_W, K2_W, LH_GROWTH0,
-  LH_GROWTH_HALFLIFE, LN10, LN2, LN_P_EARTH, LOGIT95, MANUAL_WORKERS, MS_COG90, MS_GWP10, MS_GWP30, MS_HALF,
-  MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PHYS_COVER_FLOOR, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
+  LH_GROWTH_HALFLIFE, LN10, LN2, LOGIT95, MANUAL_WORKERS, MS_COG90, MS_GWP10, MS_GWP30, MS_HALF,
+  MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PSI0, P_EARTH_W, PHYS_COVER_FLOOR, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
   ROB_CAP_SLOPE, ROB_DEMAND_MAX, ROB_DEMAND_MIN, ROB_DEMAND_SCALE, ROB_SATURATION, ROB_STRUCT_OFFSET, SPACE_DELAY,
-  SPACE_SEED_W, T0, TIND_SPEEDUP_PER_OOM, T_END, WINTER_COMPUTE_FACTOR, WINTER_ROBOT_FACTOR, WORKERS_PER_ROBOT,
-  type WorldParams,
+  SPACE_SEED_W, STEPS_PER_YEAR, T0, TIND_SPEEDUP_PER_OOM, T_END, WINTER_COMPUTE_FACTOR, WINTER_ROBOT_FACTOR, WORKERS_PER_ROBOT,
+  W_PER_GW, type WorldParams,
 } from '../data/priors';
 import { clamp } from './rng';
 
@@ -20,13 +22,65 @@ export const logit = (p: number): number => Math.log(p / (1 - p));
 
 /** logit(0.997)：AR 处的研究自动化份额。与原型 `logit(0.997)` 相同。 */
 const LOGIT_A1 = logit(AR_SHARE_AT_AR);
-/** 各类工作起点可做份额的 logit（原型每步重算 logit(c.can0)，结果相同）。 */
-const CAT_L0: readonly number[] = CATS.map((c) => logit(c.can0));
 /** 太空功率到 K=1、K=2 时相对 1 GW 种子的自然对数。 */
 const LN_K1 = Math.log(K1_W / SPACE_SEED_W);
 const LN_K2 = Math.log(K2_W / SPACE_SEED_W);
 /** Math.log(GOV_SLOW)，预先算好（Math.log(1) = 0 精确）。 */
 const LN_GOV_SLOW = Math.log(GOV_SLOW);
+
+// ============================================================================
+// 起点
+// ============================================================================
+
+/**
+ * 世界层起点的描述：方程里所有“相对起点”的量的锚。默认是 2027-01-01（与原型逐位相同）；回测用 2019-01-01。
+ * 起点的世界线参数（H0、aR0、gK0、b0、prod0 …）不在这里，它们是先验，换起点时换先验表（sampleParams 的第三个参数）。
+ * - t0：起点时刻，小数年。算力需求增速的衰减、人类研究人力增速的衰减、世界产出 3% 基线的起点都从它算。
+ * - p0GW：起点 AI 用电（IT 功率），GW。lnP、lnB 都相对它；也决定地面上限 10¹⁵ W 对应的 lnP。
+ * - can0、done0：六类工作起点 AI 能做的份额、已在用的份额（顺序同 CATS）。
+ * - lhGrowth0：起点人类研究人力增速，nat/年；之后按 LH_GROWTH_HALFLIFE 减半（2027 起点 = LH_GROWTH0）。
+ * - psi0：起点 AI 装机重置价值占世界年产出的比例 ψ0 = P0·c_W / Y0（2027 起点 = PSI0 ≈ 0.0104）。基线算力需求增速的饱和从它算起。
+ */
+export interface WorldStartSpec {
+  label: string;
+  t0: number;
+  p0GW: number;
+  can0: readonly number[];
+  done0: readonly number[];
+  lhGrowth0: number;
+  psi0: number;
+}
+
+/** 预先算好派生量的起点（热循环里只读字段）。用 makeWorldStart 构造。 */
+export interface WorldStart extends Readonly<WorldStartSpec> {
+  /** logit(can0[j])。 */
+  readonly catL0: readonly number[];
+  /** 地面 AI 用电上限，相对 p0 的自然对数。 */
+  readonly lnPEarth: number;
+}
+
+export function makeWorldStart(spec: WorldStartSpec): WorldStart {
+  if (spec.can0.length !== N_CATS || spec.done0.length !== N_CATS) throw new Error('WorldStart: can0/done0 需要 6 个值');
+  return {
+    ...spec,
+    can0: spec.can0.slice(),
+    done0: spec.done0.slice(),
+    catL0: spec.can0.map((c) => logit(c)),
+    // 与原型 `Math.log(1e6 / P0_GW)` 逐位相同（同 priors.ts 的 LN_P_EARTH 写法）。
+    lnPEarth: Math.log(P_EARTH_W / W_PER_GW / spec.p0GW),
+  };
+}
+
+/** 默认起点：2027-01-01，数值全部来自 priors.ts，与原型逐位相同。 */
+export const DEFAULT_WORLD_START: WorldStart = makeWorldStart({
+  label: '2027-01-01',
+  t0: T0,
+  p0GW: P0_GW,
+  can0: CATS.map((c) => c.can0),
+  done0: CATS.map((c) => c.done0),
+  lhGrowth0: LH_GROWTH0,
+  psi0: PSI0,
+});
 
 // ============================================================================
 // 类型
@@ -50,7 +104,9 @@ const C_KEYS: readonly MilestoneKey[] = ['C0', 'C1', 'C2', 'C3', 'C4', 'C5'];
  * 别处不读它，所以算术完全相同）。这样热循环里不会因为可空字段而装箱分配。
  */
 export interface WorldState {
-  /** 小数年。 */
+  /** 已推进的周数（整数）。v1：时钟由它决定，t = t0 + k / 52，年初精确（v0 用 t += DT，会累积误差）。 */
+  k: number;
+  /** 小数年，= 起点 t0 + k / STEPS_PER_YEAR。 */
   t: number;
   /** 物理算力（电力 × 能效），相对 2027 年初的自然对数。 */
   lnC: number;
@@ -107,6 +163,8 @@ export interface WorldExo {
 export interface StepOptions {
   /** 关掉地面电力建设速度的封顶（原型 opts.noPowerCap）。 */
   noPowerCap?: boolean;
+  /** 世界线的起点；默认 DEFAULT_WORLD_START（2027）。必须与 initWorld 时用的起点相同。 */
+  start?: WorldStart;
 }
 
 /**
@@ -122,6 +180,12 @@ export interface WorldDerived {
   G: number;
   aR: number;
   mL: number;
+  /** AI 装机重置价值占世界年产出的比例 ψ（v1）。 */
+  psi: number;
+  /** 离饱和还剩的比例 head ∈ [0, 1]：1 = 在起点，0 = ψ 到达 ψmax（v1）。 */
+  head: number;
+  /** 算力需求增速（拆成能效和电力之前、已含寒冬、认知加成、晶圆厂上限、工业和监管），nat/年。 */
+  gC: number;
   govUntil: number | null;
   slow: number;
   inWinter: boolean;
@@ -153,7 +217,7 @@ export interface WorldDerived {
 
 export function createDerived(): WorldDerived {
   return {
-    t: 0, lnC: 0, lnP: 0, lnS: 0, G: 0, aR: 0, mL: 0, govUntil: null, slow: 1, inWinter: false, dlnQ: 0,
+    t: 0, lnC: 0, lnP: 0, lnS: 0, G: 0, aR: 0, mL: 0, psi: 0, head: 0, gC: 0, govUntil: null, slow: 1, inWinter: false, dlnQ: 0,
     target: new Float64Array(N_CATS), aHat: new Float64Array(N_CATS), aCog: 0, aPhys: 0, lnMult: 0, TindEff: 0,
     closed: false, prod: 0, nRob: 0, gEff: 0, gP: 0, capBinds: false, gB: 0, gLh: 0, lnMult0: 0, lnRep: 0,
     lnYa: 0, lnYnew: 0, gYsm: 0,
@@ -168,14 +232,15 @@ const NO_OPTS: StepOptions = {};
 // 初始化
 // ============================================================================
 
-export function initWorld(p: WorldParams): WorldState {
+export function initWorld(p: WorldParams, start: WorldStart = DEFAULT_WORLD_START): WorldState {
   return {
-    t: T0,
+    k: 0,
+    t: start.t0,
     lnC: 0, lnP: 0, eff: 0,
-    lnB: Math.log(p.b0 / P0_GW),
+    lnB: Math.log(p.b0 / start.p0GW),
     lnQ: 0, lnLh: 0,
     lnY: 0, lnYa: 0,
-    aHat: CATS.map((c) => c.done0),
+    aHat: start.done0.slice(),
     prod: p.prod0, nRob: ROBOT_STOCK0_PER_PROD * p.prod0,
     lnPspace: 0,
     govUntil: null, spaceStart: null,
@@ -195,6 +260,8 @@ export function cloneWorldState(s: WorldState): WorldState {
 
 export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undefined, opts: StepOptions, d: WorldDerived): WorldDerived {
   const t = s.t;
+  const st = opts.start ?? DEFAULT_WORLD_START;
+  const t0 = st.t0, catL0 = st.catL0;
   const lnC = s.lnC, lnP = s.lnP, lnLh = s.lnLh, lnQ = s.lnQ, nRob0 = s.nRob;
   const SmaxLn = p.Smax * LN10;
   const lnS = SmaxLn * (1 - Math.exp(-(p.r * lnQ) / SmaxLn));
@@ -211,7 +278,8 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   const logitA0 = logit(p.aR0);
   const aR = sig(logitA0 + (LOGIT_A1 - logitA0) * (G / p.G_AR));
   const amdahl = G < p.G_AR ? 1 / (1 - aR) : AMDAHL_AT_AR * Math.pow(10, AMDAHL_POST_AR_EXP * (G - p.G_AR));
-  const supply = 1 + (p.nu * Math.pow(10, G - p.G_AR)) / Math.exp(lnLh);
+  // v1：AR 之前，AI 在已经能做的研究任务上的供给取 AR 时的值 ν（更容易的任务更多，不按每 OOM 10 倍往回外推）。AR 之后同 v0。
+  const supply = 1 + (p.nu * Math.pow(10, Math.max(0, G - p.G_AR))) / Math.exp(lnLh);
   const mL0 = 1 / (1 - p.aR0);
   const mL = Math.min(amdahl, Math.max(supply, mL0));
   const lnL = lnLh + Math.log(mL);                    // 起点的研究速度 = 历史速度 × 当前的 AI 助力
@@ -231,7 +299,7 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   for (let j = 0; j < N_CATS; j++) {
     const c = CATS[j];
     const Gj = Math.max(G_THRESHOLD_FLOOR, (c.phys ? p.G_ROB : p.G_AGI) + c.off);
-    const l0 = CAT_L0[j];
+    const l0 = catL0[j];
     let tgt = sig(l0 + (LOGIT95 - l0) * (G / Gj));   // 从今天能做的份额出发，到门槛处达到 95%
     if (c.phys) tgt = Math.min(tgt, Math.max(cover, PHYS_COVER_FLOOR));
     const tau = (p.tauDep * c.lag) / speed;
@@ -261,7 +329,10 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   const nRob = nRob0 + (prod - nRob0 / ROBOT_LIFETIME) * DT;
 
   // ---- 算力：先算需求侧增速，再拆成能效和电力，电力受建设速度约束
-  let gC = LN10 * (p.gKinf + (p.gK0 - p.gKinf) * Math.pow(0.5, (t - T0) / p.tauK));
+  // v1：基线增速随 AI 装机相对世界产出的饱和程度衰减（logistic 扩散），不按日历衰减。
+  const psi = st.psi0 * Math.exp(lnP - s.lnY);           // AI 装机重置价值 / 世界年产出
+  const head = p.psiMax > st.psi0 ? clamp((p.psiMax - psi) / (p.psiMax - st.psi0), 0, 1) : 0;
+  let gC = LN10 * (p.gKinf + (p.gK0 - p.gKinf) * head);
   if (inWinter) gC = LN10 * p.gKinf * WINTER_COMPUTE_FACTOR;
   gC += LN10 * COG_COMPUTE_BOOST * aCog;                 // AI 收入和 AI 设计的芯片抬高投资
   gC = Math.min(gC, LN10 * FAB_CAP_OOM);                 // 晶圆厂扩产的上限，机器人闭环前有效
@@ -271,7 +342,7 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   let gP = Math.max(0, gC - gEff);
   let capBinds = false;
   if (!opts.noPowerCap) {
-    const gPmax = lnP >= LN_P_EARTH ? 0 : Math.exp(s.lnB - lnP);
+    const gPmax = lnP >= st.lnPEarth ? 0 : Math.exp(s.lnB - lnP);
     if (gP > gPmax) { gP = gPmax; capBinds = true; }
   }
   const gB = (inWinter ? 0 : Math.log(p.gB)) + gInd;
@@ -281,13 +352,13 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   const lnRep = s.lnRep + (LN2 / TindEff) * aHatD[4] * aHatD[5] * (closed ? 1 : 0) * DT;
   const tauAbs = p.tauDep / (1 + ABSORB_SPEEDUP_EXTRA * sig(ABSORB_SPEEDUP_SLOPE * (G - p.G_ASI)));   // ASI 之后最多快到 3 倍
   const lnYa = s.lnYa + (((lnMult - lnMult0) + lnRep - s.lnYa) / tauAbs) * DT;
-  const lnYnew = GWP_BASE_GROWTH * (t - T0) + lnYa;
+  const lnYnew = GWP_BASE_GROWTH * (t - t0) + lnYa;
   const gYsm = s.gYsm + ((lnYnew - s.lnY) / DT - s.gYsm) * DT;   // 一年平滑
 
   // ---- 人类研究人力的增速（积分时用）
-  const gLh = inWinter ? 0 : LH_GROWTH0 * Math.pow(0.5, (t - T0) / LH_GROWTH_HALFLIFE);
+  const gLh = inWinter ? 0 : st.lhGrowth0 * Math.pow(0.5, (t - t0) / LH_GROWTH_HALFLIFE);
 
-  d.t = t; d.lnC = lnC; d.lnP = lnP; d.lnS = lnS; d.G = G; d.aR = aR; d.mL = mL;
+  d.t = t; d.lnC = lnC; d.lnP = lnP; d.lnS = lnS; d.G = G; d.aR = aR; d.mL = mL; d.psi = psi; d.head = head; d.gC = gC;
   d.govUntil = govUntil; d.slow = slow; d.inWinter = inWinter; d.dlnQ = dlnQ;
   d.aCog = aCog; d.aPhys = aPhys; d.lnMult = lnMult; d.TindEff = TindEff; d.closed = closed;
   d.prod = prod; d.nRob = nRob; d.gEff = gEff; d.gP = gP; d.capBinds = capBinds; d.gB = gB; d.gLh = gLh;
@@ -325,7 +396,8 @@ export function stepWorldInPlace(s: WorldState, p: WorldParams, exo?: WorldExo, 
     if (s.aHat[j] >= MS_HALF && ms[C_KEYS[j]] === undefined) ms[C_KEYS[j]] = t;
   }
   const G = d.G, lnP = d.lnP, aCog = d.aCog, aPhys = d.aPhys;
-  const P_GW = P0_GW * Math.exp(lnP);   // 原型在各处重复算同一个式子，值相同
+  const st = opts.start ?? DEFAULT_WORLD_START;
+  const P_GW = st.p0GW * Math.exp(lnP);   // 原型在各处重复算同一个式子，值相同
   if (ms.G2028 === undefined && t >= 2028) { ms.G2028 = G; ms.S2028 = d.lnS / LN10; ms.P2028 = P_GW; ms.A2028 = aCog; }
   if (ms.G2029 === undefined && t >= 2029) { ms.G2029 = G; ms.S2029 = d.lnS / LN10; }
   if (ms.P2030 === undefined && t >= 2030) { ms.P2030 = P_GW; ms.A2030 = aCog; }
@@ -343,7 +415,7 @@ export function stepWorldInPlace(s: WorldState, p: WorldParams, exo?: WorldExo, 
   if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = Math.pow(d.mL, p.aL);
   if (d.nRob >= MS_ROBOT1B && ms.ROBOT1B === undefined) ms.ROBOT1B = t;
   if (P_GW >= MS_P1TW_GW && ms.P1TW === undefined) ms.P1TW = t;
-  if (lnP >= LN_P_EARTH && ms.PEARTH === undefined) ms.PEARTH = t;
+  if (lnP >= st.lnPEarth && ms.PEARTH === undefined) ms.PEARTH = t;
   // 太空扩张：需要 ASI 加上一半体力工作自动化，再用 3 年铺开
   if (s.spaceStart === null && ms.ASI !== undefined && aPhys >= MS_HALF) s.spaceStart = t + SPACE_DELAY;
   if (s.spaceStart !== null && t >= s.spaceStart) {
@@ -360,7 +432,8 @@ export function stepWorldInPlace(s: WorldState, p: WorldParams, exo?: WorldExo, 
   s.lnB += d.gB * DT;
   s.lnLh += d.gLh * DT;
   s.lnY = d.lnYnew;
-  s.t += DT;
+  s.k++;
+  s.t = st.t0 + s.k / STEPS_PER_YEAR;   // v1：整数时钟，年初精确
   return d;
 }
 
@@ -428,7 +501,7 @@ export function observeWorld(s: WorldState, p: WorldParams, exo?: WorldExo, opts
     softwareOOM: d.lnS / LN10,
     hardwareOOM: d.lnC / LN10,
     horizonHours: horizonHours(p, d.G),
-    aiPowerGW: P0_GW * Math.exp(d.lnP),
+    aiPowerGW: (opts.start ?? DEFAULT_WORLD_START).p0GW * Math.exp(d.lnP),
     aR: d.aR,
     researchSpeedup: Math.pow(d.mL, p.aL),
     capTarget: Array.from(d.target),
@@ -453,10 +526,10 @@ export interface WorldRecordRow {
   aR: number; aCog: number; aPhys: number; gY: number; nRob: number;
 }
 
-function recordRow(d: WorldDerived, p: WorldParams): WorldRecordRow {
+function recordRow(d: WorldDerived, p: WorldParams, start: WorldStart): WorldRecordRow {
   return {
     t: Math.round(d.t), G: +d.G.toFixed(2), S: +(d.lnS / LN10).toFixed(2), C: +(d.lnC / LN10).toFixed(2),
-    P_GW: +(P0_GW * Math.exp(d.lnP)).toPrecision(3), H_h: +horizonHours(p, d.G).toPrecision(3),
+    P_GW: +(start.p0GW * Math.exp(d.lnP)).toPrecision(3), H_h: +horizonHours(p, d.G).toPrecision(3),
     aR: +d.aR.toFixed(3), aCog: +d.aCog.toFixed(2), aPhys: +d.aPhys.toFixed(2), gY: +d.gYsm.toFixed(3),
     nRob: +d.nRob.toPrecision(2),
   };
@@ -467,17 +540,20 @@ export interface RunWorldLineOptions {
   noPowerCap?: boolean;
   /** 终点，小数年；默认 2200（原型 T_END）。 */
   tEnd?: number;
+  /** 起点；默认 DEFAULT_WORLD_START（2027）。 */
+  start?: WorldStart;
 }
 
 /** 跑完一条世界线，等价于原型 run(p, opts)。 */
 export function runWorldLine(p: WorldParams, opts: RunWorldLineOptions = {}): { ms: MilestoneRecord; rec: WorldRecordRow[] | null } {
   const rec: WorldRecordRow[] | null = opts.record ? [] : null;
   const tEnd = opts.tEnd ?? T_END;
-  const stepOpts: StepOptions = { noPowerCap: !!opts.noPowerCap };
-  const s = initWorld(p);
+  const start = opts.start ?? DEFAULT_WORLD_START;
+  const stepOpts: StepOptions = { noPowerCap: !!opts.noPowerCap, start };
+  const s = initWorld(p, start);
   while (s.t < tEnd) {
     const d = stepWorldInPlace(s, p, undefined, stepOpts);
-    if (rec && Math.abs(d.t - Math.round(d.t)) < DT / 2) rec.push(recordRow(d, p));
+    if (rec && Math.abs(d.t - Math.round(d.t)) < DT / 2) rec.push(recordRow(d, p, start));
     if (s.ms.K2 !== undefined) break;
   }
   return { ms: s.ms, rec };

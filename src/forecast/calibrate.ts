@@ -1,0 +1,295 @@
+// calibrate.ts — 用观测给世界线加权（粒子滤波的一步，不改方程）。推演报告的“观测更新”和游戏的信号面板共用这一段代码。
+// 只读 Ensemble 的数据（网格轨迹、参数列），不关心它是怎么产生的（一次跑完、Worker 分片合并、游戏里的候选世界线）。
+// 纯函数；唯一的随机数是 systematicResample 的种子，走 src/sim/rng.ts。
+//
+// 似然：每个观测给一个“两段式”误差分布——lognormal 在对数空间、normal 在线性空间，中心是读数，
+//   读数以下和以上各用自己的标准差：sd_下 = (中心 − 95% 下限)/1.96，sd_上 = (95% 上限 − 中心)/1.96。
+//   来源给的 95% 区间常常不对称（例如 110 天，63–150 天），两段式能原样保留它；给 logSd / sd 时两边相同。
+//   两段式的归一化常数对所有世界线相同，所以 logLikelihood 省略它。
+//   模型读数不合法（≤ 0 却要取对数、NaN、+∞）时似然为 0（对数似然 −∞）。
+
+import { startCogShare, T0 } from '../data/priors';
+import { DISTRIBUTION_BY_QUANTITY, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES } from '../data/observations';
+import { createRng } from '../sim/rng';
+import type { Ensemble, SeriesKey } from './ensemble';
+import { DAYS_PER_YEAR } from './montecarlo';
+import { effectiveSampleSize } from './stats';
+
+// ============================================================================
+// 观测
+// ============================================================================
+
+/** 可观测量。 */
+export type ObservationQuantity =
+  /** 前沿模型 50% 时间跨度，小时（时刻 t）。 */
+  | 'horizonHours'
+  /** 时间跨度在窗口 [tStart, t] 上的翻倍时间，天。 */
+  | 'horizonDoublingDays'
+  /** 全球 AI 数据中心 IT 功率，GW。 */
+  | 'aiPowerGW'
+  /** 认知工作已替代份额（0–1）。 */
+  | 'cogShareInUse'
+  /** 研究提速倍数 mL^aL。 */
+  | 'researchSpeedup'
+  /** 通用机器人年出货量，台/年；给了 tStart 时是窗口内的平均年产量。 */
+  | 'robotShipmentsPerYear'
+  /** OpenAI 与 Anthropic 年化收入合计，美元/年。代理：与认知工作已替代份额成正比（WORLD_MODEL.md「路标」）。 */
+  | 'labRevenueUSDPerYear';
+
+export { OBSERVATION_QUANTITIES, DISTRIBUTION_BY_QUANTITY };
+
+/** 各量的中文名与单位（界面用）。 */
+export const QUANTITY_LABELS: Readonly<Record<ObservationQuantity, { label: string; unit: string }>> = {
+  horizonHours: { label: '时间跨度', unit: '小时' },
+  horizonDoublingDays: { label: '时间跨度翻倍时间', unit: '天' },
+  aiPowerGW: { label: 'AI 用电', unit: 'GW' },
+  cogShareInUse: { label: '认知工作已替代份额', unit: '份额' },
+  researchSpeedup: { label: '研究提速倍数', unit: '倍' },
+  robotShipmentsPerYear: { label: '通用机器人年出货量', unit: '台/年' },
+  labRevenueUSDPerYear: { label: '头部实验室年化收入（OpenAI + Anthropic）', unit: '美元/年' },
+};
+
+/**
+ * 观测的角色：
+ * - anchor：起点之前（2027-01-01 之前）的读数，模型的起点已经用过它们。只列出，永远不进入似然。
+ * - reading：起点之后的现实读数，按季度追加到 data/observations.ts。
+ * - hypothetical：报告里“如果…”按钮用的假设读数，明确标注不是现实。
+ */
+export type ObservationRole = 'anchor' | 'reading' | 'hypothetical';
+
+export interface Observation {
+  id: string;
+  quantity: ObservationQuantity;
+  /** 读数所指的时刻（小数年）；窗口类读数是窗口终点。 */
+  t: number;
+  /** 窗口起点（翻倍时间必填；年出货量可选）。 */
+  tStart?: number;
+  value: number;
+  /** 95% 区间 [下限, 上限]。与 logSd / sd 三选一；anchor 可以都不给（来源没给区间）。 */
+  ci95?: readonly [number, number];
+  /** 对数空间（自然对数）的标准差，只用于 lognormal。 */
+  logSd?: number;
+  /** 线性空间的标准差，只用于 normal。 */
+  sd?: number;
+  distribution: 'lognormal' | 'normal';
+  role: ObservationRole;
+  /** 中文说明。 */
+  label: string;
+  source: string;
+  /** 现实数字的日期 'YYYY-MM-DD' | 'YYYY-MM' | 'YYYY'；假设读数写 '假设'。 */
+  asOf: string;
+  note?: string;
+}
+
+/** 标准正态的 97.5% 分位数：95% 区间的半宽 = 1.96 σ。 */
+export const Z975 = 1.959963984540054;
+
+// ============================================================================
+// 模型读数
+// ============================================================================
+
+/** 起点的认知工作已替代份额（由六类工作的起点份额 done0 按工资份额加权，定义在 priors.ts）：v1 约 2.45%。 */
+export { startCogShare };
+/** 收入代理：每单位认知工作已替代份额对应的头部实验室年化收入，美元/年。 */
+export const LAB_REVENUE_PER_COG_SHARE = LAB_REVENUE_START_USD / startCogShare();
+
+/** 网格插值位置：t 落在 [t_g, t_{g+1}]，权重 frac。超出网格抛错。 */
+function gridPos(e: Ensemble, t: number): { g: number; frac: number } {
+  const gt = e.grid.t, nG = gt.length;
+  if (!(nG > 0) || !(t >= gt[0] - 1e-9) || !(t <= gt[nG - 1] + 1e-9)) {
+    throw new Error(`观测时刻 ${t} 超出世界线记录的范围 [${gt[0]}, ${gt[nG - 1]}]`);
+  }
+  if (t >= gt[nG - 1]) return { g: nG - 1, frac: 0 };
+  let lo = 0, hi = nG - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (gt[mid] <= t) lo = mid; else hi = mid; }
+  return { g: lo, frac: Math.max(0, (t - gt[lo]) / (gt[lo + 1] - gt[lo])) };
+}
+
+/** 对所有世界线读出存储空间里的插值（log10 序列即在 log10 空间线性插值）。 */
+function interpStored(e: Ensemble, key: SeriesKey, t: number): Float64Array {
+  const { g, frac } = gridPos(e, t);
+  const nG = e.grid.t.length, data = e.series[key], out = new Float64Array(e.n);
+  for (let i = 0; i < e.n; i++) {
+    const a = data[i * nG + g];
+    out[i] = frac === 0 ? a : a + (data[i * nG + g + 1] - a) * frac;
+  }
+  return out;
+}
+const pow10 = (a: Float64Array): Float64Array => a.map((x) => Math.pow(10, x));
+
+/** 模型对这个观测的读数，每条世界线一个值。 */
+export function predict(e: Ensemble, obs: Observation): Float64Array {
+  const needWindow = obs.quantity === 'horizonDoublingDays';
+  if (needWindow && obs.tStart === undefined) throw new Error(`观测 ${obs.id}：翻倍时间需要窗口起点 tStart`);
+  switch (obs.quantity) {
+    case 'horizonHours': return pow10(interpStored(e, 'log10HorizonH', obs.t));
+    case 'horizonDoublingDays': {
+      const t0 = obs.tStart as number;
+      const a = interpStored(e, 'log10HorizonH', t0), b = interpStored(e, 'log10HorizonH', obs.t);
+      const out = new Float64Array(e.n);
+      for (let i = 0; i < e.n; i++) {
+        const dl = b[i] - a[i];
+        out[i] = dl > 0 ? (DAYS_PER_YEAR * Math.log10(2) * (obs.t - t0)) / dl : Infinity;
+      }
+      return out;
+    }
+    case 'aiPowerGW': return pow10(interpStored(e, 'log10AiPowerGW', obs.t));
+    case 'cogShareInUse': return interpStored(e, 'aCog', obs.t);
+    case 'researchSpeedup': return pow10(interpStored(e, 'log10ResearchSpeedup', obs.t));
+    case 'robotShipmentsPerYear': {
+      const b = pow10(interpStored(e, 'log10RobotProdPerYr', obs.t));
+      if (obs.tStart === undefined) return b;
+      const a = pow10(interpStored(e, 'log10RobotProdPerYr', obs.tStart));
+      // 窗口内平均年产量：对数平均（指数增长时精确）。
+      return b.map((pb, i) => { const pa = a[i]; return pa === pb ? pa : (pb - pa) / Math.log(pb / pa); });
+    }
+    case 'labRevenueUSDPerYear': return interpStored(e, 'aCog', obs.t).map((a) => a * LAB_REVENUE_PER_COG_SHARE);
+  }
+}
+
+// ============================================================================
+// 似然与权重
+// ============================================================================
+
+/** 两段式标准差 [下侧, 上侧]，在误差分布的空间里（lognormal 为自然对数空间）。没有不确定度时返回 null。 */
+export function observationSds(obs: Observation): [number, number] | null {
+  const log = obs.distribution === 'lognormal';
+  if (obs.ci95) {
+    const [lo, hi] = obs.ci95;
+    const c = log ? Math.log(obs.value) : obs.value;
+    const l = log ? Math.log(lo) : lo, h = log ? Math.log(hi) : hi;
+    return [(c - l) / Z975, (h - c) / Z975];
+  }
+  if (log && obs.logSd !== undefined) return [obs.logSd, obs.logSd];
+  if (!log && obs.sd !== undefined) return [obs.sd, obs.sd];
+  return null;
+}
+
+/** 单个观测在每条世界线上的对数似然（省略常数）。 */
+export function observationLogLik(pred: ArrayLike<number>, obs: Observation): Float64Array {
+  const sds = observationSds(obs);
+  if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
+  const log = obs.distribution === 'lognormal';
+  const c = log ? Math.log(obs.value) : obs.value;
+  const out = new Float64Array(pred.length);
+  for (let i = 0; i < pred.length; i++) {
+    const x = pred[i];
+    if (!Number.isFinite(x) || (log && !(x > 0))) { out[i] = -Infinity; continue; }
+    const z = ((log ? Math.log(x) : x) - c) / (x < (log ? obs.value : c) ? sds[0] : sds[1]);
+    out[i] = -0.5 * z * z;
+  }
+  return out;
+}
+
+export interface LogLikResult {
+  /** 每条世界线的对数似然之和。 */
+  logLik: Float64Array;
+  /** 用到的观测 id。 */
+  used: string[];
+  /** 没用的观测及原因（anchor、超出记录范围等）。 */
+  skipped: { id: string; reason: string }[];
+}
+
+/** 一组观测的对数似然之和。anchor 永远跳过；超出记录范围的观测跳过并说明原因。 */
+export function logLikelihoods(e: Ensemble, observations: readonly Observation[]): LogLikResult {
+  const logLik = new Float64Array(e.n);
+  const used: string[] = [], skipped: { id: string; reason: string }[] = [];
+  for (const obs of observations) {
+    if (obs.role === 'anchor') { skipped.push({ id: obs.id, reason: '起点锚：模型起点已经用过，不进入似然' }); continue; }
+    const tFirst = obs.tStart ?? obs.t;
+    if (tFirst < T0) { skipped.push({ id: obs.id, reason: '早于推演起点 2027-01-01' }); continue; }
+    if (obs.t > e.grid.t[e.grid.t.length - 1]) { skipped.push({ id: obs.id, reason: '晚于世界线记录的终点' }); continue; }
+    const ll = observationLogLik(predict(e, obs), obs);
+    for (let i = 0; i < e.n; i++) logLik[i] += ll[i];
+    used.push(obs.id);
+  }
+  return { logLik, used, skipped };
+}
+
+/**
+ * 由对数似然算权重（数值稳定：先减去最大值再取指数），乘上先验权重 base（省略 = 等权），归一化到和为 1。
+ * 全部为 −∞（或 base 全为 0）时返回全 0。
+ */
+export function weightsFromLogLik(logLik: ArrayLike<number>, base?: ArrayLike<number> | null): Float64Array {
+  const n = logLik.length;
+  let max = -Infinity;
+  for (let i = 0; i < n; i++) if ((!base || base[i] > 0) && logLik[i] > max) max = logLik[i];
+  const w = new Float64Array(n);
+  if (max === -Infinity || Number.isNaN(max)) return w;
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const b = base ? base[i] : 1;
+    const v = b > 0 ? b * Math.exp(logLik[i] - max) : 0;
+    w[i] = v > 0 ? v : 0;
+    s += w[i];
+  }
+  if (s > 0) for (let i = 0; i < n; i++) w[i] /= s;
+  return w;
+}
+
+/** 硬分组：满足条件的世界线权重 1，其余 0。 */
+export function conditionWeights(e: Ensemble, predicate: (run: number, e: Ensemble) => boolean): Float64Array {
+  const w = new Float64Array(e.n);
+  for (let i = 0; i < e.n; i++) w[i] = predicate(i, e) ? 1 : 0;
+  return w;
+}
+
+/** 有效样本量低于这个比例（相对世界线条数）就提醒“少数几条世界线主导了结果”。 */
+export const ESS_WARN_FRACTION = 0.05;
+/** 有效样本量的绝对下限：低于它一律提醒（候选世界线很少时，比例口径太松）。 */
+export const ESS_WARN_MIN = 30;
+
+export interface CalibrationResult {
+  /** 归一化权重（和为 1）；退化时全 0。 */
+  weights: Float64Array;
+  logLik: Float64Array;
+  /** 有效样本量与它占世界线条数的比例。 */
+  ess: number;
+  essFraction: number;
+  /** 有效样本量太小：界面应提示“结果由少数几条世界线决定”。 */
+  lowEss: boolean;
+  /** 所有世界线的似然都是 0：观测与模型完全不相容。 */
+  degenerate: boolean;
+  used: string[];
+  skipped: { id: string; reason: string }[];
+}
+
+/** 观测更新：对数似然 → 权重 → 有效样本量。base 是已有的权重（例如前几个季度的更新结果或硬分组）。 */
+export function calibrate(e: Ensemble, observations: readonly Observation[], base?: ArrayLike<number> | null): CalibrationResult {
+  const { logLik, used, skipped } = logLikelihoods(e, observations);
+  const weights = weightsFromLogLik(logLik, base);
+  const ess = effectiveSampleSize(weights);
+  const degenerate = ess === 0;
+  return {
+    weights, logLik, ess, essFraction: e.n > 0 ? ess / e.n : 0,
+    lowEss: ess < Math.max(ESS_WARN_MIN, ESS_WARN_FRACTION * e.n), degenerate, used, skipped,
+  };
+}
+
+// ============================================================================
+// 重采样
+// ============================================================================
+
+/** 系统重采样：按权重抽 m 个下标（可重复），只用一个均匀数，无偏、方差小。种子相同则结果相同。 */
+export function systematicResample(weights: ArrayLike<number>, m: number, seed: number): Int32Array {
+  const n = weights.length;
+  let W = 0;
+  for (let i = 0; i < n; i++) if (weights[i] > 0) W += weights[i];
+  if (!(W > 0)) throw new Error('systematicResample：权重全为 0');
+  const out = new Int32Array(m);
+  const u0 = createRng(seed).next() / m;
+  let i = 0, cum = weights[0] > 0 ? weights[0] / W : 0;
+  for (let k = 0; k < m; k++) {
+    const u = u0 + k / m;
+    while (u >= cum && i < n - 1) { i++; if (weights[i] > 0) cum += weights[i] / W; }
+    out[k] = i;
+  }
+  return out;
+}
+
+/** 重采样下标 → 每条世界线被抽中的次数（可直接当权重用）。 */
+export function indicesToWeights(indices: ArrayLike<number>, n: number): Float64Array {
+  const w = new Float64Array(n);
+  for (let k = 0; k < indices.length; k++) w[indices[k]] += 1;
+  return w;
+}

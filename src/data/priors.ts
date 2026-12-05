@@ -1,8 +1,17 @@
 // priors.ts — 世界线参数的先验、起点观测常数、六类工作和模型结构常数。
-// 数值逐个照搬 prototype/world_v0.mjs；证据等级取自 WORLD_MODEL.md「参数与先验」。
+// 数值逐个照搬 prototype/world_v1.mjs；证据等级取自 WORLD_MODEL.md「参数与先验」。
 // 先验区间一律是 90% 区间（5%–95%）。sampleParams 消耗随机数的顺序与原型完全相同。
 
 import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
+
+// ============================================================================
+// 模型版本
+// ============================================================================
+
+/** 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。 */
+export const MODEL_VERSION = 'v1';
+/** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
+export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
 // ============================================================================
 // 时间轴
@@ -12,8 +21,10 @@ import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
 export const T0 = 2027.0;
 /** 原型的推演终点，小数年。 */
 export const T_END = 2200.0;
-/** 周步长，年。 */
-export const DT = 1 / 52;
+/** 每年的步数（周）。世界层的时钟是整数步数 k：t = t0 + k / STEPS_PER_YEAR（v1，年初精确）。 */
+export const STEPS_PER_YEAR = 52;
+/** 周步长，年。与原型 `1 / 52` 逐位相同。 */
+export const DT = 1 / STEPS_PER_YEAR;
 
 // ============================================================================
 // 起点观测值（2026 年底）
@@ -29,6 +40,17 @@ export const P_EARTH_W = 1e15;
 export const W_PER_GW = 1e9;
 /** 地面 AI 用电上限，相对 P0 的自然对数。与原型 `Math.log(1e6 / P0_GW)` 逐位相同（1e15/1e9 = 1e6 精确）。 */
 export const LN_P_EARTH = Math.log(P_EARTH_W / W_PER_GW / P0_GW);
+/** 世界年产出（名义），美元/年（IMF《世界经济展望》2026 年 10 月；与 start2027.ts 的 START.world.worldOutput 相同）。 */
+export const Y0_USD = 128.0e12;
+/**
+ * AI 数据中心每瓦 IT 功率的全部造价（含芯片、服务器、网络、建筑与电力设施），美元/W
+ * （https://epoch.ai/data-insights/ai-datacenter-cost-breakdown，2026；与 START.world.dataCenterCostPerWatt 相同）。
+ * 现有估计从每 GW 约 350–400 亿美元（一家卖方机构，即 35–40 美元/W）到 500–600 亿美元（其他来源；按设施功率还是 IT 功率计不清楚），取 38。
+ * 用来把 AI 用电换算成装机的重置价值 c_W·P。
+ */
+export const AI_CAPEX_USD_PER_W = 38;
+/** 起点 AI 装机重置价值占世界年产出的比例 ψ0 = P0·c_W / Y0 ≈ 0.0104。运算顺序与原型 `P0_GW * 1e9 * AI_CAPEX_USD_PER_W / Y0_USD` 相同。 */
+export const PSI0 = P0_GW * W_PER_GW * AI_CAPEX_USD_PER_W / Y0_USD;
 /** 前沿实验室研究人力的历史增速，nat/年。 */
 export const G_L_HIST = 0.35;
 /** 实验算力的历史增速，nat/年（约 3 倍/年）。 */
@@ -45,7 +67,7 @@ export type EvidenceTier = 'A' | 'B' | 'C' | 'D';
 export interface SampledParams {
   H0: number; kappa: number; H_AR: number; stall: number; dAGI: number; dROB: number; dASI: number;
   gS0: number; aL: number; aX: number; aR0: number; nu: number; Smax: number;
-  gK0: number; gKinf: number; tauK: number; gEff0: number; effMax: number; b0: number; gB: number;
+  gK0: number; gKinf: number; psiMax: number; gEff0: number; effMax: number; b0: number; gB: number;
   tauDep: number; Tind: number; Tfloor: number; gRob: number; prod0: number; sigma: number;
   Tsp: number;
   winter: boolean; winterStart: number; winterLen: number;
@@ -119,7 +141,10 @@ export const PRIORS: readonly PriorSpec[] = [
   // ---- 算力、能效与电力
   { key: 'gK0', kind: 'lognormal', median: 0.40, p5: 0.28, p95: 0.55, unit: 'OOM/年', label: '起点算力需求增速', tier: 'A' },
   { key: 'gKinf', kind: 'lognormal', median: 0.15, p5: 0.08, p95: 0.25, unit: 'OOM/年', label: '长期算力需求增速', tier: 'C' },
-  { key: 'tauK', kind: 'lognormal', median: 3, p5: 1.5, p95: 6, unit: '年', label: '算力增速衰减半衰期', tier: 'C' },
+  // v1：取代 tauK（同一位置、同为对数正态，随机数流不变）。基线算力需求增速随 ψ = c_W·P/Y 接近 ψmax 从 g_K0 降到 g_K∞。
+  // 依据（二手来源，未逐一核实）：持续多年的投资热潮约占本国 GDP 的 1–3%（美国铁路每十年约 2.5–3%，美国电信 2000 年高峰约 1.2%），
+  // 全球能源投资约占世界产出的 2.8%；芯片和服务器寿命 5–6 年，装机存量约为年投资流量的 6 倍 → 约占世界年产出的 4–15%。
+  { key: 'psiMax', kind: 'lognormal', median: 0.08, p5: 0.035, p95: 0.18, unit: '占世界年产出的比例', label: '基线下 AI 装机重置价值占世界产出的上限', tier: 'C' },
   { key: 'gEff0', kind: 'lognormal', median: 0.13, p5: 0.08, p95: 0.2, unit: 'OOM/年', label: '每瓦算力进步', tier: 'A' },
   { key: 'effMax', kind: 'normal', mean: 2.5, p5: 1.5, p95: 4, clampLo: 1, clampHi: 6, unit: 'OOM', label: '每瓦算力剩余空间', tier: 'B' },
   { key: 'b0', kind: 'lognormal', median: 25, p5: 15, p95: 45, unit: 'GW/年', label: '起点每年可新增 AI 功率', tier: 'C' },
@@ -170,12 +195,13 @@ function deriveParams(p: WorldParams, over: Partial<WorldParams>): void {
 
 /**
  * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
- * 再计算派生量。
+ * 再计算派生量。`priors` 换一张先验表（“我的信念”、回测的 2019 先验）；表里各项的顺序和种类决定随机数的消耗，
+ * 所以改动的表要保持与 PRIORS 相同的键和顺序。默认值下与原型逐位相同。
  */
-export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}): WorldParams {
+export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS): WorldParams {
   const raw: Record<string, number | boolean> = {};
-  for (let i = 0; i < PRIORS.length; i++) {
-    const s = PRIORS[i];
+  for (let i = 0; i < priors.length; i++) {
+    const s = priors[i];
     raw[s.key] = drawPrior(rng, s);
   }
   Object.assign(raw, over);
@@ -187,12 +213,12 @@ export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}): WorldPa
 /** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
   H0: 40, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.6, nu: 1000, Smax: 10,
-  gK0: 0.40, gKinf: 0.15, tauK: 3, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
+  gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };
 
 // ============================================================================
-// 六类工作（v0 设定值）
+// 六类工作（v1：工资份额按劳动统计重新校准，其余为 v0 设定值）
 // ============================================================================
 
 export interface TaskCategory {
@@ -213,15 +239,28 @@ export interface TaskCategory {
   done0: number;
 }
 
+// 工资份额 w（v1 重新校准）：美国各 SOC 大类的工资总额（BLS OEWS 2025 年 5 月，https://www.bls.gov/news.release/ocwage.t01.htm）
+// 按判断拆到六类；高收入国家约占世界劳动收入的 67%（ILO 劳动收入份额 × 世界银行 GDP，2024），其余国家按 ILO 2025 分职业、分收入组的就业
+// 向体力类加权。需要身体在场的护理、餐饮、照护算体力类（与 WORLD_MODEL.md 把护理列入非结构化体力一致）。拆分比例是判断，各份额的合理范围约 ±0.04。
 export const CATS: readonly TaskCategory[] = [
-  { key: 'remoteRoutine', label: '远程常规认知', w: 0.20, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
-  { key: 'remoteLongHorizon', label: '远程长程认知', w: 0.12, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
-  { key: 'inPersonRelational', label: '现场与关系型', w: 0.18, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
-  { key: 'licensedAccountable', label: '持证问责型', w: 0.08, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
-  { key: 'physStructured', label: '结构化体力', w: 0.20, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
+  { key: 'remoteRoutine', label: '远程常规认知', w: 0.14, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
+  { key: 'remoteLongHorizon', label: '远程长程认知', w: 0.17, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
+  { key: 'inPersonRelational', label: '现场与关系型', w: 0.20, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
+  { key: 'licensedAccountable', label: '持证问责型', w: 0.09, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
+  { key: 'physStructured', label: '结构化体力', w: 0.18, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
   { key: 'physUnstructured', label: '非结构化体力', w: 0.22, off: 0.0, lag: 1.5, phys: true, can0: 0.01, done0: 0.005 },
 ];
 export const N_CATS = 6;
+
+/**
+ * 起点的认知工作已替代份额：认知类 done0 按工资份额 w 加权（v1 约 2.45%，v0 的权重下是 2.9%）。
+ * 要用这个数的地方（回测的 2027 年初实际值、收入代理）都从这里推，不写字面量。
+ */
+export function startCogShare(): number {
+  let a = 0, w = 0;
+  for (let j = 0; j < N_CATS; j++) if (!CATS[j].phys) { a += CATS[j].w * CATS[j].done0; w += CATS[j].w; }
+  return a / w;
+}
 
 // ============================================================================
 // 模型结构常数 —— 方程本身的系数，不是先验，也不是起点观测。改它们就是改模型。

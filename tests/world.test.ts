@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import * as proto from '../prototype/world_v0.mjs';
+import * as proto from '../prototype/world_v1.mjs';
 import { createRng, restoreRng } from '../src/sim/rng';
-import { CATS, DT, MEDIAN, PRIORS, sampleParams, type WorldParams } from '../src/data/priors';
+import { AI_CAPEX_USD_PER_W, CATS, DT, MEDIAN, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
+import { START } from '../src/data/start2027';
 import {
-  cloneWorldState, initWorld, observeWorld, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
+  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
   type WorldState,
 } from '../src/sim/world';
 
@@ -85,9 +86,9 @@ describe('world line vs prototype run', () => {
 
   it('reference world-line (MEDIAN) hits the published milestones', () => {
     const { ms } = runWorldLine(sampleParams(createRng(1), MEDIAN));
-    expect(ms.AR!.toFixed(1)).toBe('2030.4');
-    expect(ms.AGI!.toFixed(1)).toBe('2030.8');
-    expect(ms.ASI!.toFixed(1)).toBe('2033.3');
+    expect(ms.AR!.toFixed(1)).toBe('2030.3');
+    expect(ms.AGI!.toFixed(1)).toBe('2030.7');
+    expect(ms.ASI!.toFixed(1)).toBe('2033.4');
     expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.4');
   });
 });
@@ -175,5 +176,60 @@ describe('exo extension point (not in the prototype)', () => {
     while (!worldLineEnded(a)) stepWorldInPlace(a, p);
     while (!worldLineEnded(b)) stepWorldInPlace(b, p, { extraComputeRel: 1 });
     expect(b.ms.AR!).toBeLessThan(a.ms.AR!);
+  });
+});
+
+describe('v1 changes', () => {
+  it('start constants for ψ equal the START data, so they cannot drift', () => {
+    expect(Y0_USD).toBe(START.world.worldOutput.value);
+    expect(AI_CAPEX_USD_PER_W).toBe(START.world.dataCenterCostPerWatt.value);
+    expect(PSI0).toBeCloseTo(0.010390625, 15);
+    expect(DEFAULT_WORLD_START.psi0).toBe(PSI0);
+  });
+
+  it('integer clock: year boundaries are exact and k is saved with the state', () => {
+    const p = sampleParams(createRng(3));
+    const s = initWorld(p);
+    expect(s.k).toBe(0);
+    for (let i = 0; i < 52; i++) stepWorldInPlace(s, p);
+    expect(s.k).toBe(52);
+    expect(s.t).toBe(2028);
+    expect(s.ms.G2028).toBeUndefined();
+    const d = stepWorldInPlace(s, p);   // 第 53 步的时刻正好是 2028.0：年初快照在这一步取（v0 晚一周）
+    expect(d.t).toBe(2028);
+    expect(s.ms.G2028).toBe(d.G);
+    for (let i = 0; i < 52 * 7 - 1; i++) stepWorldInPlace(s, p);
+    expect(s.t).toBe(2035);
+    expect((JSON.parse(JSON.stringify(s)) as WorldState).k).toBe(52 * 8);
+  });
+
+  it('ψ starts at ψ0 with full head room; head is 0 when ψmax ≤ ψ0', () => {
+    const p = sampleParams(createRng(1), MEDIAN);
+    const d = deriveWorld(initWorld(p), p, undefined, {}, createDerived());
+    expect(d.psi).toBe(PSI0);
+    expect(d.head).toBe(1);
+    const q = sampleParams(createRng(1), { ...MEDIAN, psiMax: PSI0 / 2 });
+    expect(deriveWorld(initWorld(q), q, undefined, {}, createDerived()).head).toBe(0);
+  });
+
+  it('research labour multiplier: mL0 at the start, Amdahl or 1 + ν/L_h before AR, continuous at AR', () => {
+    // aL = 1，读数 researchSpeedup 就是 mL 本身。
+    const p = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3 });
+    const s = initWorld(p);
+    const mL = (G: number): number => observeWorld(s, p, { frontierG: G }).researchSpeedup;
+    const amdahl = (G: number): number => 1 / (1 - observeWorld(s, p, { frontierG: G }).aR);
+    expect(mL(0)).toBeCloseTo(1 / (1 - p.aR0), 12);
+    // ν = 1000 远大于 Amdahl：AR 之前跟着 Amdahl 1/(1 − a_R(G)) 走
+    for (const G of [0.5, 1.5, 2.5, 2.99]) expect(mL(G)).toBeCloseTo(amdahl(G), 9);
+    // AR 处供给项连续；ν = 1000 时两侧都由 Amdahl 决定，左侧 1/(1 − 0.997) = 333.3、右侧 AMDAHL_AT_AR = 333（v0 就有的 0.1% 台阶）
+    const eps = 1e-9;
+    expect(Math.abs(mL(3 - eps) / mL(3 + eps) - 1)).toBeLessThan(1.1e-3);
+    const r = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3, nu: 100 });   // ν < 333：两侧都由供给决定，严格连续
+    const sr = initWorld(r);
+    expect(observeWorld(sr, r, { frontierG: 3 - eps }).researchSpeedup).toBeCloseTo(observeWorld(sr, r, { frontierG: 3 + eps }).researchSpeedup, 6);
+    // ν 很小时 AR 之前停在 1 + ν/L_h（L_h 起点为 1）
+    const q = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3, nu: 5 });
+    const sq = initWorld(q);
+    expect(observeWorld(sq, q, { frontierG: 2.5 }).researchSpeedup).toBeCloseTo(6, 12);
   });
 });

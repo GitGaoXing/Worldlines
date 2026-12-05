@@ -9,7 +9,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "forecast": "tsx tools/forecast.ts",
-    "check:forecast": "tsx tools/check-forecast.ts"
+    "check:forecast": "tsx tools/check-forecast.ts",
+    "check:calibrate": "tsx tools/check-calibrate.ts",
+    "backtest": "tsx tools/backtest.ts"
   },
   "dependencies": {
     "preact": "^11.3.0"

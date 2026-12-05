@@ -1,0 +1,162 @@
+/* tokens.css — 设计令牌。深色优先；系统切到浅色时换一组同角色的值。
+   数据色都用 dataviz 校验脚本验过（深色对 --surface-1，浅色对 #fff）：
+   证据等级四色、认知/体力、正负两极各自通过色觉差异与亮度带检查。
+   “先验”故意是中性灰（参照物，不是一个系列），靠虚线和描边做第二编码。 */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- 表面与墨色 */
+  --bg: #0d0f12;            /* 页面底 */
+  --surface-1: #15181c;     /* 卡片、图表底 */
+  --surface-2: #1c2025;     /* 输入、凸起 */
+  --surface-3: #262b31;     /* 按下、悬停 */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-1: #eceef1;        /* 15.3:1 对 surface-1 */
+  --text-2: #a3aab4;        /* 7.6:1 */
+  --text-3: #868e99;        /* 5.4:1，只用于次要说明 */
+  --grid: #252a30;          /* 网格发丝线 */
+  --axis: #474e57;          /* 基线 */
+  --scrim: rgba(5, 6, 8, 0.66);
+
+  /* ---- 交互与主数据色 */
+  --accent: #3a8fe6;        /* 主系列、更新后的分布、选中 */
+  --accent-text: #6aa9f0;   /* 链接与强调文字（7.3:1） */
+  --accent-fill: #1b64be;   /* 文字压在上面的填充（白字 5.0:1） */
+  --on-accent: #ffffff;
+  --focus: #8cc0ff;
+
+  /* ---- 语义：先验 vs 更新 */
+  --prior: #b0b6be;
+  --updated: var(--accent);
+
+  /* ---- 语义：认知 vs 体力 */
+  --cog: #9483ea;
+  --phys: #e0762e;
+
+  /* ---- 语义：发散（秩相关：使里程碑提前 / 推迟） */
+  --neg: #3a8fe6;
+  --pos: #e2604f;
+
+  /* ---- 证据等级 A 实测 · B 趋势外推 · C 模型判断 · D 推测 */
+  --tier-a: #20ab84;
+  --tier-b: #3a8fe6;
+  --tier-c: #c08a26;
+  --tier-d: #cf5f88;
+  --on-tier: #0d0f12;       /* 等级字母（≥5.1:1） */
+
+  /* ---- 状态（总是配文字，不单靠颜色） */
+  --good: #2fbf5a;
+  --warn: #f5b52e;
+  --critical: #ef6a5a;
+
+  /* ---- 顺序色：概率表格子从底色混到这个色 */
+  --seq-strong: #1b64be;
+
+  /* ---- 字体 */
+  --font-sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 字号：12 / 13 / 15 / 16 / 18 / 22 / 28 */
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-md: 0.9375rem;
+  --fs-base: 1rem;
+  --fs-lg: 1.125rem;
+  --fs-xl: 1.375rem;
+  --fs-2xl: 1.75rem;
+  --lh-tight: 1.25;
+  --lh-base: 1.55;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-bold: 650;
+
+  /* ---- 间距：4 的倍数 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+
+  /* ---- 圆角 */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+
+  /* ---- 层级：深色下主要靠表面阶梯，阴影只给浮层 */
+  --elev-1: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  --elev-2: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --elev-3: 0 16px 48px rgba(0, 0, 0, 0.6);
+
+  /* ---- 布局 */
+  --touch: 44px;            /* 最小触控尺寸 */
+  --col-max: 760px;         /* 宽屏下居中列的最大宽度 */
+  --appbar-h: 52px;
+  --tabbar-h: 60px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  /* ---- 动效 */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f4f5f7;
+    --surface-1: #ffffff;
+    --surface-2: #f0f2f5;
+    --surface-3: #e4e7ec;
+    --border: rgba(13, 15, 18, 0.1);
+    --border-strong: rgba(13, 15, 18, 0.2);
+    --text-1: #1a1d21;
+    --text-2: #4f5761;
+    --text-3: #646c76;
+    --grid: #e8eaed;
+    --axis: #b9bec5;
+    --scrim: rgba(13, 15, 18, 0.4);
+
+    --accent: #2366b8;
+    --accent-text: #2366b8;
+    --accent-fill: #2366b8;
+    --focus: #2366b8;
+
+    --prior: #a3aab2;
+    --cog: #7461d6;
+    --phys: #cc5f16;
+    --neg: #2366b8;
+    --pos: #cc4433;
+
+    --tier-a: #0c7d5e;
+    --tier-b: #2366b8;
+    --tier-c: #96670b;
+    --tier-d: #a83c66;
+    --on-tier: #ffffff;
+
+    --good: #1f8a3c;
+    --warn: #9a6200;
+    --critical: #c4372b;
+
+    --seq-strong: #7fb0ea;
+
+    --elev-1: 0 1px 2px rgba(13, 15, 18, 0.06);
+    --elev-2: 0 8px 24px rgba(13, 15, 18, 0.14);
+    --elev-3: 0 16px 48px rgba(13, 15, 18, 0.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+}

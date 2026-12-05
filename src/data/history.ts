@@ -501,6 +501,52 @@ export const HISTORY = {
     ],
   },
 
+  nvidiaInstalledCompute: {
+    key: 'nvidiaInstalledCompute',
+    label: 'NVIDIA 数据中心芯片累计算力',
+    unit: 'FLOP/s',
+    definition:
+      'Epoch AI 按 NVIDIA 财报和数据中心数据集估计的数据中心芯片累计（在用）算力，各代芯片相加。' +
+      '只含 NVIDIA，不含 Google TPU 等；与 aiChipStock（全部厂商累计售出、H100 当量）口径不同。',
+    points: [
+      {
+        t: 2019.0,
+        value: 2.4e19 + 2.2e18,
+        asOf: '2019-01-01',
+        source: 'https://epoch.ai/data-insights/nvidia-chip-production',
+        label: '2019Q1：Volta 2.4e19 + Pascal 2.2e18',
+        quality: 'estimate',
+        note: '页面数据表 2019Q1 行（与 2018Q4 行相同）各代相加；回测的 2019 起点算力。2026-12-05 收集。',
+      },
+      {
+        t: 2019.75,
+        value: 5.2e19 + 2.2e18 + 1.4e17,
+        asOf: '2019-10-01',
+        source: 'https://epoch.ai/data-insights/nvidia-chip-production',
+        label: '2019Q4：Volta 5.2e19 + Pascal 2.2e18 + Quadro RTX 5000 1.4e17',
+        quality: 'estimate',
+        note: '与 2019Q1 相比，0.75 年里每年约 0.42 个量级（2.65 倍）。',
+      },
+      {
+        t: 2024.75,
+        value: 3.0e21 + 8.2e20 + 8.1e19 + 4.4e17 + 2.2e18 + 1.4e17,
+        asOf: '2024-10-01',
+        source: 'https://epoch.ai/data-insights/nvidia-chip-production',
+        label: '2024Q4：Hopper 3.0e21 + Ampere 8.2e20 + Volta 8.1e19 + 其他',
+        quality: 'estimate',
+        note: '页面最后一个季度；正文写“约 400 万 H100 当量”（中位 3.9e21 FLOP/s，90% 区间 3.6e21–4.7e21），2019 年以来每年 2.3 倍（90% 区间 2.2–2.5），页面发布于 2025-02-13。',
+      },
+    ],
+    trend: [
+      {
+        perYear: 2.3,
+        span: '2019 年至 2025 年初，NVIDIA 数据中心芯片累计算力',
+        source: 'https://epoch.ai/data-insights/nvidia-chip-production',
+        note: '约每 10 个月翻倍，90% 区间 2.2–2.5 倍/年。',
+      },
+    ],
+  },
+
   hardwareEfficiency: {
     key: 'hardwareEfficiency',
     label: 'ML 硬件能效',

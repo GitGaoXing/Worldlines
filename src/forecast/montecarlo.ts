@@ -1,5 +1,5 @@
 // montecarlo.ts — 推演模式：对世界线参数做蒙特卡洛，汇总成报告。
-// 统计口径、分组、舍入与 prototype/world_v0.mjs 的命令行部分逐项相同；报告的前八个键与原型写出的 JSON 一致。
+// 统计口径、分组、舍入与 prototype/world_v1.mjs 的命令行部分逐项相同；报告的前九个键与原型写出的 JSON 一致。
 // 纯函数：没有 I/O，没有 console，没有 Node API。
 
 import { sampleParams, T_END, type WorldParams } from '../data/priors';
@@ -49,23 +49,35 @@ export type ByYearMilestone = (typeof BY_YEAR_MILESTONES)[number];
 export const BY_YEAR_YEARS = [2027, 2028, 2029, 2030, 2032, 2035, 2040, 2050] as const;
 
 /** 里程碑表的分位点。 */
-const MS_QS = [0.1, 0.25, 0.5, 0.75, 0.9] as const;
+export const MS_QS = [0.1, 0.25, 0.5, 0.75, 0.9] as const;
 /** 未到达的里程碑在统计里记作 T_END + 1（原型 date()）。 */
 export const UNREACHED = T_END + 1;
-/** 时间跨度翻倍天数的换算：一年 365 天。 */
-const DAYS_PER_YEAR = 365;
+/** 时间跨度翻倍天数的换算：一年 365 天（原型口径）。 */
+export const DAYS_PER_YEAR = 365;
 /** 电力约束推迟的统计只重跑前这么多条。 */
 const POWER_DELAY_MAX_RUNS = 2000;
 /** 条件推演每个情景的条数。 */
 const CONDITIONAL_RUNS = 1500;
 
-/** 路标分组：按 AR 年份。 */
-const SIGNPOST_GROUPS: readonly [string, (r: RunRecord) => boolean][] = [
-  ['全部', () => true],
-  ['AR ≤ 2029', (r) => date(r.ms, 'AR') < 2030],
-  ['AR 2030–2032', (r) => date(r.ms, 'AR') >= 2030 && date(r.ms, 'AR') < 2033],
-  ['AR ≥ 2033', (r) => date(r.ms, 'AR') >= 2033],
+/**
+ * 路标分组：按 AR 年份 [arFrom, arTo)。未到达的 AR 记作无穷大（落在最后一组）。
+ * 推演报告（runForecast）和加权汇总（ensemble.summarize）共用这张表。
+ */
+export const SIGNPOST_AR_GROUPS: readonly { name: string; arFrom: number; arTo: number }[] = [
+  { name: '全部', arFrom: -Infinity, arTo: Infinity },
+  { name: 'AR ≤ 2029', arFrom: -Infinity, arTo: 2030 },
+  { name: 'AR 2030–2032', arFrom: 2030, arTo: 2033 },
+  { name: 'AR ≥ 2033', arFrom: 2033, arTo: Infinity },
 ];
+/** 第一组“全部”不看 AR（包括未到达的）。 */
+function inArGroup(g: { arFrom: number; arTo: number }, ar: number): boolean {
+  if (g.arFrom === -Infinity && g.arTo === Infinity) return true;
+  return ar >= g.arFrom && (ar < g.arTo || g.arTo === Infinity);
+}
+export { inArGroup as inSignpostGroup };
+const SIGNPOST_GROUPS: readonly [string, (r: RunRecord) => boolean][] = SIGNPOST_AR_GROUPS.map(
+  (g): [string, (r: RunRecord) => boolean] => [g.name, (r) => inArGroup(g, date(r.ms, 'AR'))],
+);
 
 /** 条件推演：固定一个假设，其余照常抽样（种子 = seed + 1）。 */
 export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
@@ -78,7 +90,7 @@ export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
 
 /** 敏感度：目标里程碑与参与排序的参数。 */
 export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
-  ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'tauK', 'aL', 'aX', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
+  ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'stall']],
   ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
   ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
@@ -91,14 +103,39 @@ export interface SignpostRow {
   dblDays2027: Tri; h2027: Tri; h2028: Tri; softOOM2027: Tri; power2028: Tri; power2030: Tri; cog2028: Tri; cog2030: Tri;
 }
 export interface ConditionalRow { AR: number; AGI: number; COG50: number; ASI: number }
+/** 路标分组表的一行（v1，原型同名键）：中位数未到达（+∞）记作 null。 */
+export interface SignpostTableRow { share: number; pARbefore2030: number; arMedian: number | null; cog50Median: number | null }
 
-/** 与 prototype/forecast_v0.json 同构、同舍入的部分。 */
+/** 路标分组表的门槛：2027 年时间跨度翻倍天数 120 / 160 天，年底时间跨度 800 / 150 小时；“AR 在 2030 年前”。 */
+export const SIGNPOST_TABLE_DBL_FAST = 120;
+export const SIGNPOST_TABLE_DBL_SLOW = 160;
+export const SIGNPOST_TABLE_H_HIGH = 800;
+export const SIGNPOST_TABLE_H_LOW = 150;
+export const SIGNPOST_TABLE_AR_BY = 2030;
+/** 路标分组表的分组名（顺序同原型）。 */
+export const SIGNPOST_TABLE_GROUPS = [
+  '先验，不看读数', '翻倍时间短于 120 天', '翻倍时间 120–160 天', '翻倍时间长于 160 天', '年底时间跨度超过 800 h', '年底时间跨度不到 150 h',
+] as const;
+
+/** 中位数，未到达记作 +∞（原型 medianInf）：线性插值，上端是 +∞ 时结果是 +∞。 */
+export function medianInf(arr: readonly number[]): number {
+  const a = arr.slice().sort((x, y) => x - y);
+  if (!a.length) return NaN;
+  const i = (a.length - 1) * 0.5, lo = Math.floor(i), hi = Math.ceil(i);
+  if (lo === hi || a[lo] === a[hi]) return a[lo];
+  if (a[hi] === Infinity) return Infinity;
+  return a[lo] + (a[hi] - a[lo]) * (i - lo);
+}
+
+/** 与 prototype/forecast_v1.json 同构、同舍入的部分。 */
 export interface ForecastJson {
   N: number;
   seed: number;
   milestones: Record<ForecastMilestone, MilestoneQuantiles>;
   byYear: Record<ByYearMilestone, Record<string, number>>;
   signposts: Record<string, SignpostRow>;
+  /** v1：按 2027 年的读数分组的表（WORLD_MODEL.md「路标」第二张表的口径），check:calibrate 的参照。 */
+  signpostTable: Record<string, SignpostTableRow>;
   power: { capShareMedian: number; delayASI: [number, number] };
   conditional: Record<string, ConditionalRow>;
   sensitivity: Record<string, Record<string, number>>;
@@ -136,6 +173,8 @@ export interface ForecastDetails {
   /** AI 用电（GW）。 */
   aiPower2030: Tri;
   aiPower2035: Tri;
+  /** 路标分组表（未舍入）：[占世界线, AR 在 2030 年前的概率, AR 中位, COG50 中位]，未到达为 +∞。 */
+  signpostTableRaw: Record<string, [number, number, number, number]>;
   /** 敏感度（未舍入），按 |ρ| 降序。 */
   sensitivityRaw: Record<string, [string, number][]>;
 }
@@ -173,10 +212,10 @@ function date(ms: MilestoneRecord, k: MilestoneKey): number {
   return v === undefined ? UNREACHED : v;
 }
 
-/** 只取原型 JSON 的八个键，键序与原型相同（JSON.stringify 后逐字节可比）。 */
+/** 只取原型 JSON 的九个键，键序与原型相同（JSON.stringify 后逐字节可比）。 */
 export function toPrototypeJson(r: ForecastJson): ForecastJson {
   return {
-    N: r.N, seed: r.seed, milestones: r.milestones, byYear: r.byYear, signposts: r.signposts,
+    N: r.N, seed: r.seed, milestones: r.milestones, byYear: r.byYear, signposts: r.signposts, signpostTable: r.signpostTable,
     power: r.power, conditional: r.conditional, sensitivity: r.sensitivity,
   };
 }
@@ -265,6 +304,28 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
     };
   }
 
+  // ---- 路标分组表（v1）：按 2027 年的读数分组 → 占世界线 / AR 在 2030 年前的概率 / AR 中位 / COG50 中位
+  const dateInf = (r: RunRecord, k: MilestoneKey): number => { const v = r.ms[k]; return v === undefined ? Infinity : v; };
+  const hz28 = (r: RunRecord): number => hz(r, r.ms.G2028);
+  const tablePreds: readonly ((r: RunRecord) => boolean)[] = [
+    () => true,
+    (r) => dbl(r) < SIGNPOST_TABLE_DBL_FAST,
+    (r) => dbl(r) >= SIGNPOST_TABLE_DBL_FAST && dbl(r) <= SIGNPOST_TABLE_DBL_SLOW,
+    (r) => dbl(r) > SIGNPOST_TABLE_DBL_SLOW,
+    (r) => hz28(r) > SIGNPOST_TABLE_H_HIGH,
+    (r) => hz28(r) < SIGNPOST_TABLE_H_LOW,
+  ];
+  const signpostTable: Record<string, SignpostTableRow> = {};
+  const signpostTableRaw: Record<string, [number, number, number, number]> = {};
+  SIGNPOST_TABLE_GROUPS.forEach((name, gi) => {
+    const sub = runs.filter(tablePreds[gi]);
+    const share = sub.length / N, pAR = sub.filter((r) => dateInf(r, 'AR') < SIGNPOST_TABLE_AR_BY).length / sub.length;
+    const arMed = medianInf(sub.map((r) => dateInf(r, 'AR'))), cogMed = medianInf(sub.map((r) => dateInf(r, 'COG50')));
+    const yr = (x: number): number | null => (x === Infinity ? null : +x.toFixed(3));
+    signpostTable[name] = { share: +share.toFixed(4), pARbefore2030: +pAR.toFixed(4), arMedian: yr(arMed), cog50Median: yr(cogMed) };
+    signpostTableRaw[name] = [share, pAR, arMed, cogMed];
+  });
+
   // ---- 电力约束
   const capShareV = runs.filter((r) => r.ms.capShare !== undefined).map((r) => r.ms.capShare!);
   const capShare: Tri = [quantile(capShareV, 0.25), quantile(capShareV, 0.5), quantile(capShareV, 0.75)];
@@ -316,11 +377,11 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   }
 
   return {
-    N, seed, milestones, byYear, signposts, power, conditional, sensitivity,
+    N, seed, milestones, byYear, signposts, signpostTable, power, conditional, sensitivity,
     details: {
       milestonesRaw, byYearRaw, arToAsi, arToAsiExplosive, arToAsiNonExplosive, agiToCog50, explosiveShare,
       r: rQ, G_AR: gArQ, mAR: mArQ, startSpeedup, capShare, capShareOverHalf, powerDelayRuns: M, delayAR, delayASI,
-      aiPower2030, aiPower2035, sensitivityRaw,
+      aiPower2030, aiPower2035, signpostTableRaw, sensitivityRaw,
     },
     runs: { params: runs.map((r) => r.p), ms: runs.map((r) => r.ms), dates },
   };

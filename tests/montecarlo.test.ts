@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as proto from '../prototype/world_v0.mjs';
+import * as proto from '../prototype/world_v1.mjs';
 import { BY_YEAR_MILESTONES, BY_YEAR_YEARS, FORECAST_MILESTONES, quantile, runForecast, spearman, toPrototypeJson } from '../src/forecast/montecarlo';
 import { T_END } from '../src/data/priors';
 
@@ -57,7 +57,7 @@ describe('runForecast', () => {
   });
 
   it('prototype-shaped JSON has the prototype key order', () => {
-    expect(Object.keys(toPrototypeJson(rep))).toEqual(['N', 'seed', 'milestones', 'byYear', 'signposts', 'power', 'conditional', 'sensitivity']);
+    expect(Object.keys(toPrototypeJson(rep))).toEqual(['N', 'seed', 'milestones', 'byYear', 'signposts', 'signpostTable', 'power', 'conditional', 'sensitivity']);
     expect(Object.keys(rep.signposts)).toEqual(['全部', 'AR ≤ 2029', 'AR 2030–2032', 'AR ≥ 2033']);
   });
 

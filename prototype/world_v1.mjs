@@ -1,0 +1,407 @@
+// world_v1.mjs — 世界模型原型 v1：周步长，对隐藏的「世界线参数」做蒙特卡洛。
+// 用法：node prototype/world_v1.mjs [条数=5000] [种子=20270101] [--json 输出文件] [--trace]
+// 单位：时间为年；算力、软件、电力用相对 2027-01-01 的自然对数；G 是有效算力高出 2026 年底前沿的量级数（OOM）。
+// 方程、先验和来源见设计文档的「世界模型」与「2027 起点」两个页签。这里的先验区间一律是 90% 区间（5%–95%）。
+//
+// v0 → v1 的三处改动（起因：2019→2026 回测有 4 个指标落在 80% 区间外，两处结构原因都在下面 1、2）：
+// 1. 基线算力需求增速不再按日历时间衰减（v0：gKinf + (gK0 − gKinf)·0.5^((t − T0)/tauK)），改为按 AI 装机相对世界产出的
+//    饱和程度衰减（logistic 扩散）：ψ = c_W·P / Y（AI 数据中心 IT 装机的重置价值占世界年产出的比例），
+//    head = clamp((ψmax − ψ)/(ψmax − ψ0), 0, 1)，基线 = gKinf + (gK0 − gKinf)·head。
+//    理由：衰减的物理原因是 AI 投资不可能永远快过经济，应由装机规模相对经济的大小驱动，而不是由离起点的年数驱动；
+//    从 2019 起跑时按日历衰减会让 2019–2026 的增速一路放慢，而现实中没有放慢。先验 psiMax 取代 tauK（同一位置、同为对数正态）。
+// 2. AR 之前，AI 在它已经能做的研究任务上的劳动力供给取 AR 时的值：supply = 1 + ν·10^max(0, G − G_AR)/L_h
+//    （v0：10^(G − G_AR)）。ν 是 AI 在当时能做的最难任务上的供给；更容易的任务更多，所以同样的算力能供给更多，
+//    v0 按每 OOM 10 倍往回外推是错的。AR 之后与 v0 完全相同；AR 处连续。
+// 3. 整数时钟：v0 用 t += DT，52 步后时钟读 2027.99999999，t ≥ 2028 等年初快照晚一周。v1 记整数周数 k，t = T0 + k/52。
+// 4. 六类工作的工资份额 w 按劳动统计重新校准（见 CATS 上方的注释）；off、lag、can0、done0 不变。起点认知类在用份额因此从约 2.9% 变为约 2.45%。
+
+const LN10 = Math.log(10), LN2 = Math.log(2);
+const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
+
+// ---- 起点观测值
+const H0_MEDIAN = 40;             // 前沿模型 50% 时间跨度，小时（METR，2026-11-20）
+const P0_GW = 35;                 // 全球 AI 数据中心 IT 功率，GW（由 Epoch 2026-12 数据推算）
+const Y0_USD = 128.0e12;          // 世界年产出（名义），美元/年（IMF《世界经济展望》2026 年 10 月）
+const AI_CAPEX_USD_PER_W = 38;    // AI 数据中心每瓦 IT 功率的全部造价（含芯片），美元/W（Epoch 造价拆分，2026；其他估计约 35–60）
+const PSI0 = P0_GW * 1e9 * AI_CAPEX_USD_PER_W / Y0_USD;   // 起点 AI 装机重置价值占世界年产出的比例 ψ0 ≈ 0.0104
+const LN_P_EARTH = Math.log(1e6 / P0_GW);   // 地面废热上限取 1e15 W = 1e6 GW
+const G_L_HIST = 0.35;            // 前沿实验室研究人力的历史增速，nat/年
+const G_X_HIST = Math.log(3.0);   // 实验算力的历史增速，约 3 倍/年
+
+export function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function gauss(rng) {
+  let u = 0, v = 0;
+  while (u === 0) u = rng();
+  while (v === 0) v = rng();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+const logn = (rng, med, lo, hi) => med * Math.exp((Math.log(hi / lo) / (2 * 1.645)) * gauss(rng));
+const norm = (rng, mean, lo, hi) => mean + ((hi - lo) / (2 * 1.645)) * gauss(rng);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const sig = (x) => 1 / (1 + Math.exp(-x));
+const logit = (p) => Math.log(p / (1 - p));
+
+// 工资份额 w（v1 重新校准）：美国各 SOC 大类的工资总额（BLS OEWS 2025 年 5 月，https://www.bls.gov/news.release/ocwage.t01.htm）
+// 按判断拆到六类；高收入国家约占世界劳动收入的 67%（ILO 劳动收入份额 × 世界银行 GDP，2024），其余国家按 ILO 2025 分职业、分收入组的就业
+// 向体力类加权。需要身体在场的护理、餐饮、照护算体力类（与 WORLD_MODEL.md 把护理列入非结构化体力一致）。拆分比例是判断，各份额的合理范围约 ±0.04。
+// 六类工作：工资份额、能力门槛的偏移（OOM，认知类相对 G_AGI，体力类相对 G_ROB）、部署时滞倍数、
+// 起点 AI 已经能做的任务份额 can0、起点已经在用的份额 done0
+export const CATS = [
+  { key: 'remoteRoutine', w: 0.14, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
+  { key: 'remoteLongHorizon', w: 0.17, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
+  { key: 'inPersonRelational', w: 0.20, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
+  { key: 'licensedAccountable', w: 0.09, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
+  { key: 'physStructured', w: 0.18, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
+  { key: 'physUnstructured', w: 0.22, off: 0.0, lag: 1.5, phys: true, can0: 0.01, done0: 0.005 },
+];
+const LOGIT95 = Math.log(0.95 / 0.05);
+
+export function sampleParams(rng, over = {}) {
+  const z = gauss(rng);
+  const p = {
+    // 能力与研发反馈
+    H0: H0_MEDIAN * Math.pow(10, (z < 0 ? 0.25 : 0.5) * z),   // 起点时间跨度，测量误差上宽下窄
+    kappa: clamp(norm(rng, 0.75, 0.55, 0.95), 0.4, 1.2),      // 有效算力每涨 1 个量级，时间跨度涨多少量级
+    H_AR: logn(rng, 20000, 800, 500000),                      // AI 研究基本自动化所需的 50% 时间跨度，小时
+    stall: rng() < 0.12 ? 1.5 + 1.5 * rng() : 1,              // 12% 的世界线里现有范式撞墙，门槛乘 1.5–3
+    dAGI: logn(rng, 0.5, 0.1, 2),                             // 从 AR 到全部认知工作还差多少量级
+    dROB: logn(rng, 1.0, 0.2, 3),                             // 从 AGI 到非结构化体力工作还差多少量级
+    dASI: 3.0,                                                // ASI 定义为 G_AGI + 3
+    gS0: logn(rng, 0.5, 0.3, 0.8),                            // 没有 AI 助力时的软件效率进步，OOM/年
+    aL: clamp(norm(rng, 0.4, 0.15, 0.65), 0.05, 0.9),         // 研究投入里人力的指数
+    aX: clamp(norm(rng, 0.35, 0.1, 0.6), 0.05, 0.9),          // 研究投入里实验算力的指数
+    aR0: 0.4 + 0.4 * rng(),                                   // 起点已自动化的研究任务份额
+    nu: logn(rng, 1000, 30, 30000),                           // 到 AR 时 AI 研究员数量，相对起点人类研究队伍的倍数
+    Smax: clamp(norm(rng, 10, 6, 14), 3, 16),                 // 软件效率的剩余空间，OOM
+    // 算力、能效与电力
+    gK0: logn(rng, 0.40, 0.28, 0.55),                         // 起点的算力需求增速，OOM/年
+    gKinf: logn(rng, 0.15, 0.08, 0.25),                       // 没有自动化反馈时的长期增速，OOM/年
+    psiMax: logn(rng, 0.08, 0.035, 0.18),                     // 基线下 AI 装机重置价值占世界年产出的上限（v1，取代 tauK；依据见 priors.ts）
+    gEff0: logn(rng, 0.13, 0.08, 0.2),                        // 每瓦算力的进步，OOM/年
+    effMax: clamp(norm(rng, 2.5, 1.5, 4), 1, 6),              // 每瓦算力的剩余空间，OOM
+    b0: logn(rng, 25, 15, 45),                                // 起点每年能给 AI 新增的 IT 功率，GW/年
+    gB: logn(rng, 1.4, 1.2, 1.7),                             // 这个建设速度每年的增长倍数
+    // 部署、机器人与经济
+    tauDep: logn(rng, 5, 2, 12),                              // 从「能做」到「在用」的部署时滞，年
+    Tind: logn(rng, 1.0, 0.25, 3),                            // 体力工作自动化后工业体系的翻倍时间，年
+    Tfloor: logn(rng, 0.15, 0.03, 0.5),                       // 这个翻倍时间在 ASI 下的下限，年
+    gRob: logn(rng, 2.2, 1.5, 3.5),                           // 闭环前通用机器人年产量的增长倍数
+    prod0: logn(rng, 8e4, 4e4, 2e5),                          // 起点通用机器人年产量，台
+    sigma: 0.3 + 0.7 * rng(),                                 // 认知产出与体力产出之间的替代弹性
+    // 太空
+    Tsp: logn(rng, 0.5, 0.1, 2),                              // 太空工业的翻倍时间，年
+    // 情景开关
+    winter: rng() < 0.25, winterStart: 2027.5 + 3.5 * rng(), winterLen: 2 + rng(),   // 投资寒冬，只在 AR 之前生效
+    gov: rng() < 0.15, govLen: 1 + 2 * rng(),                                         // 临近 AR 时的监管减速
+  };
+  Object.assign(p, over);
+  if (over.G_AR === undefined) p.G_AR = Math.max(0.3, Math.log10(p.H_AR / p.H0) / p.kappa) * p.stall;
+  p.G_AGI = p.G_AR + p.dAGI;
+  p.G_ROB = p.G_AGI + p.dROB;
+  p.G_ASI = p.G_AGI + p.dASI;
+  p.rhoHist = p.aL * G_L_HIST + p.aX * G_X_HIST;   // 研究投入的历史增速，nat/年
+  p.r = (p.gS0 * LN10) / p.rhoHist;                 // 研究回报，由历史校准得出，不是自由参数
+  p.explosive = p.r * p.aL;                         // 大于 1：研究自动化后只靠软件就能自我加速
+  return p;
+}
+
+// 先验中位数组成的参考世界线，--trace 用
+export const MEDIAN = {
+  H0: 40, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.6, nu: 1000, Smax: 10,
+  gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
+  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
+};
+
+export function run(p, opts = {}) {
+  const rec = opts.record ? [] : null;
+  let k = 0, t = T0;    // 整数周数 k，t = T0 + k/52（v1）
+  let lnC = 0;          // 物理算力（电力 × 能效）
+  let lnP = 0;          // AI 用电（IT 功率）
+  let eff = 0;          // 每瓦算力累计进步，OOM
+  let lnB = Math.log(p.b0 / P0_GW);   // 每年可新增的 AI 功率，相对 P0
+  let lnQ = 0;          // 累计研究投入
+  let lnLh = 0;         // 人类研究人力
+  let lnY = 0, lnYa = 0;              // GWP，以及其中已被经济吸收的 AI 增量
+  const aHat = CATS.map((c) => c.done0);   // 各类工作已实现的自动化份额
+  let prod = p.prod0, nRob = 1.5 * p.prod0;
+  let lnPspace = null;  // 太空功率，相对 1 GW
+  let govUntil = null, spaceStart = null;
+  let weeks = 0, capWeeks = 0;
+  const ms = {};
+  const SmaxLn = p.Smax * LN10;
+  const logitA0 = logit(p.aR0), logitA1 = logit(0.997);
+  const mL0 = 1 / (1 - p.aR0);
+  let gYsm = 0.03, lnMult0 = null, lnRep = 0;
+  const mark = (k) => { if (ms[k] === undefined) ms[k] = t; };
+
+  while (t < T_END) {
+    const lnS = SmaxLn * (1 - Math.exp(-(p.r * lnQ) / SmaxLn));
+    const G = (lnC + lnS) / LN10;
+
+    // ---- 研究自动化与研究投入
+    const aR = sig(logitA0 + (logitA1 - logitA0) * (G / p.G_AR));
+    const amdahl = G < p.G_AR ? 1 / (1 - aR) : 333 * Math.pow(10, 3 * (G - p.G_AR));
+    const supply = 1 + (p.nu * Math.pow(10, Math.max(0, G - p.G_AR))) / Math.exp(lnLh);   // v1：AR 之前取 AR 时的供给
+    const mL = Math.min(amdahl, Math.max(supply, mL0));
+    const lnL = lnLh + Math.log(mL);                    // 起点的研究速度 = 历史速度 × 当前的 AI 助力
+    let slow = 1;
+    if (p.gov && govUntil === null && G >= p.G_AR - 0.5) govUntil = t + p.govLen;
+    if (govUntil !== null && t < govUntil) slow = 0.5;
+    const inWinter = p.winter && t >= p.winterStart && t < p.winterStart + p.winterLen && ms.AR === undefined;
+    const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnC + Math.log(slow);
+    const dlnQ = Math.exp(lnR - lnQ) * DT;
+
+    // ---- 六类工作的自动化
+    const cover = Math.min(1, (nRob * 2.5) / 2.2e9);   // 一台机器人顶 2.5 个人，全球体力劳动者约 22 亿
+    let aCog = 0, wCog = 0, aPhys = 0, wPhys = 0, lnXc = 0, lnXp = 0;
+    const speed = 1 + 2 * sig(2 * (G - p.G_AGI));      // AGI 之后部署最多快到 3 倍
+    for (let j = 0; j < CATS.length; j++) {
+      const c = CATS[j];
+      const Gj = Math.max(0.3, (c.phys ? p.G_ROB : p.G_AGI) + c.off);
+      const l0 = logit(c.can0);
+      let target = sig(l0 + (LOGIT95 - l0) * (G / Gj));   // 从今天能做的份额出发，到门槛处达到 95%
+      if (c.phys) target = Math.min(target, Math.max(cover, 0.02));
+      const tau = (p.tauDep * c.lag) / speed;
+      const next = Math.min(0.98, aHat[j] + ((target - aHat[j]) / tau) * DT);
+      if (next > aHat[j]) aHat[j] = next;
+      if (aHat[j] >= 0.5 && ms['C' + j] === undefined) ms['C' + j] = t;
+      if (c.phys) { lnXp -= c.w * Math.log(1 - aHat[j]); aPhys += c.w * aHat[j]; wPhys += c.w; }
+      else { lnXc -= c.w * Math.log(1 - aHat[j]); aCog += c.w * aHat[j]; wCog += c.w; }
+    }
+    aCog /= wCog; aPhys /= wPhys; lnXc /= wCog; lnXp /= wPhys;
+    const rho = (p.sigma - 1) / p.sigma;
+    const lnMult = Math.abs(rho) < 1e-6 ? wCog * lnXc + wPhys * lnXp
+      : Math.log(wCog * Math.exp(rho * lnXc) + wPhys * Math.exp(rho * lnXp)) / rho;
+
+    // ---- 机器人
+    const capStruct = sig(2.0 * (G - (p.G_ROB - 1.0) + 1.5));
+    const capUnstr = sig(2.0 * (G - p.G_ROB + 1.5));
+    const TindEff = Math.max(p.Tfloor, p.Tind / (1 + 0.5 * Math.max(0, G - p.G_ROB)));
+    const closed = capUnstr > 0.9 && G >= p.G_AGI;     // 机器人能造机器人，工业闭环
+    let gRobNow = Math.log(p.gRob) * clamp(4 * capStruct, 0.25, 1);
+    if (closed) gRobNow = Math.max(gRobNow, LN2 / TindEff);
+    gRobNow *= Math.max(0, 1 - nRob / 4e9);
+    if (inWinter) gRobNow *= 0.3;
+    prod *= Math.exp(gRobNow * DT);
+    nRob += (prod - nRob / 10) * DT;
+
+    // ---- 算力：先算需求侧增速，再拆成能效和电力，电力受建设速度约束
+    const psi = PSI0 * Math.exp(lnP - lnY);           // v1：AI 装机重置价值 / 世界年产出
+    const head = p.psiMax > PSI0 ? clamp((p.psiMax - psi) / (p.psiMax - PSI0), 0, 1) : 0;   // 离饱和还剩多少
+    let gC = LN10 * (p.gKinf + (p.gK0 - p.gKinf) * head);
+    if (inWinter) gC = LN10 * p.gKinf * 0.5;
+    gC += LN10 * 0.3 * aCog;                           // AI 收入和 AI 设计的芯片抬高投资
+    gC = Math.min(gC, LN10 * 0.6);                     // 晶圆厂扩产的上限，机器人闭环前有效
+    const gInd = (LN2 / TindEff) * aPhys * (closed ? 1 : 0.3);
+    gC = (gC + gInd) * slow;
+    const gEff = eff < p.effMax ? LN10 * p.gEff0 * (1 + aCog) * slow : 0;
+    let gP = Math.max(0, gC - gEff);
+    if (!opts.noPowerCap) {
+      const gPmax = lnP >= LN_P_EARTH ? 0 : Math.exp(lnB - lnP);
+      if (gP > gPmax) { gP = gPmax; if (ms.ASI === undefined) capWeeks++; }
+    }
+    if (ms.ASI === undefined) weeks++;
+    const gB = (inWinter ? 0 : Math.log(p.gB)) + gInd;
+
+    // ---- GWP：潜在增量经过一段吸收时滞才进入产出
+    if (lnMult0 === null) lnMult0 = lnMult;
+    lnRep += (LN2 / TindEff) * aHat[4] * aHat[5] * (closed ? 1 : 0) * DT;
+    const tauAbs = p.tauDep / (1 + 2 * sig(2 * (G - p.G_ASI)));   // ASI 之后经济调整最多快到 3 倍
+    lnYa += (((lnMult - lnMult0) + lnRep - lnYa) / tauAbs) * DT;
+    const lnYnew = 0.03 * (t - T0) + lnYa;
+    gYsm += ((lnYnew - lnY) / DT - gYsm) * DT;         // 一年平滑
+
+    // ---- 里程碑
+    if (ms.G2028 === undefined && t >= 2028) { ms.G2028 = G; ms.S2028 = lnS / LN10; ms.P2028 = P0_GW * Math.exp(lnP); ms.A2028 = aCog; }
+    if (ms.G2029 === undefined && t >= 2029) { ms.G2029 = G; ms.S2029 = lnS / LN10; }
+    if (ms.P2030 === undefined && t >= 2030) { ms.P2030 = P0_GW * Math.exp(lnP); ms.A2030 = aCog; }
+    if (ms.P2035 === undefined && t >= 2035) { ms.P2035 = P0_GW * Math.exp(lnP); ms.A2035 = aCog; }
+    if (G >= p.G_AR) mark('AR');
+    if (G >= p.G_AGI) mark('AGI');
+    if (G >= p.G_ROB) mark('ROB');
+    if (G >= p.G_ASI) { if (ms.ASI === undefined) ms.capShare = capWeeks / Math.max(1, weeks); mark('ASI'); }
+    if (aHat[0] >= 0.5) mark('ROUTINE50');
+    if (aCog >= 0.5) mark('COG50');
+    if (aCog >= 0.9) mark('COG90');
+    if (aPhys >= 0.5) mark('PHYS50');
+    if (gYsm >= 0.1) mark('GWP10');
+    if (gYsm >= 0.3) mark('GWP30');
+    if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = Math.pow(mL, p.aL);
+    if (nRob >= 1e9) mark('ROBOT1B');
+    if (P0_GW * Math.exp(lnP) >= 1000) mark('P1TW');
+    if (lnP >= LN_P_EARTH) mark('PEARTH');
+    // 太空扩张：需要 ASI 加上一半体力工作自动化，再用 3 年铺开
+    if (spaceStart === null && ms.ASI !== undefined && aPhys >= 0.5) spaceStart = t + 3;
+    if (spaceStart !== null && t >= spaceStart) {
+      if (lnPspace === null) lnPspace = 0;
+      lnPspace += (LN2 / Math.max(p.Tsp, p.Tfloor)) * DT;
+      if (lnPspace >= Math.log(1e16 / 1e9)) mark('K1');
+      if (lnPspace >= Math.log(1e26 / 1e9)) mark('K2');
+    }
+    if (rec && Math.abs(t - Math.round(t)) < DT / 2) {
+      rec.push({ t: Math.round(t), G: +G.toFixed(2), S: +(lnS / LN10).toFixed(2), C: +(lnC / LN10).toFixed(2), P_GW: +(P0_GW * Math.exp(lnP)).toPrecision(3),
+        H_h: +(p.H0 * Math.pow(10, p.kappa * G)).toPrecision(3), aR: +aR.toFixed(3), aCog: +aCog.toFixed(2), aPhys: +aPhys.toFixed(2), gY: +gYsm.toFixed(3), nRob: +nRob.toPrecision(2) });
+    }
+
+    // ---- 积分
+    lnQ += dlnQ;
+    eff += (gEff / LN10) * DT;
+    lnP += gP * DT;
+    lnC += (gEff + gP) * DT;
+    lnB += gB * DT;
+    lnLh += (inWinter ? 0 : 0.2 * Math.pow(0.5, (t - T0) / 5)) * DT;
+    lnY = lnYnew;
+    k++;
+    t = T0 + k / STEPS_PER_YEAR;
+    if (ms.K2 !== undefined) break;
+  }
+  return { ms, rec };
+}
+
+// ---------- 统计工具
+export function pct(arr, q) {
+  const a = arr.slice().sort((x, y) => x - y);
+  if (!a.length) return NaN;
+  const i = (a.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
+  return a[lo] + (a[hi] - a[lo]) * (i - lo);
+}
+// 中位数，未到达记作 +∞（v1，路标分组表用）：线性插值，上端是 +∞ 时结果是 +∞。
+export function medianInf(arr) {
+  const a = arr.slice().sort((x, y) => x - y);
+  if (!a.length) return NaN;
+  const i = (a.length - 1) * 0.5, lo = Math.floor(i), hi = Math.ceil(i);
+  if (lo === hi || a[lo] === a[hi]) return a[lo];
+  if (a[hi] === Infinity) return Infinity;
+  return a[lo] + (a[hi] - a[lo]) * (i - lo);
+}
+function spearman(x, y) {
+  const rank = (v) => { const idx = v.map((_, i) => i).sort((a, b) => v[a] - v[b]); const r = new Array(v.length); idx.forEach((k, i) => (r[k] = i)); return r; };
+  const rx = rank(x), ry = rank(y), n = x.length, m = (n - 1) / 2;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) { sxy += (rx[i] - m) * (ry[i] - m); sxx += (rx[i] - m) ** 2; syy += (ry[i] - m) ** 2; }
+  return sxy / Math.sqrt(sxx * syy);
+}
+
+// ---------- 命令行
+if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
+  const args = process.argv.slice(2);
+  const flag = (name) => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
+  const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--json'));
+  const N = +(pos[0] || 5000), seed = +(pos[1] || 20270101);
+
+  if (flag('--trace')) {
+    const { ms, rec } = run(sampleParams(mulberry32(1), MEDIAN), { record: true });
+    console.log('参考世界线（全部先验取中位数）');
+    console.table(rec.filter((r) => r.t <= 2045));
+    console.log(Object.fromEntries(Object.entries(ms).filter(([k]) => /^[A-Z]+\d*[A-Z]*$/.test(k) && !/^[GSPA]20/.test(k)).map(([k, v]) => [k, +v.toFixed(1)])));
+    process.exit(0);
+  }
+
+  const rng = mulberry32(seed);
+  const runs = [];
+  for (let i = 0; i < N; i++) { const p = sampleParams(rng); runs.push({ p, ms: run(p).ms }); }
+  const date = (r, k) => (r.ms[k] === undefined ? T_END + 1 : r.ms[k]);
+  const keys = ['AR', 'AGI', 'ROUTINE50', 'COG50', 'COG90', 'ROB', 'ASI', 'GWP10', 'GWP30', 'ROBOT1B', 'PHYS50', 'P1TW', 'K1', 'K2', 'C0', 'C1', 'C2', 'C3', 'C4', 'C5'];
+  const out = { N, seed, milestones: {}, byYear: {} };
+  console.log(`N=${N} seed=${seed}`);
+  console.log('milestone   p10     p25     p50     p75     p90   | reached');
+  for (const k of keys) {
+    const v = runs.map((r) => date(r, k));
+    const qs = [0.1, 0.25, 0.5, 0.75, 0.9].map((q) => pct(v, q));
+    const reached = v.filter((x) => x <= T_END).length / N;
+    out.milestones[k] = { p10: +qs[0].toFixed(1), p25: +qs[1].toFixed(1), p50: +qs[2].toFixed(1), p75: +qs[3].toFixed(1), p90: +qs[4].toFixed(1), reached: +reached.toFixed(3) };
+    console.log(k.padEnd(10), qs.map((x) => x.toFixed(1).padStart(7)).join(' '), ' |', (reached * 100).toFixed(0) + '%');
+  }
+  const years = [2027, 2028, 2029, 2030, 2032, 2035, 2040, 2050];
+  console.log('\nP(到该年年底):', years.join('   '));
+  for (const k of ['AR', 'AGI', 'ROUTINE50', 'COG50', 'COG90', 'ASI', 'GWP10', 'GWP30', 'PHYS50', 'P1TW']) {
+    const v = runs.map((r) => date(r, k));
+    out.byYear[k] = Object.fromEntries(years.map((y) => [y, +(v.filter((x) => x < y + 1).length / N).toFixed(3)]));
+    console.log(k.padEnd(10), years.map((y) => ((v.filter((x) => x < y + 1).length / N) * 100).toFixed(0).padStart(5) + '%').join(' '));
+  }
+
+  // 起飞速度
+  const both = runs.filter((r) => r.ms.AR !== undefined && r.ms.ASI !== undefined);
+  const q3 = (v) => [0.1, 0.5, 0.9].map((q) => pct(v, q).toFixed(1)).join(' / ');
+  console.log('\nAR → ASI 间隔（年）p10/p50/p90:', q3(both.map((r) => r.ms.ASI - r.ms.AR)));
+  console.log('  r·aL > 1:', q3(both.filter((r) => r.p.explosive > 1).map((r) => r.ms.ASI - r.ms.AR)), '   r·aL ≤ 1:', q3(both.filter((r) => r.p.explosive <= 1).map((r) => r.ms.ASI - r.ms.AR)));
+  console.log('AGI → COG50 间隔（年）p10/p50/p90:', q3(runs.filter((r) => r.ms.AGI && r.ms.COG50).map((r) => r.ms.COG50 - r.ms.AGI)));
+  console.log('r·aL > 1 的世界线占比: %s%%', ((runs.filter((r) => r.p.explosive > 1).length / N) * 100).toFixed(0));
+  console.log('r p10/p50/p90:', q3(runs.map((r) => r.p.r)), '  G_AR:', q3(runs.map((r) => r.p.G_AR)), '  AR 时研究提速倍数:', q3(runs.filter((r) => r.ms.mAR).map((r) => r.ms.mAR)));
+  console.log('起点软件研究提速倍数 p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => Math.pow(1 / (1 - r.p.aR0), r.p.aL)), q).toFixed(2)).join(' / '));
+
+  // 路标：按 AR 年份分组，看 2027、2028 年底能观测到什么
+  const hz = (r, k) => r.p.H0 * Math.pow(10, r.p.kappa * r.ms[k]);
+  const dbl = (r) => (365 * Math.log10(2)) / (r.p.kappa * r.ms.G2028);   // 2027 年内时间跨度的翻倍天数
+  const groups = [['全部', () => true], ['AR ≤ 2029', (r) => date(r, 'AR') < 2030], ['AR 2030–2032', (r) => date(r, 'AR') >= 2030 && date(r, 'AR') < 2033], ['AR ≥ 2033', (r) => date(r, 'AR') >= 2033]];
+  out.signposts = {};
+  console.log('\n路标（p25 / p50 / p75）');
+  for (const [name, f] of groups) {
+    const sub = runs.filter(f);
+    const tri = (fn, d = 0) => [0.25, 0.5, 0.75].map((q) => +pct(sub.map(fn), q).toFixed(d));
+    const row = { share: +(sub.length / N).toFixed(3), dblDays2027: tri(dbl), h2027: tri((r) => hz(r, 'G2028')), h2028: tri((r) => hz(r, 'G2029')), softOOM2027: tri((r) => r.ms.S2028, 2), power2028: tri((r) => r.ms.P2028), power2030: tri((r) => r.ms.P2030), cog2028: tri((r) => r.ms.A2028, 3), cog2030: tri((r) => r.ms.A2030, 2) };
+    out.signposts[name] = row;
+    console.log(`  [${name}，${(row.share * 100).toFixed(0)}%] 2027 年翻倍天数 ${row.dblDays2027.join(' / ')}；2027 年底跨度 ${row.h2027.join(' / ')} h；2028 年底 ${row.h2028.join(' / ')} h；2027 年软件进步 ${row.softOOM2027.join(' / ')} OOM；2028 年初 AI 用电 ${row.power2028.join(' / ')} GW；2030 年初 ${row.power2030.join(' / ')} GW；认知已替代份额 2028 年初 ${row.cog2028.join(' / ')}，2030 年初 ${row.cog2030.join(' / ')}`);
+  }
+
+  // 路标分组表（v1）：按 2027 年的读数分组 → 占世界线 / AR 在 2030 年前的概率 / AR 中位 / COG50 中位（未到达记作 +∞）
+  const dateInf = (r, k) => (r.ms[k] === undefined ? Infinity : r.ms[k]);
+  const tableGroups = [
+    ['先验，不看读数', () => true],
+    ['翻倍时间短于 120 天', (r) => dbl(r) < 120],
+    ['翻倍时间 120–160 天', (r) => dbl(r) >= 120 && dbl(r) <= 160],
+    ['翻倍时间长于 160 天', (r) => dbl(r) > 160],
+    ['年底时间跨度超过 800 h', (r) => hz(r, 'G2028') > 800],
+    ['年底时间跨度不到 150 h', (r) => hz(r, 'G2028') < 150],
+  ];
+  out.signpostTable = {};
+  console.log('\n路标分组表（2027 年的读数 → 占世界线 / AR 在 2030 年前的概率 / AR 中位 / COG50 中位）');
+  for (const [name, f] of tableGroups) {
+    const sub = runs.filter(f);
+    const share = sub.length / N, pAR = sub.filter((r) => dateInf(r, 'AR') < 2030).length / sub.length;
+    const arMed = medianInf(sub.map((r) => dateInf(r, 'AR'))), cogMed = medianInf(sub.map((r) => dateInf(r, 'COG50')));
+    const yr = (x) => (x === Infinity ? null : +x.toFixed(3));
+    out.signpostTable[name] = { share: +share.toFixed(4), pARbefore2030: +pAR.toFixed(4), arMedian: yr(arMed), cog50Median: yr(cogMed) };
+    const ys = (x) => (x === Infinity ? '之后' : x.toFixed(2));
+    console.log(`  ${name}：占 ${(share * 100).toFixed(1)}%；AR<2030 ${(pAR * 100).toFixed(1)}%；AR 中位 ${ys(arMed)}；COG50 中位 ${ys(cogMed)}`);
+  }
+
+  // 电力约束
+  const capShare = runs.filter((r) => r.ms.capShare !== undefined).map((r) => r.ms.capShare);
+  console.log('\nASI 之前电力约束生效的时间占比 p25/p50/p75: %s；占比超过一半的世界线: %s%%', [0.25, 0.5, 0.75].map((q) => pct(capShare, q).toFixed(2)).join(' / '), ((capShare.filter((x) => x > 0.5).length / N) * 100).toFixed(0));
+  const M = Math.min(N, 2000), dAR = [], dASI = [];
+  for (let i = 0; i < M; i++) { const m2 = run(runs[i].p, { noPowerCap: true }).ms; if (m2.AR && runs[i].ms.AR) dAR.push(runs[i].ms.AR - m2.AR); if (m2.ASI && runs[i].ms.ASI) dASI.push(runs[i].ms.ASI - m2.ASI); }
+  console.log('电力约束造成的推迟（年，前 %d 条）AR p50/p90: %s / %s；ASI p50/p90: %s / %s', M, pct(dAR, 0.5).toFixed(2), pct(dAR, 0.9).toFixed(2), pct(dASI, 0.5).toFixed(2), pct(dASI, 0.9).toFixed(2));
+  console.log('AI 用电 2030 年初 p10/p50/p90: %s GW；2035 年初: %s GW', q3(runs.map((r) => r.ms.P2030)), q3(runs.map((r) => r.ms.P2035)));
+  out.power = { capShareMedian: +pct(capShare, 0.5).toFixed(2), delayASI: [+pct(dASI, 0.5).toFixed(2), +pct(dASI, 0.9).toFixed(2)] };
+
+  // 条件推演：固定一个假设，其余照常抽样
+  out.conditional = {};
+  console.log('\n条件推演的中位数（各 1500 条）      AR      AGI     COG50   ASI');
+  const cases = [['H_AR = 2,000 h', { H_AR: 2000 }], ['H_AR = 20,000 h', { H_AR: 20000 }], ['H_AR = 200,000 h', { H_AR: 200000 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]];
+  for (const [name, over] of cases) {
+    const r2 = mulberry32(seed + 1), sub = [];
+    for (let i = 0; i < 1500; i++) sub.push(run(sampleParams(r2, over)).ms);
+    const med = (k) => +pct(sub.map((m) => (m[k] === undefined ? T_END + 1 : m[k])), 0.5).toFixed(1);
+    out.conditional[name] = { AR: med('AR'), AGI: med('AGI'), COG50: med('COG50'), ASI: med('ASI') };
+    console.log(name.padEnd(28), Object.values(out.conditional[name]).map((x) => String(x).padStart(7)).join(' '));
+  }
+
+  // 敏感度
+  const rankCorr = (target, names) => names.map((k) => [k, spearman(runs.map((r) => (typeof r.p[k] === 'boolean' ? +r.p[k] : r.p[k])), runs.map((r) => date(r, target)))]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  out.sensitivity = {};
+  for (const [target, names] of [['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'stall']], ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]]) {
+    const s = rankCorr(target, names);
+    out.sensitivity[target] = Object.fromEntries(s.map(([k, v]) => [k, +v.toFixed(2)]));
+    console.log(`\n与 ${target} 日期的 Spearman 秩相关: ` + s.slice(0, 8).map(([k, v]) => `${k} ${v.toFixed(2)}`).join('  '));
+  }
+  const jsonPath = flag('--json');
+  if (typeof jsonPath === 'string') { const fs = await import('node:fs'); fs.writeFileSync(jsonPath, JSON.stringify(out, null, 1)); console.log('\n已写出 ' + jsonPath); }
+}

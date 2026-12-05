@@ -1,0 +1,299 @@
+// ObservationsPanel.tsx — 观测更新：按读数给已有的世界线加权（不重跑），并排看先验和更新后的分布。
+
+import { useState } from 'preact/hooks';
+import type { Ensemble } from '../../forecast/ensemble';
+import type { EnsembleSummary } from '../../forecast/summary';
+import { QUANTITY_LABELS, type CalibrationResult, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
+import { HYPOTHETICAL_READINGS, OBSERVATION_QUANTITIES, READINGS, decimalYear, validateReading, type ReadingInput } from '../../data/observations';
+import { T0 } from '../../data/priors';
+import { CdfChart } from '../charts/CdfChart';
+import { BandChart } from '../charts/BandChart';
+import { SegmentedControl } from '../components/Segmented';
+import { formatBig, formatCount, formatNumber, formatPct, formatYearCompact } from '../format';
+import { exactCdf, seriesBand } from './liveAdapter';
+import { milestoneInfo } from './labels';
+import type { ActiveReading } from './useForecast';
+import type { StoredReading } from './storage';
+
+/** 输入框里的单位换算（只是显示单位，不是模型参数）：份额按百分数输入，收入按亿美元输入。 */
+const INPUT_UNITS: Partial<Record<ObservationQuantity, { factor: number; unit: string }>> = {
+  cogShareInUse: { factor: 0.01, unit: '%' },
+  labRevenueUSDPerYear: { factor: 1e8, unit: '亿美元/年' },
+};
+const unitOf = (q: ObservationQuantity) => INPUT_UNITS[q] ?? { factor: 1, unit: QUANTITY_LABELS[q].unit };
+/** 需要窗口起点的量：翻倍时间必填，年出货量可选。 */
+const WINDOW: Partial<Record<ObservationQuantity, 'required' | 'optional'>> = { horizonDoublingDays: 'required', robotShipmentsPerYear: 'optional' };
+
+function formatObsValue(q: ObservationQuantity, v: number): string {
+  const u = unitOf(q);
+  const x = v / u.factor;
+  return `${x >= 1e5 ? formatBig(x) : formatNumber(x)} ${u.unit}`;
+}
+
+function obsInterval(o: Observation): string {
+  if (o.ci95) return `95% 区间 ${formatObsValue(o.quantity, o.ci95[0])}–${formatObsValue(o.quantity, o.ci95[1])}`;
+  if (o.logSd !== undefined) return `对数标准差 ${formatNumber(o.logSd)}`;
+  if (o.sd !== undefined) return `标准差 ${formatObsValue(o.quantity, o.sd)}`;
+  return '';
+}
+
+/** “假设：……” → “如果测得……” */
+function ifPhrase(label: string): string {
+  return `如果测得${label.replace(/^假设[：:]\s*/, '')}`;
+}
+
+interface Props {
+  active: ActiveReading[];
+  calibration: CalibrationResult | null;
+  hypotheticals: string[];
+  readings: StoredReading[];
+  onToggleHypothetical: (id: string) => void;
+  onAdd: (r: StoredReading) => void;
+  onRemove: (uid: string) => void;
+  ensemble: Ensemble | null;
+  priorSummary: EnsembleSummary | null;
+  updatedSummary: EnsembleSummary | null;
+  updatedPending: boolean;
+  tEnd: number;
+  headlineKeys: string[];
+}
+
+export function ObservationsPanel(p: Props) {
+  const { calibration: cal, ensemble } = p;
+  const [cdfKey, setCdfKey] = useState(p.headlineKeys[0]);
+  const reasonFor = (id: string) => cal?.skipped.find((s) => s.id === id)?.reason;
+  const weights = cal && cal.used.length > 0 && !cal.degenerate ? cal.weights : null;
+  const n = ensemble?.n ?? 0;
+
+  return (
+    <div class="obs">
+      <section class="obs__group" aria-labelledby="obs-real">
+        <h3 class="subhead" id="obs-real">现实读数</h3>
+        {READINGS.length === 0 ? (
+          <p class="fineprint">还没有推演起点（2027-01-01）之后的现实读数。新读数按季度追加到 src/data/observations.ts，出来后会自动用上。</p>
+        ) : (
+          <ul class="obs__list">
+            {READINGS.map((o) => (
+              <li class="obs__item" key={o.id}>
+                <span class="obs__label">{o.label}</span>
+                <span class="obs__detail num">{formatObsValue(o.quantity, o.value)} · {obsInterval(o)} · {o.asOf}</span>
+                {reasonFor(o.id) && <span class="obs__warn">没有使用：{reasonFor(o.id)}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section class="obs__group" aria-labelledby="obs-hyp">
+        <h3 class="subhead" id="obs-hyp">假设读数</h3>
+        <p class="fineprint">不是现实数据。打开一个，看“如果真测到这个数”分布会往哪边移。</p>
+        <ul class="obs__list">
+          {HYPOTHETICAL_READINGS.map((o) => {
+            const on = p.hypotheticals.includes(o.id);
+            return (
+              <li key={o.id}>
+                <button type="button" class={`toggle${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => p.onToggleHypothetical(o.id)}>
+                  <span class="toggle__box" aria-hidden="true">{on ? '✓' : ''}</span>
+                  <span class="toggle__text">
+                    <span>{ifPhrase(o.label)}</span>
+                    <span class="obs__detail num">{obsInterval(o)}</span>
+                  </span>
+                </button>
+                {on && reasonFor(o.id) && <span class="obs__warn">没有使用：{reasonFor(o.id)}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section class="obs__group" aria-labelledby="obs-mine">
+        <h3 class="subhead" id="obs-mine">自己输入的读数</h3>
+        {p.readings.length > 0 && (
+          <ul class="obs__list">
+            {p.readings.map((r) => {
+              const act = p.active.find((a) => a.uid === r.uid);
+              const q = r.input.quantity as ObservationQuantity;
+              const known = (OBSERVATION_QUANTITIES as readonly string[]).includes(q);
+              return (
+                <li class="obs__item obs__item--row" key={r.uid}>
+                  <span class="obs__text">
+                    <span class="obs__label">{known ? QUANTITY_LABELS[q].label : r.input.quantity}{r.startDate ? `（${r.startDate} 至 ${r.date}）` : `（${r.date}）`}</span>
+                    {known && (
+                      <span class="obs__detail num">
+                        {formatObsValue(q, r.input.value)}
+                        {r.input.ci95 && ` · 95% 区间 ${formatObsValue(q, r.input.ci95[0])}–${formatObsValue(q, r.input.ci95[1])}`}
+                      </span>
+                    )}
+                    {!act && <span class="obs__warn">这条读数在当前设置下不合法（例如晚于推演终点），没有使用</span>}
+                    {act && reasonFor(act.obs.id) && <span class="obs__warn">没有使用：{reasonFor(act.obs.id)}</span>}
+                  </span>
+                  <button type="button" class="btn btn--secondary btn--sm" onClick={() => p.onRemove(r.uid)} aria-label={`删除这条读数：${known ? QUANTITY_LABELS[q].label : ''} ${r.date}`}>删除</button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <ReadingForm tEnd={p.tEnd} onAdd={p.onAdd} />
+      </section>
+
+      <section class="obs__group" aria-labelledby="obs-result" aria-live="polite">
+        <h3 class="subhead" id="obs-result">先验与更新后</h3>
+        {!cal || cal.used.length === 0 ? (
+          <p class="fineprint">还没有生效的读数，下面的报告都是先验。打开一个假设读数或输入一条读数试试。</p>
+        ) : cal.degenerate ? (
+          <p class="notice notice--warn">所有世界线都和这些读数对不上（每条的似然都是 0），没法加权。报告仍显示先验。检查一下读数和区间，或者去掉其中一条。</p>
+        ) : (
+          <>
+            <p class="body-text num">
+              用了 {cal.used.length} 条读数。有效样本量 {formatCount(Math.round(cal.ess))} 条，占 {formatCount(n)} 条的 {formatPct(cal.essFraction)}：
+              加权之后，结果大约相当于这么多条等权世界线的分量。
+            </p>
+            {cal.lowEss && (
+              <p class="notice notice--warn">
+                有效样本量很小，结果主要由少数几条世界线决定，区间和年份都不可靠。读数的区间可能太窄，或者和模型的大多数世界线不相容。
+              </p>
+            )}
+            <CompareTable prior={p.priorSummary} updated={p.updatedSummary} keys={p.headlineKeys} pending={p.updatedPending} />
+          </>
+        )}
+        {ensemble && weights && (
+          <>
+            <SegmentedControl
+              size="sm" label="累积分布的里程碑" value={cdfKey} onChange={setCdfKey}
+              options={p.headlineKeys.map((k) => ({ value: k, label: milestoneInfo(k).short }))}
+            />
+            <CdfChart
+              label={`${milestoneInfo(cdfKey).name}（更新后）`}
+              points={exactCdf((ensemble.milestones as Record<string, Float64Array>)[cdfKey], weights, T0, ensemble.tEnd)}
+              prior={exactCdf((ensemble.milestones as Record<string, Float64Array>)[cdfKey], null, T0, ensemble.tEnd)}
+              domain={[T0, Math.min(ensemble.tEnd, 2050)]}
+            />
+            <div class="chart-legend" aria-hidden="true">
+              <span class="chart-legend__item"><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" class="cdf-line cdf-line--prior" /></svg>先验</span>
+              <span class="chart-legend__item"><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" class="cdf-line" /></svg>更新后</span>
+            </div>
+            <BandChart
+              title="认知工作已替代份额：先验与更新后"
+              loading={p.updatedPending || !p.priorSummary}
+              domain={[T0, Math.min(ensemble.tEnd, 2045)]}
+              series={[
+                seriesBand(p.priorSummary, 'aCog', '先验', 'prior', 2045),
+                seriesBand(p.updatedSummary, 'aCog', '更新后', 'updated', 2045),
+              ].filter((s): s is NonNullable<typeof s> => s !== null)}
+            />
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function CompareTable({ prior, updated, keys, pending }: { prior: EnsembleSummary | null; updated: EnsembleSummary | null; keys: string[]; pending: boolean }) {
+  const ms = (s: EnsembleSummary | null, k: string) => (s?.milestones as Record<string, { p10: number; p50: number; p90: number }> | undefined)?.[k];
+  const y = (v: number | undefined) => (v === undefined ? '…' : Number.isFinite(v) ? formatYearCompact(v) : '之后');
+  return (
+    <div class="table-wrap" tabIndex={0} role="region" aria-label="先验与更新后的中位年份">
+      <table class="data-table num">
+        <thead>
+          <tr><th scope="col">里程碑</th><th scope="col">先验中位</th><th scope="col">更新后中位</th><th scope="col">更新后八成</th></tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => {
+            const a = ms(prior, k), b = ms(updated, k);
+            return (
+              <tr key={k}>
+                <th scope="row">{milestoneInfo(k).short}</th>
+                <td>{y(a?.p50)}</td>
+                <td>{pending ? '…' : y(b?.p50)}</td>
+                <td>{pending || !b ? '…' : `${y(b.p10)}–${y(b.p90)}`}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 输入表单
+
+let uidCounter = 0;
+const newUid = () => `${Date.now().toString(36)}-${(++uidCounter).toString(36)}`;
+
+function ReadingForm({ tEnd, onAdd }: { tEnd: number; onAdd: (r: StoredReading) => void }) {
+  const [q, setQ] = useState<ObservationQuantity>('horizonHours');
+  const [date, setDate] = useState('');
+  const [start, setStart] = useState('');
+  const [value, setValue] = useState('');
+  const [lo, setLo] = useState('');
+  const [hi, setHi] = useState('');
+  const [errors, setErrors] = useState<string[]>([]);
+  const u = unitOf(q);
+  const win = WINDOW[q];
+
+  const submit = (e: Event) => {
+    e.preventDefault();
+    const errs: string[] = [];
+    const num = (s: string, name: string) => {
+      const x = Number(s.replace(/,/g, '').trim());
+      if (s.trim() === '' || !Number.isFinite(x)) { errs.push(`${name}要填一个数`); return NaN; }
+      return x * u.factor;
+    };
+    let t = NaN, tStart: number | undefined;
+    try { if (date) t = decimalYear(date); else errs.push('要填读数的日期'); } catch { errs.push('日期格式不对'); }
+    if (win === 'required' && !start) errs.push('翻倍时间要填窗口起点的日期');
+    if (start) { try { tStart = decimalYear(start); } catch { errs.push('窗口起点的日期格式不对'); } }
+    const v = num(value, '读数'), l = num(lo, '95% 区间下限'), h = num(hi, '95% 区间上限');
+    if (errs.length) { setErrors(errs); return; }
+    const input: ReadingInput = { quantity: q, value: v, t, ci95: [l, h], label: `${QUANTITY_LABELS[q].label}（自己输入）`, asOf: date };
+    if (tStart !== undefined) input.tStart = tStart;
+    const res = validateReading(input, tEnd);
+    if (!res.ok) { setErrors(res.errors); return; }
+    onAdd({ uid: newUid(), input, date, startDate: start || undefined });
+    setErrors([]); setValue(''); setLo(''); setHi('');
+  };
+
+  return (
+    <form class="reading-form" onSubmit={submit} noValidate>
+      <label class="field">
+        <span class="field__label">观测量</span>
+        <select class="field__input" value={q} onChange={(e) => { setQ((e.currentTarget as HTMLSelectElement).value as ObservationQuantity); setErrors([]); }}>
+          {OBSERVATION_QUANTITIES.map((k) => <option value={k} key={k}>{QUANTITY_LABELS[k].label}</option>)}
+        </select>
+      </label>
+      <div class="field-row">
+        {win && (
+          <label class="field">
+            <span class="field__label">窗口起点{win === 'optional' ? '（可不填）' : ''}</span>
+            <input class="field__input" type="date" min="2027-01-01" value={start} onInput={(e) => setStart((e.currentTarget as HTMLInputElement).value)} />
+          </label>
+        )}
+        <label class="field">
+          <span class="field__label">{win ? '窗口终点' : '读数日期'}</span>
+          <input class="field__input" type="date" min="2027-01-01" value={date} onInput={(e) => setDate((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+      </div>
+      <div class="field-row field-row--3">
+        <label class="field">
+          <span class="field__label">读数（{u.unit}）</span>
+          <input class="field__input num" inputMode="decimal" value={value} onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <label class="field">
+          <span class="field__label">95% 下限</span>
+          <input class="field__input num" inputMode="decimal" value={lo} onInput={(e) => setLo((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <label class="field">
+          <span class="field__label">95% 上限</span>
+          <input class="field__input num" inputMode="decimal" value={hi} onInput={(e) => setHi((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+      </div>
+      {errors.length > 0 && (
+        <ul class="form-errors" role="alert">
+          {errors.map((e) => <li key={e}>{e}</li>)}
+        </ul>
+      )}
+      <button type="submit" class="btn btn--primary">加入这条读数</button>
+      <p class="fineprint">读数只存在这台设备的浏览器里。日期要在 2027-01-01 之后：更早的读数模型起点已经用过。</p>
+    </form>
+  );
+}
