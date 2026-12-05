@@ -1,0 +1,328 @@
+// priors.ts — 世界线参数的先验、起点观测常数、六类工作和模型结构常数。
+// 数值逐个照搬 prototype/world_v0.mjs；证据等级取自 WORLD_MODEL.md「参数与先验」。
+// 先验区间一律是 90% 区间（5%–95%）。sampleParams 消耗随机数的顺序与原型完全相同。
+
+import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
+
+// ============================================================================
+// 时间轴
+// ============================================================================
+
+/** 起点：2027-01-01，小数年。 */
+export const T0 = 2027.0;
+/** 原型的推演终点，小数年。 */
+export const T_END = 2200.0;
+/** 周步长，年。 */
+export const DT = 1 / 52;
+
+// ============================================================================
+// 起点观测值（2026 年底）
+// ============================================================================
+
+/** 前沿模型 50% 时间跨度的中位估计，小时（METR，2026-11-20）。 */
+export const H0_MEDIAN = 40;
+/** 全球 AI 数据中心 IT 功率，GW（由 Epoch 2026-12 数据推算）。 */
+export const P0_GW = 35;
+/** 地面废热上限，W（约全球平均 2 W/m²）。 */
+export const P_EARTH_W = 1e15;
+/** 1 GW = 1e9 W。 */
+export const W_PER_GW = 1e9;
+/** 地面 AI 用电上限，相对 P0 的自然对数。与原型 `Math.log(1e6 / P0_GW)` 逐位相同（1e15/1e9 = 1e6 精确）。 */
+export const LN_P_EARTH = Math.log(P_EARTH_W / W_PER_GW / P0_GW);
+/** 前沿实验室研究人力的历史增速，nat/年。 */
+export const G_L_HIST = 0.35;
+/** 实验算力的历史增速，nat/年（约 3 倍/年）。 */
+export const G_X_HIST = Math.log(3.0);
+
+// ============================================================================
+// 世界线参数的先验
+// ============================================================================
+
+/** 证据等级：A 实测，B 趋势外推，C 模型判断，D 推测。 */
+export type EvidenceTier = 'A' | 'B' | 'C' | 'D';
+
+/** 抽样得到的参数（未含派生量）。 */
+export interface SampledParams {
+  H0: number; kappa: number; H_AR: number; stall: number; dAGI: number; dROB: number; dASI: number;
+  gS0: number; aL: number; aX: number; aR0: number; nu: number; Smax: number;
+  gK0: number; gKinf: number; tauK: number; gEff0: number; effMax: number; b0: number; gB: number;
+  tauDep: number; Tind: number; Tfloor: number; gRob: number; prod0: number; sigma: number;
+  Tsp: number;
+  winter: boolean; winterStart: number; winterLen: number;
+  gov: boolean; govLen: number;
+}
+
+/** 由抽样参数算出的派生量。 */
+export interface DerivedParams {
+  /** AR 门槛，OOM（相对 2026 年底前沿的有效算力量级）。 */
+  G_AR: number;
+  G_AGI: number;
+  G_ROB: number;
+  G_ASI: number;
+  /** 研究投入的历史增速，nat/年。 */
+  rhoHist: number;
+  /** 研究回报，由历史校准得出。 */
+  r: number;
+  /** r·aL；大于 1 时研究自动化后只靠软件就能自我加速。 */
+  explosive: number;
+}
+
+/** 一条世界线的全部参数。 */
+export type WorldParams = SampledParams & DerivedParams;
+
+export type ParamKey = keyof SampledParams;
+
+interface PriorBase {
+  key: ParamKey;
+  /** 单位。 */
+  unit: string;
+  /** 简短中文名。 */
+  label: string;
+  /** 证据等级；null 表示是定义而不是先验。 */
+  tier: EvidenceTier | null;
+}
+
+/** H0 专用：中位 × 10^(s·z)，z<0 时 s = scaleLo，否则 scaleHi（测量误差上宽下窄）。消耗 1 个 gauss。 */
+export interface PriorAsymLog10 extends PriorBase { kind: 'asymLog10'; median: number; scaleLo: number; scaleHi: number }
+/** clamp(norm(mean, p5, p95), clampLo, clampHi)。消耗 1 个 gauss。 */
+export interface PriorNormal extends PriorBase { kind: 'normal'; mean: number; p5: number; p95: number; clampLo: number; clampHi: number }
+/** logn(median, p5, p95)。消耗 1 个 gauss。 */
+export interface PriorLogNormal extends PriorBase { kind: 'lognormal'; median: number; p5: number; p95: number }
+/** min + (max − min)·u。消耗 1 个均匀数。 */
+export interface PriorUniform extends PriorBase { kind: 'uniform'; min: number; max: number }
+/** 以概率 prob 取 min + (max − min)·u，否则取 off。消耗 1 个均匀数，命中时再消耗 1 个。 */
+export interface PriorSwitchUniform extends PriorBase { kind: 'switchUniform'; prob: number; min: number; max: number; off: number }
+/** u < prob。消耗 1 个均匀数。 */
+export interface PriorBernoulli extends PriorBase { kind: 'bernoulli'; prob: number }
+/** 固定值，不消耗随机数。 */
+export interface PriorFixed extends PriorBase { kind: 'fixed'; value: number }
+
+export type PriorSpec =
+  | PriorAsymLog10 | PriorNormal | PriorLogNormal | PriorUniform | PriorSwitchUniform | PriorBernoulli | PriorFixed;
+
+/** 先验表。顺序就是抽样顺序，与原型 sampleParams 的对象字面量顺序相同，不要调换。 */
+export const PRIORS: readonly PriorSpec[] = [
+  // ---- 能力与研发反馈
+  { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.5, unit: 'h', label: '起点时间跨度', tier: 'A' },
+  { key: 'kappa', kind: 'normal', mean: 0.75, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
+  { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度', tier: 'C' },
+  { key: 'stall', kind: 'switchUniform', prob: 0.12, min: 1.5, max: 3, off: 1, unit: '×', label: '撞墙情景：AR 门槛倍数', tier: 'C' },
+  { key: 'dAGI', kind: 'lognormal', median: 0.5, p5: 0.1, p95: 2, unit: 'OOM', label: 'AR 到 AGI 的差距', tier: 'C' },
+  { key: 'dROB', kind: 'lognormal', median: 1.0, p5: 0.2, p95: 3, unit: 'OOM', label: 'AGI 到通用机器人的差距', tier: 'C' },
+  { key: 'dASI', kind: 'fixed', value: 3.0, unit: 'OOM', label: 'ASI 定义：AGI 之上的量级', tier: null },
+  { key: 'gS0', kind: 'lognormal', median: 0.5, p5: 0.3, p95: 0.8, unit: 'OOM/年', label: '无 AI 助力时的软件效率进步', tier: 'B' },
+  { key: 'aL', kind: 'normal', mean: 0.4, p5: 0.15, p95: 0.65, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的人力指数 α_L', tier: 'C' },
+  { key: 'aX', kind: 'normal', mean: 0.35, p5: 0.1, p95: 0.6, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的实验算力指数 α_X', tier: 'C' },
+  { key: 'aR0', kind: 'uniform', min: 0.4, max: 0.8, unit: '份额', label: '起点已自动化的研究任务', tier: 'B' },
+  { key: 'nu', kind: 'lognormal', median: 1000, p5: 30, p95: 30000, unit: '× 人类研究队伍', label: '到 AR 时 AI 研究员数量', tier: 'C' },
+  { key: 'Smax', kind: 'normal', mean: 10, p5: 6, p95: 14, clampLo: 3, clampHi: 16, unit: 'OOM', label: '软件效率剩余空间', tier: 'C' },
+  // ---- 算力、能效与电力
+  { key: 'gK0', kind: 'lognormal', median: 0.40, p5: 0.28, p95: 0.55, unit: 'OOM/年', label: '起点算力需求增速', tier: 'A' },
+  { key: 'gKinf', kind: 'lognormal', median: 0.15, p5: 0.08, p95: 0.25, unit: 'OOM/年', label: '长期算力需求增速', tier: 'C' },
+  { key: 'tauK', kind: 'lognormal', median: 3, p5: 1.5, p95: 6, unit: '年', label: '算力增速衰减半衰期', tier: 'C' },
+  { key: 'gEff0', kind: 'lognormal', median: 0.13, p5: 0.08, p95: 0.2, unit: 'OOM/年', label: '每瓦算力进步', tier: 'A' },
+  { key: 'effMax', kind: 'normal', mean: 2.5, p5: 1.5, p95: 4, clampLo: 1, clampHi: 6, unit: 'OOM', label: '每瓦算力剩余空间', tier: 'B' },
+  { key: 'b0', kind: 'lognormal', median: 25, p5: 15, p95: 45, unit: 'GW/年', label: '起点每年可新增 AI 功率', tier: 'C' },
+  { key: 'gB', kind: 'lognormal', median: 1.4, p5: 1.2, p95: 1.7, unit: '×/年', label: '电力建设速度的年增长倍数', tier: 'C' },
+  // ---- 部署、机器人与经济
+  { key: 'tauDep', kind: 'lognormal', median: 5, p5: 2, p95: 12, unit: '年', label: '部署时滞', tier: 'C' },
+  { key: 'Tind', kind: 'lognormal', median: 1.0, p5: 0.25, p95: 3, unit: '年', label: '闭环后工业翻倍时间', tier: 'D' },
+  { key: 'Tfloor', kind: 'lognormal', median: 0.15, p5: 0.03, p95: 0.5, unit: '年', label: '工业翻倍时间下限', tier: 'D' },
+  { key: 'gRob', kind: 'lognormal', median: 2.2, p5: 1.5, p95: 3.5, unit: '×/年', label: '闭环前机器人产量年增长倍数', tier: 'B' },
+  { key: 'prod0', kind: 'lognormal', median: 8e4, p5: 4e4, p95: 2e5, unit: '台/年', label: '起点通用机器人年产量', tier: 'B' },
+  { key: 'sigma', kind: 'uniform', min: 0.3, max: 1.0, unit: '—', label: '认知与体力产出的替代弹性', tier: 'C' },
+  // ---- 太空
+  { key: 'Tsp', kind: 'lognormal', median: 0.5, p5: 0.1, p95: 2, unit: '年', label: '太空工业翻倍时间', tier: 'D' },
+  // ---- 情景开关（子参数无论开关是否打开都会抽）
+  { key: 'winter', kind: 'bernoulli', prob: 0.25, unit: '开关', label: '投资寒冬（只在 AR 之前生效）', tier: 'C' },
+  { key: 'winterStart', kind: 'uniform', min: 2027.5, max: 2031, unit: '年', label: '寒冬开始', tier: 'C' },
+  { key: 'winterLen', kind: 'uniform', min: 2, max: 3, unit: '年', label: '寒冬时长', tier: 'C' },
+  { key: 'gov', kind: 'bernoulli', prob: 0.15, unit: '开关', label: '临近 AR 时的监管减速', tier: 'C' },
+  { key: 'govLen', kind: 'uniform', min: 1, max: 3, unit: '年', label: '监管减速时长', tier: 'C' },
+];
+
+/** 按先验抽一个值。 */
+function drawPrior(rng: Rng, s: PriorSpec): number | boolean {
+  switch (s.kind) {
+    case 'asymLog10': {
+      const z = gauss(rng);
+      return s.median * Math.pow(10, (z < 0 ? s.scaleLo : s.scaleHi) * z);
+    }
+    case 'normal': return clamp(norm(rng, s.mean, s.p5, s.p95), s.clampLo, s.clampHi);
+    case 'lognormal': return logn(rng, s.median, s.p5, s.p95);
+    case 'uniform': return s.min + (s.max - s.min) * rng.next();
+    case 'switchUniform': return rng.next() < s.prob ? s.min + (s.max - s.min) * rng.next() : s.off;
+    case 'bernoulli': return rng.next() < s.prob;
+    case 'fixed': return s.value;
+  }
+}
+
+/** 在参数上计算派生量（原地写入）。G_AR 只在 over 没给时重算，与原型相同。 */
+function deriveParams(p: WorldParams, over: Partial<WorldParams>): void {
+  if (over.G_AR === undefined) p.G_AR = Math.max(G_THRESHOLD_FLOOR, Math.log10(p.H_AR / p.H0) / p.kappa) * p.stall;
+  p.G_AGI = p.G_AR + p.dAGI;
+  p.G_ROB = p.G_AGI + p.dROB;
+  p.G_ASI = p.G_AGI + p.dASI;
+  p.rhoHist = p.aL * G_L_HIST + p.aX * G_X_HIST;
+  p.r = (p.gS0 * LN10) / p.rhoHist;
+  p.explosive = p.r * p.aL;
+}
+
+/**
+ * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
+ * 再计算派生量。
+ */
+export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}): WorldParams {
+  const raw: Record<string, number | boolean> = {};
+  for (let i = 0; i < PRIORS.length; i++) {
+    const s = PRIORS[i];
+    raw[s.key] = drawPrior(rng, s);
+  }
+  Object.assign(raw, over);
+  const p = raw as unknown as WorldParams;
+  deriveParams(p, over);
+  return p;
+}
+
+/** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
+export const MEDIAN: Readonly<Partial<SampledParams>> = {
+  H0: 40, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.6, nu: 1000, Smax: 10,
+  gK0: 0.40, gKinf: 0.15, tauK: 3, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
+  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
+};
+
+// ============================================================================
+// 六类工作（v0 设定值）
+// ============================================================================
+
+export interface TaskCategory {
+  key: string;
+  /** 简短中文名。 */
+  label: string;
+  /** 工资份额。 */
+  w: number;
+  /** 能力门槛偏移，OOM：认知类相对 G_AGI，体力类相对 G_ROB。 */
+  off: number;
+  /** 部署时滞倍数（乘 tauDep）。 */
+  lag: number;
+  /** 是否体力类（受机器人覆盖率约束）。 */
+  phys: boolean;
+  /** 起点 AI 已经能做的任务份额。 */
+  can0: number;
+  /** 起点已经在用的份额。 */
+  done0: number;
+}
+
+export const CATS: readonly TaskCategory[] = [
+  { key: 'remoteRoutine', label: '远程常规认知', w: 0.20, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
+  { key: 'remoteLongHorizon', label: '远程长程认知', w: 0.12, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
+  { key: 'inPersonRelational', label: '现场与关系型', w: 0.18, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
+  { key: 'licensedAccountable', label: '持证问责型', w: 0.08, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
+  { key: 'physStructured', label: '结构化体力', w: 0.20, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
+  { key: 'physUnstructured', label: '非结构化体力', w: 0.22, off: 0.0, lag: 1.5, phys: true, can0: 0.01, done0: 0.005 },
+];
+export const N_CATS = 6;
+
+// ============================================================================
+// 模型结构常数 —— 方程本身的系数，不是先验，也不是起点观测。改它们就是改模型。
+// ============================================================================
+
+export const LN10 = Math.log(10);
+export const LN2 = Math.log(2);
+
+/** 所有能力门槛（G_AR、各类工作的 G_j）的下限，OOM。 */
+export const G_THRESHOLD_FLOOR = 0.3;
+
+// ---- 研发自动化
+/** 到 AR 时研究任务的自动化份额 a_R(G_AR)。1/(1−0.997) ≈ 333。 */
+export const AR_SHARE_AT_AR = 0.997;
+/** 越过 AR 后 Amdahl 放大倍数的起点（≈ 1/(1−0.997)）。 */
+export const AMDAHL_AT_AR = 333;
+/** 越过 AR 后 Amdahl 放大倍数每 OOM 的量级增长（瓶颈消失）。 */
+export const AMDAHL_POST_AR_EXP = 3;
+/** 人类研究人力起点增速，nat/年；按半衰期衰减。 */
+export const LH_GROWTH0 = 0.2;
+/** 人类研究人力增速的半衰期，年。 */
+export const LH_GROWTH_HALFLIFE = 5;
+
+// ---- 监管减速
+/** G 距 AR 还差这么多 OOM 时开始监管减速。 */
+export const GOV_TRIGGER_OOM = 0.5;
+/** 监管期间研发和算力增速的倍数。 */
+export const GOV_SLOW = 0.5;
+
+// ---- 六类工作
+/** 到门槛 G_j 时 AI 能做的份额 95%：logit(0.95)，按原型写成 log(0.95/0.05)（不等于 logit(0.95) 的末位）。 */
+export const LOGIT95 = Math.log(0.95 / 0.05);
+/** 已实现份额上限。 */
+export const AHAT_MAX = 0.98;
+/** 体力类可替代份额的覆盖率下限。 */
+export const PHYS_COVER_FLOOR = 0.02;
+/** 一台全天候机器人顶几个工人。 */
+export const WORKERS_PER_ROBOT = 2.5;
+/** 全球体力劳动者人数。 */
+export const MANUAL_WORKERS = 2.2e9;
+/** AGI 之后部署加速：speed = 1 + EXTRA·σ(SLOPE·(G − G_AGI))，最多 3 倍。 */
+export const DEPLOY_SPEEDUP_EXTRA = 2;
+export const DEPLOY_SPEEDUP_SLOPE = 2;
+
+// ---- 机器人与工业
+/** 机器人能力曲线 σ(SLOPE·(G − G_门槛 + LEAD))。 */
+export const ROB_CAP_SLOPE = 2.0;
+export const ROB_CAP_LEAD = 1.5;
+/** 结构化体力的门槛比 G_ROB 低多少 OOM。 */
+export const ROB_STRUCT_OFFSET = 1.0;
+/** 非结构化能力超过这个值（且已到 AGI）即工业闭环。 */
+export const CLOSURE_CAP = 0.9;
+/** 越过 ROB 后每 OOM 把工业翻倍时间压短的系数：T_ind / (1 + 0.5·ΔG)。 */
+export const TIND_SPEEDUP_PER_OOM = 0.5;
+/** 闭环前机器人需求打折：clamp(4·capStruct, 0.25, 1)。 */
+export const ROB_DEMAND_SCALE = 4;
+export const ROB_DEMAND_MIN = 0.25;
+export const ROB_DEMAND_MAX = 1;
+/** 机器人存量饱和点，台。 */
+export const ROB_SATURATION = 4e9;
+/** 寒冬中机器人产量增速的倍数。 */
+export const WINTER_ROBOT_FACTOR = 0.3;
+/** 机器人寿命，年（存量每年报废 1/10）。 */
+export const ROBOT_LIFETIME = 10;
+/** 起点机器人存量 = 1.5 × 起点年产量。 */
+export const ROBOT_STOCK0_PER_PROD = 1.5;
+
+// ---- 算力与电力
+/** 寒冬中算力需求增速 = gKinf × 0.5。 */
+export const WINTER_COMPUTE_FACTOR = 0.5;
+/** 认知自动化对算力需求增速的加成，OOM/年（AI 收入与 AI 设计的芯片）。 */
+export const COG_COMPUTE_BOOST = 0.3;
+/** 晶圆厂扩产的上限，OOM/年。 */
+export const FAB_CAP_OOM = 0.6;
+/** 工业闭环前机器人建厂对算力和电力建设的贡献系数 φ。 */
+export const IND_PRECLOSURE_FACTOR = 0.3;
+
+// ---- 世界产出
+/** 没有 AI 时的世界产出增速，nat/年；也是平滑增速的初值。 */
+export const GWP_BASE_GROWTH = 0.03;
+/** ASI 之后经济调整加速：τ_Y = tauDep / (1 + EXTRA·σ(SLOPE·(G − G_ASI)))。 */
+export const ABSORB_SPEEDUP_EXTRA = 2;
+export const ABSORB_SPEEDUP_SLOPE = 2;
+
+// ---- 太空
+/** ASI 且体力过半之后再过几年太空扩张启动。 */
+export const SPACE_DELAY = 3;
+/** 太空工业种子功率，W。 */
+export const SPACE_SEED_W = 1e9;
+/** K = 1、K = 2 的功率，W。 */
+export const K1_W = 1e16;
+export const K2_W = 1e26;
+
+// ---- 里程碑门槛
+/** 份额类里程碑（C0–C5、ROUTINE50、COG50、PHYS50）的门槛。 */
+export const MS_HALF = 0.5;
+export const MS_COG90 = 0.9;
+/** 平滑后世界产出增速门槛，nat/年。 */
+export const MS_GWP10 = 0.1;
+export const MS_GWP30 = 0.3;
+/** 机器人存量门槛，台。 */
+export const MS_ROBOT1B = 1e9;
+/** AI 用电门槛，GW。 */
+export const MS_P1TW_GW = 1000;

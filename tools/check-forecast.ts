@@ -1,0 +1,42 @@
+// check-forecast.ts — M0 验收：移植版在 N=5000、种子 20270101 下的报告与 prototype/forecast_v0.json 逐键比较。
+// 打印里程碑对照表；任何一处不同都以非零状态退出。用法：npm run check:forecast
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { FORECAST_MILESTONES, runForecast, toPrototypeJson, type ForecastJson } from '../src/forecast/montecarlo';
+
+const N = 5000, SEED = 20270101;
+const protoPath = fileURLToPath(new URL('../prototype/forecast_v0.json', import.meta.url));
+const proto = JSON.parse(readFileSync(protoPath, 'utf8')) as ForecastJson;
+
+const t0 = performance.now();
+const port = JSON.parse(JSON.stringify(toPrototypeJson(runForecast({ n: N, seed: SEED })))) as ForecastJson;
+const secs = (performance.now() - t0) / 1000;
+
+const diffs: string[] = [];
+function cmp(a: unknown, b: unknown, path: string): void {
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.join('\u0000') !== kb.join('\u0000')) diffs.push(`${path}: 键不同（原型 [${ka.join(', ')}]，移植 [${kb.join(', ')}]）`);
+    for (const k of new Set([...ka, ...kb])) cmp((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${path}.${k}`);
+  } else if (!Object.is(a, b)) {
+    diffs.push(`${path}: 原型 ${JSON.stringify(a)}，移植 ${JSON.stringify(b)}`);
+  }
+}
+cmp(proto, port, '$');
+
+const f = (x: number | undefined): string => (x === undefined ? '—' : x.toFixed(1)).padStart(7);
+console.log(`N=${N} seed=${SEED}  移植版用时 ${secs.toFixed(1)} s`);
+console.log('里程碑       p10 原型/移植      p25 原型/移植      p50 原型/移植      p75 原型/移植      p90 原型/移植    到达 原型/移植');
+for (const k of FORECAST_MILESTONES) {
+  const a = proto.milestones[k], b = port.milestones[k];
+  const cols = (['p10', 'p25', 'p50', 'p75', 'p90'] as const).map((q) => `${f(a?.[q])}/${f(b?.[q]).trim().padEnd(7)}${a?.[q] === b?.[q] ? ' ' : '*'}`);
+  console.log(k.padEnd(10), cols.join('  '), `  ${a?.reached}/${b?.reached}${a?.reached === b?.reached ? '' : ' *'}`);
+}
+
+if (diffs.length) {
+  console.log(`\n${diffs.length} 处不同：`);
+  for (const d of diffs) console.log('  ' + d);
+  process.exit(1);
+}
+console.log('\n与 prototype/forecast_v0.json 逐键比较：0 处不同。');

@@ -1,0 +1,209 @@
+/**
+ * Physics module: pure functions in SI units, no dependencies.
+ * Only universal / astronomical constants live here; engineering numbers
+ * (learning rates, kg/m^2, W/kg, costs) come in as function arguments.
+ */
+
+// ---------------------------------------------------------------- constants
+
+/** Solar constant at 1 AU, W/m^2 (PLAN.md 核心循环与资源模型, 关键公式). */
+export const SOLAR_CONSTANT_W_M2 = 1361;
+/** Stefan-Boltzmann constant, W/(m^2 K^4) (CODATA). */
+export const STEFAN_BOLTZMANN = 5.670374419e-8;
+/** Boltzmann constant, J/K (CODATA). */
+export const BOLTZMANN = 1.380649e-23;
+/** Solar luminosity, W (START_2027.md 物理与工程常数: 太阳光度, NASA; IAU nominal 3.828e26). */
+export const SOLAR_LUMINOSITY_W = 3.828e26;
+/** Astronomical unit, m (IAU 2012). */
+export const AU_M = 1.495978707e11;
+/** Speed of light in vacuum, m/s (CODATA, exact). */
+export const SPEED_OF_LIGHT_M_S = 299_792_458;
+/** Mercury mass, kg (START_2027.md 物理与工程常数: 水星, NASA). */
+export const MERCURY_MASS_KG = 3.3e23;
+/** Mercury semi-major axis, AU (START_2027.md 物理与工程常数: 水星, NASA). */
+export const MERCURY_SEMI_MAJOR_AXIS_AU = 0.387;
+/** Mercury escape velocity, m/s (4.25 km/s; START_2027.md 物理与工程常数: 水星, NASA). */
+export const MERCURY_ESCAPE_VELOCITY_M_S = 4250;
+/** Earth-Moon mean distance, m (IAU / NASA lunar fact sheet). */
+export const EARTH_MOON_DISTANCE_M = 3.844e8;
+
+// ------------------------------------------------------------------- power
+
+/** Solar flux at a heliocentric distance, W/m^2. @param distanceAU distance from the Sun in AU. */
+export function solarFluxWm2(distanceAU: number): number {
+  return SOLAR_CONSTANT_W_M2 / (distanceAU * distanceAU);
+}
+
+/**
+ * Electrical power from a solar array, W = A*S*eta/r^2.
+ * @param panelAreaM2 panel area, m^2
+ * @param efficiency conversion efficiency, 0..1
+ * @param distanceAU distance from the Sun, AU
+ */
+export function solarPowerW(panelAreaM2: number, efficiency: number, distanceAU: number): number {
+  return panelAreaM2 * efficiency * solarFluxWm2(distanceAU);
+}
+
+// -------------------------------------------------------------------- heat
+
+/**
+ * Heat a double-sided radiator plate can reject, W = 2*eps*sigma*T^4*A.
+ * @param areaM2 area of ONE face, m^2
+ * @param emissivity 0..1
+ * @param tempK plate temperature, K
+ */
+export function radiatorCapacityW(areaM2: number, emissivity: number, tempK: number): number {
+  return 2 * emissivity * STEFAN_BOLTZMANN * tempK ** 4 * areaM2;
+}
+
+/**
+ * Plate temperature needed to reject a given power (inverse of radiatorCapacityW), K.
+ * @param powerW heat to reject, W
+ * @param areaM2 area of ONE face, m^2
+ * @param emissivity 0..1
+ */
+export function radiatorTempK(powerW: number, areaM2: number, emissivity: number): number {
+  return (powerW / (2 * emissivity * STEFAN_BOLTZMANN * areaM2)) ** 0.25;
+}
+
+/**
+ * Equilibrium temperature of a flat plate facing the Sun: absorbs on one face,
+ * radiates from both, T = (alpha*S / (2*eps*sigma*r^2))^(1/4), K.
+ * @param distanceAU distance from the Sun, AU
+ * @param absorptivity solar absorptivity alpha, 0..1
+ * @param emissivity thermal emissivity eps, 0..1
+ */
+export function plateEquilibriumTempK(distanceAU: number, absorptivity: number, emissivity: number): number {
+  return ((absorptivity * solarFluxWm2(distanceAU)) / (2 * emissivity * STEFAN_BOLTZMANN)) ** 0.25;
+}
+
+// ----------------------------------------------------------------- compute
+
+/** Which of the three limits is the bottleneck. */
+export type Constraint = 'power' | 'heat' | 'chips';
+
+/**
+ * Compute throughput, FLOP/s = min(solarW, radiatorW, chipW) * flopsPerJoule.
+ * @param solarW available electrical power, W
+ * @param radiatorW heat rejection capacity, W
+ * @param chipW installed chip rated power, W
+ * @param flopsPerJoule chip efficiency, FLOP/J
+ */
+export function computeFlops(solarW: number, radiatorW: number, chipW: number, flopsPerJoule: number): number {
+  return Math.min(solarW, radiatorW, chipW) * flopsPerJoule;
+}
+
+/**
+ * Name the binding (smallest) constraint. Tie-break: on equal values the
+ * priority is 'power' > 'heat' > 'chips' (the first of that list wins).
+ */
+export function bindingConstraint(solarW: number, radiatorW: number, chipW: number): Constraint {
+  const m = Math.min(solarW, radiatorW, chipW);
+  if (solarW === m) return 'power';
+  if (radiatorW === m) return 'heat';
+  return 'chips';
+}
+
+// ------------------------------------------------------------------- costs
+
+/** Wright's law exponent b = -log2(1 - LR). @param learningRate cost drop per doubling, 0..1 */
+export function wrightExponent(learningRate: number): number {
+  return -Math.log2(1 - learningRate);
+}
+
+/**
+ * Wright's law unit cost c(n) = c1 * n^(-b).
+ * @param firstUnitCost cost of unit 1 (any currency)
+ * @param cumulativeUnits cumulative production n (>= 1)
+ * @param learningRate cost drop per doubling, 0..1
+ */
+export function wrightCost(firstUnitCost: number, cumulativeUnits: number, learningRate: number): number {
+  return firstUnitCost * cumulativeUnits ** -wrightExponent(learningRate);
+}
+
+/** Inputs of {@link launchCostPerKg}; all costs per flight in USD. */
+export interface LaunchCostParams {
+  /** Vehicle price, USD. */
+  vehicleCost: number;
+  /** Number of flights the vehicle flies (N >= 1). */
+  reuses: number;
+  /** Refurbishment cost per flight, USD. */
+  refurbCost: number;
+  /** Propellant cost per flight, USD. */
+  propellantCost: number;
+  /** Operations cost per flight, USD. */
+  opsCost: number;
+  /** Payload per flight, kg. */
+  payloadKg: number;
+}
+
+/** Cost to orbit, USD/kg = (vehicle/N + refurb + propellant + ops) / payload. */
+export function launchCostPerKg(p: LaunchCostParams): number {
+  return (p.vehicleCost / p.reuses + p.refurbCost + p.propellantCost + p.opsCost) / p.payloadKg;
+}
+
+/** Inputs of {@link orbitalComputeCostPerW}. */
+export interface OrbitalComputeCostParams {
+  /** Chip cost, USD per W of rated power. */
+  chipCostPerW: number;
+  /** Satellite bus (panels, radiators, structure) cost, USD per W. */
+  busCostPerW: number;
+  /** Launch cost, USD/kg. */
+  launchCostPerKg: number;
+  /** Whole-satellite specific power, W/kg. */
+  specificPowerWPerKg: number;
+}
+
+/** Orbital compute cost, USD/W = chip + bus + launch / specific power. */
+export function orbitalComputeCostPerW(p: OrbitalComputeCostParams): number {
+  return p.chipCostPerW + p.busCostPerW + p.launchCostPerKg / p.specificPowerWPerKg;
+}
+
+// -------------------------------------------------------------- Kardashev
+
+/** Kardashev index K = (log10 P - 6) / 10. @param powerW power, W */
+export function kardashev(powerW: number): number {
+  return (Math.log10(powerW) - 6) / 10;
+}
+
+/** Inverse of {@link kardashev}: power in W for index K. */
+export function kardashevPowerW(k: number): number {
+  return 10 ** (10 * k + 6);
+}
+
+// ------------------------------------------------------------- information
+
+/** Landauer limit, J per erased bit = k_B*T*ln2. @param tempK temperature, K */
+export function landauerJPerBit(tempK: number): number {
+  return BOLTZMANN * tempK * Math.LN2;
+}
+
+// ------------------------------------------------------------------- Dyson
+
+/** Area of a spherical shell, m^2 = 4*pi*r^2. @param distanceAU shell radius, AU */
+export function shellAreaM2(distanceAU: number): number {
+  const r = distanceAU * AU_M;
+  return 4 * Math.PI * r * r;
+}
+
+/**
+ * Mass of a swarm covering part of a shell, kg.
+ * @param coverageFraction fraction of the shell covered, 0..1
+ * @param distanceAU shell radius, AU
+ * @param arealDensityKgM2 collector areal density, kg/m^2
+ */
+export function swarmMassKg(coverageFraction: number, distanceAU: number, arealDensityKgM2: number): number {
+  return coverageFraction * shellAreaM2(distanceAU) * arealDensityKgM2;
+}
+
+// -------------------------------------------------------------------- misc
+
+/** Number of doublings from `from` to `to` = log2(to/from). */
+export function doublings(from: number, to: number): number {
+  return Math.log2(to / from);
+}
+
+/** One-way light travel time, s. @param distanceM distance, m */
+export function lightDelaySeconds(distanceM: number): number {
+  return distanceM / SPEED_OF_LIGHT_M_S;
+}
