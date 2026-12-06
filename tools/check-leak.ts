@@ -4,8 +4,9 @@
 // 做法：默认策略在抽样世界线上跑 N 局（默认种子 1–8），到阶段二后 --after 天（默认 364）。开局和之后每周（第 7k+1 天）记下
 // selectWorldTab 给的六个市场（上限、能卖进去的、可卖份额）、前沿卡（差距、服务定价系数）、市场数据的日期，以及玩家自己的量
 // （grok.G、阶段、科技倍数、召回折扣：都是玩家自己的，界面上看得到，直接给攻击者）。前沿 G = 玩家 G − 差距。
-// 每个游戏年末（第 364k+1 天，当季信号读数已生成）算一次信号面板的后验：src/forecast/signalPanel.ts 的同一套 SMC。它不导出
-// G_AGI 等参数的分位数，所以把源码复制到系统临时目录、补一个导出再加载（不改源码）。
+// 每个游戏年末（第 364k+1 天，当季信号读数已生成）算一次信号面板的后验：forecast/signalPanel.signalPosteriorSamples（与游戏里的面板
+// 同一套 SMC、同一份输入——季度读数加日志里公开的世界线事件，sim/selectors.signalPanelInput），按粒子权重取 G_AGI 等参数的分位数。
+// （合并包 S 时调度方改：原来把 signalPanel.ts 复制到系统临时目录、补导出再加载，S 改了 runSmc 的签名，改成直接用导出函数。）
 //
 // 攻击者知道全部代码与公开常数，只看界面数。三种视图：精确 = 视图里的浮点数；舍入 = formatUsd / formatPct 显示的字解析回数；
 // 修前 = 同样的攻击喂世界层的真值（M4-M 之前界面上的数逐日精确等于它们），作对照。精确与舍入按市场数据的日期分组（一季一组，组内取中位）。
@@ -27,27 +28,25 @@
 //
 // 推演结果是情景分布，不是预测；这里只量信息边界，不涉及任何投资判断。
 
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKET_SALEABLE_FLOOR } from '../src/data/balance';
+import { writeFileSync } from 'node:fs';
+import { MARKET_SALEABLE_FLOOR, SIGNAL_PANEL_INTERVAL } from '../src/data/balance';
 import {
   AHAT_MAX, CATS, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, GWP_BASE_GROWTH, LOGIT95, MEDIAN, sampleParams, Y0_USD, type WorldParams,
 } from '../src/data/priors';
 import { START } from '../src/data/start2027';
+import { signalPosteriorSamples, type PublicWorldEvent } from '../src/forecast/signalPanel';
+import { weightedQuantiles } from '../src/forecast/stats';
 import { marketCalibration } from '../src/sim/markets';
 import { recallMarketCapFactor } from '../src/sim/optimus';
 import { defaultPolicy } from '../src/sim/policy';
 import { createRng } from '../src/sim/rng';
-import { previewResearchSpend, selectWorldTab } from '../src/sim/selectors';
+import { previewResearchSpend, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
 import type { SignalReading } from '../src/sim/signals';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { techEffect } from '../src/sim/tech';
 import { advance } from '../src/sim/tick';
 import { formatNumber, formatPct, formatUsd } from '../src/ui/format';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const YEAR = 364;
 const QUARTER = 91;
 const DT = 1 / 52;
@@ -68,33 +67,24 @@ const RHO_Y = (REF.sigma - 1) / REF.sigma;
 const W_COG = CATS.reduce((a, c) => a + (c.phys ? 0 : c.w), 0), W_PHYS = CATS.reduce((a, c) => a + (c.phys ? c.w : 0), 0);
 
 // ---------------------------------------------------------------------------
-// 信号面板：复制源码、补导出 G_AGI 等参数的加权分位数
+// 信号面板：G_AGI 等参数的加权分位数（与游戏里的面板同一套 SMC、同一份输入）
 // ---------------------------------------------------------------------------
 
 type PanelQ = Record<string, [number, number, number]>;
-type PanelFn = (seed: number, readings: readonly SignalReading[], keys: readonly string[]) => PanelQ;
+type PanelFn = (seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null, keys: readonly string[]) => PanelQ;
 
-async function loadPanel(): Promise<PanelFn> {
-  const src = resolve(ROOT, 'src/forecast/signalPanel.ts');
-  let text = readFileSync(src, 'utf8');
-  for (const name of ['function runSmc(', 'function paramValue(', 'weightsFromLogLik', 'weightedQuantiles', 'SIGNAL_PANEL_INTERVAL']) {
-    if (!text.includes(name)) throw new Error(`signalPanel.ts 里找不到 ${name}：check-leak.ts 要跟着改`);
+/** 面板后验里 keys 各参数的 [10%, 中位, 90%]（布尔参数按 0 / 1）。 */
+const panelPosterior: PanelFn = (seed, readings, events, keys) => {
+  const { params, weights } = signalPosteriorSamples(seed, readings, events);
+  const qs = [SIGNAL_PANEL_INTERVAL[0], 0.5, SIGNAL_PANEL_INTERVAL[1]];
+  const out: PanelQ = {};
+  for (const k of keys) {
+    const vals = params.map((p) => { const v = p[k as keyof WorldParams]; return typeof v === 'boolean' ? (v ? 1 : 0) : (v as number); });
+    const q = weightedQuantiles(vals, weights, qs);
+    out[k] = [q[0], q[1], q[2]];
   }
-  text = text.replace(/from '(\.{1,2}\/[^']+)'/g, (_m, spec: string) => `from '${pathToFileURL(resolve(dirname(src), `${spec}.ts`)).href}'`);
-  text += `
-export function __checkLeakPosterior(seed: number, readings: readonly SignalReading[], keys: readonly string[]): Record<string, number[]> {
-  const st = runSmc(seed, readings, {});
-  const w = weightsFromLogLik(st.logw);
-  const out: Record<string, number[]> = {};
-  for (const k of keys) out[k] = weightedQuantiles(st.pop.map((pt) => paramValue(pt.p, k as ParamKey)), w, [SIGNAL_PANEL_INTERVAL[0], 0.5, SIGNAL_PANEL_INTERVAL[1]]);
   return out;
-}
-`;
-  const file = join(mkdtempSync(join(tmpdir(), 'check-leak-')), 'signalPanel.patched.ts');
-  writeFileSync(file, text);
-  const mod = (await import(pathToFileURL(file).href)) as { __checkLeakPosterior: PanelFn };
-  return mod.__checkLeakPosterior;
-}
+};
 
 // ---------------------------------------------------------------------------
 // 界面数的舍入（formatUsd / formatPct 的字解析回数）
@@ -183,7 +173,8 @@ function playGame(seed: number, after: number, maxDays: number, panel: PanelFn):
     if (phase2Day === null && s.phase.current >= 2) phase2Day = s.day;
     if (s.day % 7 === 1) rows.push(record(s));
     if (s.day % YEAR === 1 && s.day > 1 && s.day <= 3 * YEAR + 1 && s.signals.readings.length > 0) {
-      pq.push({ year: (s.day - 1) / YEAR, q: panel(s.seed, s.signals.readings, ['G_AGI', 'tauDep', 'aL']) });
+      const inp = signalPanelInput(s);   // 季度读数 + 日志里公开的世界线事件（游戏里的面板用的同一份输入）
+      pq.push({ year: (s.day - 1) / YEAR, q: panel(inp.seed, inp.readings, inp.events, ['G_AGI', 'tauDep', 'aL']) });
     }
     if (phase2Day !== null && s.day > phase2Day + after) break;
   }
@@ -453,7 +444,7 @@ const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].
 const N = Number(pos[0] ?? 8), SEED0 = Number(pos[1] ?? 1), AFTER = Number(flag('--after') ?? 364), JSON_OUT = flag('--json');
 const fmt = (x: number, d = 2): string => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 
-const panel = await loadPanel();
+const panel = panelPosterior;
 const runs: Run[] = [];
 for (let seed = SEED0; seed < SEED0 + N; seed++) {
   const run = playGame(seed, AFTER, 12 * YEAR, panel);

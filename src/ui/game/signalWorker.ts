@@ -11,5 +11,5 @@ interface WorkerScope {
 }
 
 const scope = self as unknown as WorkerScope;
-const handle = createSignalWorkerCore((msg) => scope.postMessage(msg), (seed, readings) => signalPosterior(seed, readings), () => performance.now());
+const handle = createSignalWorkerCore((msg) => scope.postMessage(msg), (seed, readings, events) => signalPosterior(seed, readings, events), () => performance.now());
 scope.onmessage = (ev) => handle(ev.data);

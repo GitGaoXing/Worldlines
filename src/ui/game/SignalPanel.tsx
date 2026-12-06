@@ -1,4 +1,5 @@
 // SignalPanel.tsx — 世界页签的信号面板：季度读数（带噪声的公开观测），和由它推断的隐藏参数、AR / AGI / COG50 年份的 80% 可信区间。
+// 推断也用日志里已经公开的世界线事件（寒冬、监管减速、里程碑）：已经发生的直接按日志写（ParamInterval.known）。
 // 后验在 Web Worker 里算（signalClient.ts）：算的时候显示“正在更新”，旧结果照常显示；出错给原因和重试。
 // 区间是这局游戏的候选世界线算出的情景分布，不是预测。
 
@@ -75,8 +76,11 @@ function IntervalRows({ items }: { items: ParamInterval[] }) {
   return (
     <ValueList label="可信区间">
       {items.map((iv) => {
-        if (iv.kind === 'switch') return <ValueRow key={iv.key} label={SWITCH_NAMES[iv.key] ?? iv.label} text={formatPct(iv.mid)} detail="这个情景发生的概率" />;
+        if (iv.kind === 'switch') {
+          return <ValueRow key={iv.key} label={SWITCH_NAMES[iv.key] ?? iv.label} text={formatPct(iv.mid)} detail={iv.known ? '已经发生（日志里写明了）' : '这个情景发生的概率'} />;
+        }
         if (iv.kind === 'milestone') {
+          if (iv.known) return <ValueRow key={iv.key} label={iv.label} text={formatMilestone(iv.mid)} detail="已经发生（日志里的日期）" />;
           return <ValueRow key={iv.key} label={iv.label} text={formatMilestone(iv.mid)} detail={`${INTERVAL_PCT}% 区间 ${formatMilestone(iv.lo)} – ${formatMilestone(iv.hi)}`} />;
         }
         const tier = paramInfo(iv.key).tier;
@@ -137,6 +141,7 @@ function ResultBlock({ result }: { result: SignalPanelResult }) {
   const ps = result.intervals.filter((x) => x.kind === 'param');
   const others = result.skipped.filter((x) => !isDisplayOnlyObs(x.id));
   const otherSkips = [...new Set(others.map((x) => x.reason))];
+  const usedEvents = result.used.some((id) => id.startsWith('public-'));
   return (
     <>
       {result.lowEss && <Hint>有效样本只剩约 {formatNumber(result.ess, 2)} 条候选世界线，区间可能偏窄、不稳；再来几组读数会好一些。</Hint>}
@@ -152,6 +157,9 @@ function ResultBlock({ result }: { result: SignalPanelResult }) {
         <p class="fineprint">中间的数是中位；字母是证据等级。</p>
         <IntervalRows items={ps} />
       </Disclosure>
+      {usedEvents && (
+        <p class="fineprint">已按日志里公开的世界线事件校正（投资寒冬开始与结束、监管减速开始、研发自动化、AGI、认知工作过半）：已经发生的按日志写；推断按每次季度读数那天日志里有没有算，两次读数之间公开的事件从下一次读数起计入。</p>
+      )}
       {others.length > 0 && <p class="fineprint">有 {others.length} 个读数没有用上：{otherSkips.join('；')}。</p>}
     </>
   );
@@ -166,7 +174,7 @@ export interface SignalPanelProps {
 
 export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalPanelProps) {
   const input = useGame(signalPanelInput);
-  const snap = useSignalPanel(input ? input.seed : null, input ? input.readings : null);
+  const snap = useSignalPanel(input ? input.seed : null, input ? input.readings : null, input ? input.events : null);
   const latest = readings[0];
   const older = readings.slice(1);
   return (

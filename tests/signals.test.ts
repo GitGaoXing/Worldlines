@@ -189,10 +189,11 @@ describe('信号面板', () => {
   });
 
   it('后验：读数越多区间越窄，并向真值收拢；算力租金记在 skipped', { timeout: 120_000 }, () => {
+    // 只用季度读数（events = null），公开事件另见 tests/m4-signals.test.ts
     const opts = { candidates: 200, noCache: true };
-    const prior = signalPosterior(11, [], opts);
-    const post1 = signalPosterior(11, readings.slice(0, 4), opts);
-    const post4 = signalPosterior(11, readings, opts);
+    const prior = signalPosterior(11, [], null, opts);
+    const post1 = signalPosterior(11, readings.slice(0, 4), null, opts);
+    const post4 = signalPosterior(11, readings, null, opts);
     const get = (r: { intervals: ParamInterval[] }, k: string): ParamInterval => r.intervals.find((x) => x.key === k)!;
     expect(post4.used.length).toBe(16 * 6);
     expect(post4.skipped.filter((x) => x.id.endsWith('computeRentUsdPerWYear')).length).toBe(16);
@@ -217,13 +218,13 @@ describe('信号面板', () => {
 
   it('增量缓存：逐季度追加读数，与从头算逐位相同', { timeout: 120_000 }, () => {
     const opts = { candidates: 60 };
-    signalPosterior(3, readings.slice(0, 3), opts);
-    const inc = signalPosterior(3, readings.slice(0, 5), opts);
-    const fresh = signalPosterior(3, readings.slice(0, 5), { ...opts, noCache: true });
+    signalPosterior(3, readings.slice(0, 3), null, opts);
+    const inc = signalPosterior(3, readings.slice(0, 5), null, opts);
+    const fresh = signalPosterior(3, readings.slice(0, 5), null, { ...opts, noCache: true });
     expect(inc).toEqual(fresh);
     // 读数被改过（不是前缀）就从头算
     const changed = readings.slice(0, 5).map((r, i) => (i === 1 ? { ...r, values: { ...r.values, horizonHours: r.values.horizonHours * 2 } } : r));
-    expect(signalPosterior(3, changed, opts)).toEqual(signalPosterior(3, changed, { ...opts, noCache: true }));
+    expect(signalPosterior(3, changed, null, opts)).toEqual(signalPosterior(3, changed, null, { ...opts, noCache: true }));
   });
 });
 

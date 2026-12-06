@@ -77,7 +77,8 @@ import {
 // M3 第二波：研究页签、世界页签（只在这里追加；已在上面引入的名字不再重复引入）
 import { researchLaborFromSpend, techLevel, techNodeWork, techPreResearchable, techResearchable, techResearchSpeed } from './tech';
 import { TECH_BRANCHES, TECH_BRANCH_LABELS, TECH_NODES, type TechBranch, type TechFlag, type TechNodeDef } from '../data/tech';
-import { CATS, type EvidenceTier } from '../data/priors';
+import { CATS, STEPS_PER_YEAR, T0, type EvidenceTier } from '../data/priors';
+import type { PublicWorldEvent } from '../forecast/signalPanel';
 import { computeGapOOM, releasedBehindOOM, softwareGapOOM } from './research';
 import { servePriceFactor } from './compute';
 import { regulatorySlowdownFactor } from './events';
@@ -2370,16 +2371,68 @@ export function selectWorldTab(s: GameState): WorldTabView {
 }
 
 /**
- * 信号面板后验的输入（交给 Web Worker 算，见 ui/game/signalClient.ts）：主种子与全部季度读数（复制）。读数里带着生成时各信号的
- * 噪声大小（似然要用），所以它不是给界面显示的视图，不放进 selectAllViews；显示用的读数在 selectWorldTab 里（读档检查由它覆盖）。
+ * 信号面板后验的输入（交给 Web Worker 算，见 ui/game/signalClient.ts）：主种子、全部季度读数（复制）和日志里已经公开的世界线事件。
+ * 读数里带着生成时各信号的噪声大小（似然要用），所以它不是给界面显示的视图，不放进 selectAllViews；显示用的读数在
+ * selectWorldTab 里（读档检查由它覆盖）。
  */
 export interface SignalPanelInput {
   seed: number;
   readings: SignalReading[];
+  /** 已经公开的世界线事件（publicWorldEvents）。 */
+  events: PublicWorldEvent[];
 }
 
 export function signalPanelInput(s: GameState): SignalPanelInput {
-  return { seed: s.seed, readings: s.signals.readings.map((r) => ({ day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } })) };
+  return {
+    seed: s.seed, readings: s.signals.readings.map((r) => ({ day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } })),
+    events: publicWorldEvents(s),
+  };
+}
+
+/** 世界时间（整数时钟上的时刻 t0 + k/52）→ 世界层已推进的周数 k。 */
+function worldWeekAt(t: number): number {
+  return Math.round((t - T0) * STEPS_PER_YEAR);
+}
+
+/** 第一个不早于 x 的世界层时刻是第几周（min k ≥ 0：T0 + k/52 ≥ x，与世界层的整数时钟同一算式）。 */
+function firstWorldWeekAtOrAfter(x: number): number {
+  let k = Math.max(0, Math.ceil((x - T0) * STEPS_PER_YEAR));
+  while (k > 0 && T0 + (k - 1) / STEPS_PER_YEAR >= x) k--;
+  while (T0 + k / STEPS_PER_YEAR < x) k++;
+  return k;
+}
+
+/**
+ * 日志里已经公开的世界线事件（信号面板当观测用，见 forecast/signalPanel.ts 的 PUBLIC_EVENT_KINDS）：只取 events.announced 里
+ * 已经宣布的（events.ts 记日志时登记）。week = 宣布那天世界层已经推进的周数，也就是那条日志的日子 ÷ 7（events.ts 在世界层步进后的
+ * 第一天宣布）。日志最多留 EVENT_LOG_CAP 条，旧条目会被挤掉，所以日子不从日志文本里找，而是从宣布时就已确定的量还原（与日志的日子
+ * 相同，tests/m4-signals.test.ts 对照验证；不多透露任何东西）：
+ *   里程碑：world.state.ms[键] 是跨过门槛那一步的起点时刻，第二天宣布 → 周数 + 1；
+ *   监管减速开始：events.govSeenT（宣布时的世界时间；旧存档没有它时由 govUntil − govLen 还原触发那一步）；
+ *   寒冬开始：第一个不早于开始时刻的周（宣布了就说明那时还没到研发自动化）；寒冬结束：到期的那一周与研发自动化宣布的那一周取早的。
+ * 监管减速的结束不给：游戏层的结束日掺了玩家合规换来的提前量，不是世界层的量。
+ */
+function publicWorldEvents(s: GameState): PublicWorldEvent[] {
+  const ann = s.events.announced, st = s.world.state, p = s.world.params;
+  const out: PublicWorldEvent[] = [];
+  if (ann.includes('winter')) {
+    out.push({ kind: 'winterStart', week: firstWorldWeekAtOrAfter(p.winterStart) });
+    if (ann.includes('winterEnd')) {
+      let end = firstWorldWeekAtOrAfter(p.winterStart + p.winterLen);
+      if (st.ms.AR !== undefined) end = Math.min(end, worldWeekAt(st.ms.AR) + 1);
+      out.push({ kind: 'winterEnd', week: end });
+    }
+  }
+  if (ann.includes('gov')) {
+    const seen = s.events.govSeenT;
+    if (seen !== null && seen !== undefined) out.push({ kind: 'govStart', week: worldWeekAt(seen) });
+    else if (st.govUntil !== null) out.push({ kind: 'govStart', week: worldWeekAt(st.govUntil - p.govLen) + 1 });
+  }
+  for (const k of ['AR', 'AGI', 'COG50'] as const) {
+    const t = st.ms[k];
+    if (t !== undefined && ann.includes('ms:' + k)) out.push({ kind: k, week: worldWeekAt(t) + 1 });
+  }
+  return out;
 }
 
 // ============================================================================

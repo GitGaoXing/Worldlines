@@ -1,6 +1,6 @@
-// signalPanel.ts — 游戏的信号面板：由季度读数推断隐藏的世界线参数（PLAN「信号与推断」）。M3 实现包 B。
+// signalPanel.ts — 游戏的信号面板：由季度读数和日志里公开的世界线事件推断隐藏的世界线参数（PLAN「信号与推断」）。M3 实现包 B；M4 包 S 修正与加强。
 //
-// 【它是什么】一个纯函数：(主种子, 季度读数列表) → 每个隐藏参数和几个关键里程碑的可信区间。不进状态、不进存档（读档后重算即可）。
+// 【它是什么】一个纯函数：(主种子, 季度读数列表, 公开事件) → 每个隐藏参数和几个关键里程碑的可信区间。不进状态、不进存档（读档后重算即可）。
 //
 // 【为什么不是“固定的几百条候选世界线 + 加权”】地基的设想是 calibrate() 给一组固定候选加权。实测（400 条候选，季度读数）：
 //   一年的读数之后有效样本量只剩 1–2 条，80% 区间的覆盖率 1 年 28%、4 年 4%，远低于验收的 70–90%——季度读数信息量太大，
@@ -13,36 +13,52 @@
 //     observationKernel / kernelLogLik（observationLogLik 也是它）；可观测量的换算（翻倍天数、季度平均出货量、收入代理）用
 //     calibrate.ts 与 sim/signals.ts 的同一组函数，翻倍天数按 SIGNAL_DOUBLING_DAYS_CAP 封顶（与读数相同）。
 //     权重、有效样本量、系统重采样也是 calibrate.ts / stats.ts 的函数。
-//   - 每来一组读数：所有粒子推进到这一季度、算这组读数的似然；若这组读数让有效样本量跌破 SIGNAL_PANEL_ESS_FRACTION × 粒子数，
-//     就分几步把它加进来（自适应回火，β 从 0 到 1），每步之后系统重采样，再做几轮 MH 移动：
-//     提议 = 以粒子云在潜变量空间的均值、协方差为中心的正态混合（独立提议），目标 = 先验 × 已有各组读数的似然 × 这组的似然^β。
-//     对数似然每项 ≤ 0，所以提议的世界线一边推进、一边累加似然，一旦低于接受门槛就可以提前拒绝（精确，不改变结果，只省时间）。
+//   - 每来一组观测：所有粒子推进到这一周、算这组观测的似然；若这组观测让有效样本量跌破 SIGNAL_PANEL_ESS_FRACTION × 粒子数，
+//     就分几步把它加进来（自适应回火，β 从 0 到 1）。每一步的增量权重都按“当前”粒子的似然算（重采样、移动之后粒子换了，
+//     M4 包 S 修正：此前只在回火开始前取一次，后面各步用的是旧下标那条粒子的似然）。每步之后系统重采样，再做几轮移动：
+//     · 不用推进世界层的精确移动（freeSweep）：撞墙开关与 H_AR 沿“G_AR 不变”的脊移动（世界线逐位不变，接受率只含先验与雅可比）；
+//       寒冬、监管减速在这条粒子上还没起作用时，它们的开关与子参数按“与已走过的轨迹相容”的条件先验重抽（似然不变，Gibbs）。
+//     · MH 移动：提议 = 以粒子云的均值、协方差为中心的正态，坐标是潜变量 z 把 H_AR 那一维换成 AR 门槛（yOf：撞墙与 H_AR、H0、κ
+//       的弯脊在这里是一根坐标轴）；ρ = 0 独立提议，ρ > 0 自回归提议，按 SIGNAL_PANEL_RHOS 轮流；
+//       目标 = 先验 × 已有各组观测的似然 × 这组的似然^β。对数似然每项 ≤ 0，所以提议的世界线一边推进、一边累加似然，
+//       一旦低于接受门槛就可以提前拒绝（精确，不改变结果，只省时间）。
+//   - 公开事件（M4 包 S）：日志里写明的寒冬开始与结束、监管减速开始、研发自动化 / AGI / 认知工作过半，在每组季度读数的那一周
+//     各是一个二元观测（这一周是否已经公开），粒子算出的状态与之相符记 ln(1 − ε)，不符记 ln ε（ε = SIGNAL_PANEL_EVENT_EPS）。
+//     只在读数的那几周观测、不在事件公开的那一周另加一组（理由见 buildPlan）。状态的口径与游戏完全相同（events.ts：第 k 周
+//     公开的是前 k 步世界层的结果；季度读数那天先宣布事件、后出读数），ε 只为容下游戏里玩家的外部输入（在轨算力、Grok 反超）
+//     让事件早晚一点，不让粒子整团清零。已公开的里程碑直接显示日期，已公开的寒冬、监管减速显示概率 1（与日志一致）。
 //   - 区间：粒子的加权分位数（SIGNAL_PANEL_INTERVAL = 80%）；情景开关给打开的概率；里程碑把每个粒子推算到
 //     SIGNAL_PANEL_HORIZON_T，到那时还没发生的记 +∞（界面显示“之后”）。
-// 计算机随机数只来自主种子派生的 deriveStreamSeed(seed, 'signalPanel')，不用、也不改状态里的随机流。结果对同一 (seed, readings) 逐位相同。
+// 计算机随机数只来自主种子派生的 deriveStreamSeed(seed, 'signalPanel')，不用、也不改状态里的随机流。结果对同一 (seed, readings, events) 逐位相同。
 // 算力租金（computeRentUsdPerWYear）是游戏层的量，世界线里没有对应的序列：不进似然，只显示（skipped 里写明原因）。
 //
-// 【增量】游戏里每季度多一组读数。模块内缓存最近一次的 SMC 状态（种子、粒子数、算法参数相同，且旧读数是新读数的前缀时命中），
-//   只处理新增的读数；算法是逐组顺序进行的，所以结果与从头算逐位相同（tests/signals.test.ts 验证）。opts.noCache 关掉缓存。
-// 【Web Worker】界面上应在 Worker 里算（workerCore.ts 加一种请求，第二波）：每个 Worker 有自己的模块实例和缓存。
-// 【M3 验收】coverageCheck：在若干条按先验抽的“真”世界线上，用 sim/signals.ts 的同一个读数生成函数（抽 'signals' 流）造季度读数，
-//   再用独立种子的面板算区间，统计真值落在 80% 区间里的比例（tools/check-signals.ts；要求 70–90%）。
+// 【增量】游戏里每季度多一组读数（偶尔多一个公开事件）。模块内缓存最近一次的 SMC 状态（种子、粒子数、算法参数相同，且旧的观测计划
+//   是新计划的前缀时命中），只处理新增的几组；算法是逐组顺序进行的，所以结果与从头算逐位相同（tests/signals.test.ts 验证）。
+//   opts.noCache 关掉缓存。
+// 【Web Worker】界面在 Worker 里算（ui/game/signalWorker.ts）：每个 Worker 有自己的模块实例和缓存。
+// 【验收】coverageCheck：在若干条按先验抽的“真”世界线上，用 sim/signals.ts 的同一个读数生成函数（抽 'signals' 流）造季度读数、
+//   用同一套状态口径造公开事件，再用独立种子的面板算区间，逐条记下覆盖、PIT、真参数似然的秩、开关的后验概率
+//   （tools/check-signals.ts 合并判定）。
 
 import {
-  SIGNAL_INTERVAL_DAYS, SIGNAL_PANEL_CANDIDATES, SIGNAL_PANEL_ESS_FRACTION, SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL,
-  SIGNAL_PANEL_MAX_TEMPER_STEPS, SIGNAL_PANEL_MOVED_TARGET, SIGNAL_PANEL_MOVES_MAX, SIGNAL_PANEL_MOVES_MIN, SIGNAL_PANEL_PROPOSAL_SCALE,
-  SIGNAL_PANEL_RHOS, SIGNAL_PANEL_TEMPER_MOVES_MAX, SIGNAL_PANEL_WIDE_PROB, SIGNAL_PANEL_WIDE_SCALE,
+  SIGNAL_INTERVAL_DAYS, SIGNAL_PANEL_CANDIDATES, SIGNAL_PANEL_ESS_FRACTION, SIGNAL_PANEL_EVENT_EPS, SIGNAL_PANEL_FREE_SWEEPS,
+  SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL, SIGNAL_PANEL_MAX_TEMPER_STEPS, SIGNAL_PANEL_MOVED_TARGET, SIGNAL_PANEL_MOVES_MAX,
+  SIGNAL_PANEL_MOVES_MIN, SIGNAL_PANEL_PROPOSAL_SCALE, SIGNAL_PANEL_RHOS, SIGNAL_PANEL_STALL_STEP, SIGNAL_PANEL_TEMPER_MOVES_MAX,
+  SIGNAL_PANEL_WIDE_PROB, SIGNAL_PANEL_WIDE_SCALE,
 } from '../data/balance';
-import { PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type WorldParams } from '../data/priors';
+import {
+  G_THRESHOLD_FLOOR, GOV_TRIGGER_OOM, PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type PriorSpec, type WorldParams,
+} from '../data/priors';
 import { isoGameDate } from '../sim/calendar';
-import { createRng, gauss, type Rng } from '../sim/rng';
+import { createRng, gauss, Z95, type Rng } from '../sim/rng';
 import { createStreams, deriveStreamSeed } from '../sim/random';
 import {
   cappedDoublingDays, makeSignalReading, SIGNAL_INTERVAL_YEARS, SIGNAL_KINDS, SIGNAL_LABELS, trueSignalValues,
   type SignalKind, type SignalPrevTrue, type SignalReading,
 } from '../sim/signals';
 import {
-  cloneWorldState, DEFAULT_WORLD_START, horizonHours, initWorld, observeWorld, stepWorldInPlace, type MilestoneKey, type WorldState,
+  cloneWorldState, DEFAULT_WORLD_START, horizonHours, initWorld, observeWorld, stepWorldInPlace, type MilestoneKey, type WorldDerived,
+  type WorldState,
 } from '../sim/world';
 import {
   ESS_WARN_FRACTION, ESS_WARN_MIN, kernelLogLik, labRevenueFromCogShare, observationKernel, systematicResample, weightsFromLogLik,
@@ -77,16 +93,18 @@ export interface ParamInterval {
   unit: string;
   /** 'param' 连续参数；'switch' 情景开关（lo = mid = hi = 打开的概率）；'milestone' 里程碑日期（小数年，推算到 SIGNAL_PANEL_HORIZON_T 还没发生的记 +∞）。 */
   kind: 'param' | 'switch' | 'milestone';
-  /** 加权分位数：下沿、中位、上沿（SIGNAL_PANEL_INTERVAL）。 */
+  /** 加权分位数：下沿、中位、上沿（SIGNAL_PANEL_INTERVAL）。已公开的里程碑三者都是公开的日期，已公开的开关是 1。 */
   lo: number;
   mid: number;
   hi: number;
+  /** 由日志里公开的事件直接定下（不是推断）。 */
+  known?: boolean;
 }
 
 /** SMC 的计数（诊断、报告耗时用）。 */
 export interface SignalPanelStats {
   particles: number;
-  /** 进了似然的读数组数。 */
+  /** 进了似然的观测组数（每组季度读数一组，公开事件的状态并在里面）。 */
   groups: number;
   /** 回火步数、重采样次数、MH 轮数。 */
   temperSteps: number;
@@ -96,6 +114,10 @@ export interface SignalPanelStats {
   proposals: number;
   accepted: number;
   earlyRejected: number;
+  /** 不用推进世界层的精确移动：撞墙脊上的提议数与接受数（寒冬、监管的条件重抽总被接受，记在 freeRefreshes）。 */
+  freeProposals: number;
+  freeAccepted: number;
+  freeRefreshes: number;
   /** 一共推进了多少周世界层（粒子 + 提议），衡量计算量。 */
   simulatedWeeks: number;
 }
@@ -105,18 +127,20 @@ export interface SignalPanelResult {
   /** 有效样本量与是否过小（calibrate.ts 的口径：低于 max(ESS_WARN_MIN, ESS_WARN_FRACTION × 粒子数)）。 */
   ess: number;
   lowEss: boolean;
-  /** 用到的观测 id，和没用的及原因（例如算力租金）。 */
+  /** 用到的观测 id，和没用的及原因（例如算力租金）。公开事件的状态每组一个 id：public-<周序号>。 */
   used: string[];
   skipped: { id: string; reason: string }[];
   stats: SignalPanelStats;
 }
 
-/** 推断算法的参数（默认值在 balance.ts「实现包 B」；只给检验工具做对照试验）。 */
+/** 推断算法的参数（默认值在 balance.ts「M3-B」；只给检验工具做对照试验）。 */
 export interface SignalPanelTuning {
+  /** 回火的目标：每一步把 β 加到有效样本量恰好降到 essFraction × 粒子数，然后重采样并移动。 */
   essFraction: number;
   movesMin: number;
+  /** β = 1 那一步的 MH 轮数上限（只在回火步数到 maxTemperSteps、被迫一步加完而有效样本量不够时才用到）。 */
   movesMax: number;
-  /** 回火中间步（β < 1）每步最多几轮 MH；最后一步（β = 1）用 movesMax。 */
+  /** 回火中间步（β < 1）每步最多几轮 MH（不超过 movesMax）。 */
   movesTemperMax: number;
   movedTarget: number;
   scale: number;
@@ -124,10 +148,16 @@ export interface SignalPanelTuning {
   wideProb: number;
   maxTemperSteps: number;
   /**
-   * 各轮 MH 的自相关 ρ（第 m 轮用 rhos[m % 长度]）：ρ = 0 是独立提议；ρ > 0 是围着粒子云高斯的自回归提议
+   * 各轮 MH 的自相关 ρ（第 m 轮用 rhos[m % 长度]）：ρ = 0 是独立提议；0 < ρ < 1 是围着粒子云高斯的自回归提议
    * z' = μ + ρ(z − μ) + √(1−ρ²)·c·Lξ（对那支高斯可逆，接受率更高、步子更小）。
    */
   rhos: readonly number[];
+  /** 公开事件的二元观测的误差概率 ε。 */
+  eventEps: number;
+  /** 每轮 MH 之前做几遍不用推进世界层的精确移动（0 = 不做）。 */
+  freeSweeps: number;
+  /** 撞墙倍数沿脊随机游走的步长（潜变量的标准差）。 */
+  stallStep: number;
 }
 
 export interface SignalPanelOptions {
@@ -142,7 +172,45 @@ const DEFAULT_TUNING: SignalPanelTuning = {
   essFraction: SIGNAL_PANEL_ESS_FRACTION, movesMin: SIGNAL_PANEL_MOVES_MIN, movesMax: SIGNAL_PANEL_MOVES_MAX, movesTemperMax: SIGNAL_PANEL_TEMPER_MOVES_MAX,
   movedTarget: SIGNAL_PANEL_MOVED_TARGET, scale: SIGNAL_PANEL_PROPOSAL_SCALE, wideScale: SIGNAL_PANEL_WIDE_SCALE,
   wideProb: SIGNAL_PANEL_WIDE_PROB, maxTemperSteps: SIGNAL_PANEL_MAX_TEMPER_STEPS, rhos: SIGNAL_PANEL_RHOS,
+  eventEps: SIGNAL_PANEL_EVENT_EPS, freeSweeps: SIGNAL_PANEL_FREE_SWEEPS, stallStep: SIGNAL_PANEL_STALL_STEP,
 };
+
+// ============================================================================
+// 公开事件
+// ============================================================================
+
+/**
+ * 日志里公开的世界线事件（信号面板当二元观测用）。顺序即状态位的顺序。口径与 sim/events.ts 相同：
+ * 寒冬开始 / 结束 = isWinter 的跳变；监管减速开始 = 世界层的 govUntil 被设上；里程碑 = world.state.ms 里出现这个键。
+ * 监管减速的结束不用：游戏层的结束日掺了玩家合规换来的提前量（regShiftYears），不是世界层的量。
+ */
+export const PUBLIC_EVENT_KINDS = ['winterStart', 'winterEnd', 'govStart', 'AR', 'AGI', 'COG50'] as const;
+export type PublicEventKind = (typeof PUBLIC_EVENT_KINDS)[number];
+/** 一个公开事件：种类，和它第一次公开时世界层已经推进的周数 week（≥ 0；第 week 周的季度读数与它同一天公开，事件在前）。 */
+export interface PublicWorldEvent {
+  kind: PublicEventKind;
+  week: number;
+}
+export const PUBLIC_EVENT_LABELS: Readonly<Record<PublicEventKind, string>> = {
+  winterStart: '投资寒冬开始', winterEnd: '投资寒冬结束', govStart: '监管减速开始', AR: '研发自动化', AGI: '通用人工智能', COG50: '认知工作过半由 AI 完成',
+};
+
+const EV_WINTER_START = 1, EV_WINTER_END = 2, EV_GOV = 4, EV_AR = 8, EV_AGI = 16, EV_COG50 = 32;
+const EV_ALL = 63;
+const EV_BIT: Readonly<Record<PublicEventKind, number>> = {
+  winterStart: EV_WINTER_START, winterEnd: EV_WINTER_END, govStart: EV_GOV, AR: EV_AR, AGI: EV_AGI, COG50: EV_COG50,
+};
+
+function popcount(x: number): number {
+  let c = 0;
+  for (let v = x; v !== 0; v &= v - 1) c++;
+  return c;
+}
+
+/** 已公开的里程碑的日期（与世界层 ms 的口径相同：第 week 周公开的里程碑记在第 week − 1 步的起点时刻）。 */
+export function publicMilestoneDate(week: number): number {
+  return T0 + (week - 1) / STEPS_PER_YEAR;
+}
 
 // ============================================================================
 // 潜变量 ↔ 参数
@@ -150,6 +218,29 @@ const DEFAULT_TUNING: SignalPanelTuning = {
 
 /** 潜变量的维数：每个非固定的先验 1 维，开关型均匀（stall）2 维（开关、取值）。 */
 export const LATENT_DIM: number = PRIORS.reduce((n, s) => n + (s.kind === 'fixed' ? 0 : s.kind === 'switchUniform' ? 2 : 1), 0);
+
+/** 每个先验在潜变量里的起始下标（固定值为 −1；开关型均匀占两维：开关、取值）。 */
+const LATENT_AT: ReadonlyMap<ParamKey, number> = (() => {
+  const m = new Map<ParamKey, number>();
+  let j = 0;
+  for (const s of PRIORS) {
+    m.set(s.key, s.kind === 'fixed' ? -1 : j);
+    j += s.kind === 'fixed' ? 0 : s.kind === 'switchUniform' ? 2 : 1;
+  }
+  return m;
+})();
+
+function latentAt(key: ParamKey): number {
+  const j = LATENT_AT.get(key);
+  if (j === undefined || j < 0) throw new Error(`信号面板：参数 ${key} 没有潜变量`);
+  return j;
+}
+
+function priorOf<K extends PriorSpec['kind']>(key: ParamKey, kind: K): Extract<PriorSpec, { kind: K }> {
+  const s = PRIORS.find((x) => x.key === key);
+  if (!s || s.kind !== kind) throw new Error(`信号面板：先验 ${key} 不是 ${kind}（精确移动依赖它的形状）`);
+  return s as Extract<PriorSpec, { kind: K }>;
+}
 
 /** |z| 超过它时 Φ(z) 在双精度下已是 0 或 1，e^(−z²/2) 也快要下溢：截断在这里。 */
 const Z_LIMIT = 37;
@@ -182,6 +273,35 @@ function normCdf(x: number): number {
     }
   }
   return x > 0 ? 1 - c : c;
+}
+
+/** Acklam 有理逼近的尾部分界。 */
+const QUANTILE_P_LOW = 0.02425;
+
+/** Acklam 逼近的尾部：q = √(−2 ln p)。 */
+function quantileTail(q: number): number {
+  const n = ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838) * q - 2.549732539343734) * q + 4.374664141464968) * q + 2.938163982698783;
+  const d = (((7.784695709041462e-3 * q + 3.224671290700398e-1) * q + 2.445134137142996) * q + 3.754408661907416) * q + 1;
+  return n / d;
+}
+
+/**
+ * 标准正态的分位数函数 Φ⁻¹（Acklam 2003 的有理逼近，相对误差约 1e-9，再用 normCdf 做一步 Halley 修正到约 1e-15）。
+ * 下面的系数是这个算法本身的常数。p ≤ 0 或 ≥ 1 时截断在 ±Z_LIMIT。
+ */
+function normQuantile(p: number): number {
+  if (!(p > 0)) return -Z_LIMIT;
+  if (!(p < 1)) return Z_LIMIT;
+  let x: number;
+  if (p < QUANTILE_P_LOW) x = quantileTail(Math.sqrt(-2 * Math.log(p)));
+  else if (p <= 1 - QUANTILE_P_LOW) {
+    const q = p - 0.5, r = q * q;
+    x = (((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2) * r + 1.38357751867269e2) * r - 3.066479806614716e1) * r + 2.506628277459239) * q
+      / (((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2) * r + 6.680131188771972e1) * r - 1.328068155288572e1) * r + 1);
+  } else x = -quantileTail(Math.sqrt(-2 * Math.log(1 - p)));
+  const e = normCdf(x) - p;
+  const u = e * Math.sqrt(2 * Math.PI) * Math.exp(0.5 * x * x);
+  return x - u / (1 + 0.5 * x * u);
 }
 
 /** 喂给 sampleParams 的假随机数发生器：依次吐出预先算好的均匀数。 */
@@ -267,8 +387,8 @@ export function readingsToObservations(readings: readonly SignalReading[]): Obse
   return convertReadings(readings).obs;
 }
 
-/** 粒子记录的五个量（每个记录周一行）。 */
-const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_W = 5;
+/** 粒子记录的六个量（每个记录周一行）：时间跨度、AI 用电、认知份额、研发提速、机器人年产、公开事件的状态位。 */
+const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_EV = 5, REC_W = 6;
 /** 预测器：观测量 → 用哪几列、怎么算。 */
 const PRED_HORIZON = 0, PRED_DOUBLING = 1, PRED_SPEEDUP = 2, PRED_REVENUE = 3, PRED_POWER = 4, PRED_ROBOTS = 5, PRED_ROBOTS_POINT = 6;
 
@@ -282,11 +402,17 @@ interface PlannedObs {
   years: number;
 }
 interface PlannedGroup {
-  /** 这组读数的周序号（第几次 step）与记录行号。 */
+  /** 这组观测的周序号（第几次 step）与记录行号。 */
   week: number;
   row: number;
   obs: PlannedObs[];
   ids: string[];
+  /** 这一周公开事件的状态位（PUBLIC_EVENT_KINDS）与观测了哪几位（不用公开事件时为 0）。 */
+  evBits: number;
+  evMask: number;
+  /** 状态相符、不符时每位的对数似然 ln(1 − ε)、ln ε。 */
+  evLnHit: number;
+  evLnMiss: number;
 }
 interface Plan {
   /** 需要记录的周序号（升序）。 */
@@ -294,6 +420,8 @@ interface Plan {
   groups: PlannedGroup[];
   used: string[];
   skipped: { id: string; reason: string }[];
+  /** 公开事件第一次公开的周序号（不用公开事件时为 null）。 */
+  evWeek: Partial<Record<PublicEventKind, number>> | null;
 }
 
 /** 小数年 → 周序号；不在周边界上返回 −1。 */
@@ -314,8 +442,20 @@ function predOf(o: Observation): number {
   }
 }
 
-function buildPlan(readings: readonly SignalReading[]): Plan {
-  const sorted = readings.slice().sort((a, b) => a.t - b.t || a.day - b.day);
+function sortReadings(readings: readonly SignalReading[]): SignalReading[] {
+  return readings.slice().sort((a, b) => a.t - b.t || a.day - b.day);
+}
+
+/**
+ * 观测计划：季度读数按周分组；用公开事件时（events 不为 null），每组再加上这一周各种公开事件的状态（全部种类都观测：
+ * 没有公开 = 还没发生）。eps 是二元观测的误差概率。
+ * 公开事件只在读数的那几周观测，不在事件公开的那一周另加一组：观测的时刻若由事件本身决定（“第 w 周公开”就在第 w 周加一组），
+ * 却不同时用上“第 w − 1 周还没公开”，真世界线的事件总落在后验窗口的最晚一端，后验系统地偏（实测：事件多的世界线真参数的
+ * 似然秩堆到 0.9 以上）；两头都用又把窗口收成一周，采样器跟不上。读数的时刻与事件无关，在这些时刻观测是一个干净的似然。
+ * 两次读数之间公开的事件先只在界面上按日志显示（known），下一次读数起进似然。
+ */
+function buildPlan(readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null, eps: number): Plan {
+  const sorted = sortReadings(readings);
   const { obs, skipped } = convertReadings(sorted);
   const weekSet = new Set<number>();
   const keep: { o: Observation; w: number; ws: number }[] = [];
@@ -326,20 +466,45 @@ function buildPlan(readings: readonly SignalReading[]): Plan {
     if (ws >= 0) weekSet.add(ws);
     keep.push({ o, w, ws });
   }
+  // 公开事件：每种取最早的一周
+  let evWeek: Partial<Record<PublicEventKind, number>> | null = null;
+  if (events) {
+    evWeek = {};
+    for (const e of events) {
+      const id = `public-${String(e.kind)}`;
+      if (!(e.kind in EV_BIT)) { skipped.push({ id, reason: '不认识的公开事件' }); continue; }
+      if (!(Number.isInteger(e.week) && e.week >= 0)) { skipped.push({ id, reason: '公开事件的周序号不合法' }); continue; }
+      const w0 = evWeek[e.kind];
+      if (w0 === undefined || e.week < w0) evWeek[e.kind] = e.week;
+    }
+  }
   const weeks = [...weekSet].sort((a, b) => a - b);
   const rowOf = new Map<number, number>();
   weeks.forEach((w, i) => rowOf.set(w, i));
+  const evLnHit = Math.log(1 - eps), evLnMiss = Math.log(eps);
   const byWeek = new Map<number, PlannedGroup>();
-  const used: string[] = [];
-  for (const { o, w, ws } of keep) {
+  const group = (w: number): PlannedGroup => {
     let g = byWeek.get(w);
-    if (!g) { g = { week: w, row: rowOf.get(w) as number, obs: [], ids: [] }; byWeek.set(w, g); }
+    if (!g) {
+      let bits = 0;
+      if (evWeek) for (const k of PUBLIC_EVENT_KINDS) { const ew = evWeek[k]; if (ew !== undefined && ew <= w) bits |= EV_BIT[k]; }
+      g = { week: w, row: rowOf.get(w) as number, obs: [], ids: [], evBits: bits, evMask: evWeek ? EV_ALL : 0, evLnHit, evLnMiss };
+      byWeek.set(w, g);
+    }
+    return g;
+  };
+  for (const { o, w, ws } of keep) {
+    const g = group(w);
     g.obs.push({ pred: predOf(o), kernel: observationKernel(o), iT: rowOf.get(w) as number, iS: ws >= 0 ? (rowOf.get(ws) as number) : -1, years: o.t - (o.tStart ?? o.t) });
     g.ids.push(o.id);
-    used.push(o.id);
   }
   const groups = [...byWeek.values()].sort((a, b) => a.week - b.week);
-  return { weeks, groups, used, skipped };
+  const used: string[] = [];
+  for (const g of groups) {
+    if (g.evMask !== 0) g.ids.push(`public-${g.week}`);
+    used.push(...g.ids);
+  }
+  return { weeks, groups, used, skipped, evWeek };
 }
 
 /** 一条世界线（粒子）对一个观测的模型读数。 */
@@ -359,6 +524,10 @@ function predictRec(rec: ArrayLike<number>, o: PlannedObs): number {
 function groupLogLik(rec: ArrayLike<number>, g: PlannedGroup): number {
   let s = 0;
   for (const o of g.obs) s += kernelLogLik(o.kernel, predictRec(rec, o));
+  if (g.evMask !== 0) {
+    const miss = popcount((rec[g.row * REC_W + REC_EV] ^ g.evBits) & g.evMask);
+    s += miss * g.evLnMiss + (popcount(g.evMask) - miss) * g.evLnHit;
+  }
   return s;
 }
 
@@ -372,26 +541,54 @@ interface Particle {
   p: WorldParams;
   /** 世界层状态：已推进 s.k 周。 */
   s: WorldState;
-  /** 记录：第 r 个记录周的五个量在 [r·REC_W, (r+1)·REC_W)。 */
+  /** 记录：第 r 个记录周的六个量在 [r·REC_W, (r+1)·REC_W)。 */
   rec: number[];
-  /** 各组读数的对数似然。 */
+  /** 各组观测的对数似然。 */
   ll: number[];
   /** −|z|²/2（先验的对数密度，省略常数）。 */
   lp0: number;
+  /** 寒冬的公开状态（EV_WINTER_START、EV_WINTER_END 位）：每步按世界层的 inWinter 更新（与 events.ts 的 isWinter 同一口径）。 */
+  ev: number;
+  /** 最近一步的有效算力 G，OOM（纯世界线里 G 不减，监管减速是否“本该已经触发”看它）。 */
+  lastG: number;
 }
 
 function newParticle(z: Float64Array): Particle {
   let q = 0;
   for (let j = 0; j < z.length; j++) q += z[j] * z[j];
   const p = paramsFromLatent(z);
-  return { z, p, s: initWorld(p), rec: [], ll: [], lp0: -0.5 * q };
+  return { z, p, s: initWorld(p), rec: [], ll: [], lp0: -0.5 * q, ev: 0, lastG: 0 };
+}
+
+/** 已知参数的世界线（检验里的“真”世界线），不带潜变量。 */
+function particleFromParams(p: WorldParams): Particle {
+  return { z: new Float64Array(0), p, s: initWorld(p), rec: [], ll: [], lp0: 0, ev: 0, lastG: 0 };
 }
 
 function copyParticle(a: Particle): Particle {
-  return { z: a.z, p: a.p, s: cloneWorldState(a.s), rec: a.rec.slice(), ll: a.ll.slice(), lp0: a.lp0 };
+  return { z: a.z, p: a.p, s: cloneWorldState(a.s), rec: a.rec.slice(), ll: a.ll.slice(), lp0: a.lp0, ev: a.ev, lastG: a.lastG };
 }
 
 const P0_GW_START = DEFAULT_WORLD_START.p0GW;
+
+/** stepParticle 算出的公开状态位：推进前（第 k 周）已经公开的事件。模块内共用，不分配。 */
+let STEP_BITS = 0;
+
+/**
+ * 推进粒子一周，并算出第 k 周（推进前已走 k 步）公开的事件状态，写进 STEP_BITS：
+ * 监管减速与里程碑看推进前的状态（events.ts 在世界层步进后的第二天检查，第 k 周公开的是前 k 步的结果）；
+ * 寒冬看这一步的 inWinter（它就是 events.isWinter 在第 k 周的值：t_k 落在寒冬里且前 k 步还没到研发自动化）。
+ */
+function stepParticle(pt: Particle): WorldDerived {
+  const s = pt.s, ms = s.ms;
+  const pre = (s.govUntil !== null ? EV_GOV : 0) | (ms.AR !== undefined ? EV_AR : 0) | (ms.AGI !== undefined ? EV_AGI : 0) | (ms.COG50 !== undefined ? EV_COG50 : 0);
+  const d = stepWorldInPlace(s, pt.p);
+  pt.lastG = d.G;
+  if (d.inWinter) pt.ev |= EV_WINTER_START;
+  else if ((pt.ev & EV_WINTER_START) !== 0) pt.ev |= EV_WINTER_END;
+  STEP_BITS = pre | pt.ev;
+  return d;
+}
 
 /** 把粒子推进到记录了第 row 个记录周为止（返回推进的周数）。记录的量与 observeWorld 在同一时刻的读数相同。 */
 function advanceTo(pt: Particle, weeks: readonly number[], row: number): number {
@@ -400,11 +597,29 @@ function advanceTo(pt: Particle, weeks: readonly number[], row: number): number 
     const want = weeks[pt.rec.length / REC_W];
     const k = pt.s.k;
     if (k > want) throw new Error('信号面板：粒子已经推进过了要记录的周');
-    const d = stepWorldInPlace(pt.s, pt.p);
+    const d = stepParticle(pt);
     n++;
-    if (k === want) pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod);
+    if (k === want) pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, STEP_BITS);
   }
   return n;
+}
+
+/**
+ * 一条世界线的公开事件（检验里造“真”世界线的日志用）：推进到第 lastWeek 周，记下每种事件第一次公开的周序号。
+ * 与粒子用同一个 stepParticle，所以口径一致；游戏里由 sim/selectors.signalPanelInput 从日志对应的状态还原。
+ */
+export function publicEventsOfWorld(p: WorldParams, lastWeek: number): PublicWorldEvent[] {
+  const pt = particleFromParams(p);
+  const out: PublicWorldEvent[] = [];
+  let seen = 0;
+  for (let k = 0; k <= lastWeek && seen !== EV_ALL; k++) {
+    stepParticle(pt);
+    const fresh = STEP_BITS & ~seen;
+    if (fresh === 0) continue;
+    for (const kind of PUBLIC_EVENT_KINDS) if ((fresh & EV_BIT[kind]) !== 0) out.push({ kind, week: k });
+    seen |= fresh;
+  }
+  return out;
 }
 
 // ============================================================================
@@ -423,13 +638,20 @@ interface SmcState {
   readings: SignalReading[];
   plan: Plan;
   groupsDone: number;
-  /** 整组都不可用（所有粒子似然为 0）的读数组：不进目标分布。 */
+  /** 整组都不可用（所有粒子似然为 0）的观测组：不进目标分布。 */
   dropped: Set<number>;
   stats: SignalPanelStats;
 }
 
 function emptyPlan(): Plan {
-  return { weeks: [], groups: [], used: [], skipped: [] };
+  return { weeks: [], groups: [], used: [], skipped: [], evWeek: null };
+}
+
+function emptyStats(particles: number): SignalPanelStats {
+  return {
+    particles, groups: 0, temperSteps: 0, resamples: 0, moveRounds: 0, proposals: 0, accepted: 0, earlyRejected: 0,
+    freeProposals: 0, freeAccepted: 0, freeRefreshes: 0, simulatedWeeks: 0,
+  };
 }
 
 function initSmc(seed: number, n: number, tuning: SignalPanelTuning): SmcState {
@@ -442,8 +664,7 @@ function initSmc(seed: number, n: number, tuning: SignalPanelTuning): SmcState {
   }
   return {
     seed, n, tuning, tuningKey: JSON.stringify(tuning), rng, pop, logw: new Float64Array(n), readings: [], plan: emptyPlan(), groupsDone: 0,
-    dropped: new Set(),
-    stats: { particles: n, groups: 0, temperSteps: 0, resamples: 0, moveRounds: 0, proposals: 0, accepted: 0, earlyRejected: 0, simulatedWeeks: 0 },
+    dropped: new Set(), stats: emptyStats(n),
   };
 }
 
@@ -475,19 +696,173 @@ function cholesky(a: Float64Array, d: number): Float64Array {
 const COV_JITTER = 1e-6;
 const CHOL_MIN_PIVOT = 1e-12;
 
-/** 重采样之后的 MH 移动：独立提议（粒子云的正态混合），目标 先验 × 已有读数 × 当前组^β。 */
+// ---- 不用推进世界层的精确移动（freeSweep）
+
+const STALL = priorOf('stall', 'switchUniform');
+const H_AR_PRIOR = priorOf('H_AR', 'lognormal');
+const WINTER = priorOf('winter', 'bernoulli');
+const WINTER_START = priorOf('winterStart', 'uniform');
+const GOV = priorOf('gov', 'bernoulli');
+const J_STALL = latentAt('stall'), J_H_AR = latentAt('H_AR');
+const J_WINTER = latentAt('winter'), J_WINTER_START = latentAt('winterStart'), J_WINTER_LEN = latentAt('winterLen');
+const J_GOV = latentAt('gov'), J_GOV_LEN = latentAt('govLen');
+/** H_AR 对数正态的对数标准差（与 rng.logn 同一口径）。 */
+const SD_LN_H_AR = Math.log(H_AR_PRIOR.p95 / H_AR_PRIOR.p5) / (2 * Z95);
+const LN_MEDIAN_H_AR = Math.log(H_AR_PRIOR.median);
+/** 撞墙脊移动里“翻转开关”与“沿脊走撞墙倍数”各占一半。 */
+const STALL_FLIP_PROB = 0.5;
+
+/**
+ * 对每个粒子做一遍不用推进世界层的精确移动（世界线到当前这一周逐位不变，所以各组似然不变）：
+ * 1. 撞墙：G_AR = max(下限, log10(H_AR/H0)/κ) × stall 是这两维在世界层里唯一的出口。翻转开关（新开关值按先验在另一侧重抽，
+ *    倍数那一维不动），或沿脊随机游走倍数；同时确定性地改 H_AR 让 G_AR 不变。接受率 = 先验之比 × 雅可比 s/s'
+ *    （翻转时再乘另一侧的先验概率之比），似然之比恰为 1。G_AR 落在下限上时这条脊不存在，不动。没撞墙时倍数那一维不起作用，按先验重抽。
+ * 2. 寒冬：这条粒子的寒冬还没开始过时，(开关, 开始, 时长) 只要满足“已走过的每一步都不在寒冬里”（关着，或开始时刻晚于
+ *    t_lim = min(最后一步的起点, 研发自动化)）就给出同一条轨迹，按这个条件下的先验重抽（Gibbs，总被接受）。
+ * 3. 监管减速：还没触发时，(开关, 时长) 只要开关关着、或 G 还没到 G_AR − GOV_TRIGGER_OOM 就给出同一条轨迹，同样重抽。
+ * 改过的粒子换一份新的潜变量（旧的可能与别的粒子共用）；参数重算，撞墙脊上动过时 G_AR 等派生门槛照抄旧值（逐位不变）。
+ */
+function freeSweep(st: SmcState): void {
+  const { pop, rng, tuning: tu, stats } = st;
+  for (let i = 0; i < pop.length; i++) {
+    const pt = pop[i], p = pt.p;
+    const z = Float64Array.from(pt.z);
+    let changed = false, stallMoved = false;
+    // 1. 撞墙脊
+    const ell = Math.log10(p.H_AR / p.H0) / p.kappa;
+    const uType = rng.next(), uA = rng.next(), xi = gauss(rng), logU = Math.log(rng.next());
+    const onOld = p.stall !== STALL.off;
+    if (!onOld && uType >= STALL_FLIP_PROB) {
+      z[J_STALL + 1] = xi;              // 没撞墙：倍数那一维不起作用
+      changed = true;
+      stats.freeRefreshes++;
+    } else if (ell > G_THRESHOLD_FLOOR) {
+      stats.freeProposals++;
+      const sOld = p.stall;
+      let z1 = z[J_STALL], z2 = z[J_STALL + 1], sNew: number, logA = 0, ok = true;
+      if (uType < STALL_FLIP_PROB) {
+        if (onOld) {
+          z1 = normQuantile(STALL.prob + (1 - STALL.prob) * uA);
+          ok = normCdf(z1) >= STALL.prob;
+          sNew = STALL.off;
+          logA = Math.log((1 - STALL.prob) / STALL.prob);
+        } else {
+          z1 = normQuantile(STALL.prob * uA);
+          ok = normCdf(z1) < STALL.prob;
+          sNew = STALL.min + (STALL.max - STALL.min) * normCdf(z2);
+          logA = Math.log(STALL.prob / (1 - STALL.prob));
+        }
+      } else {
+        z2 = z[J_STALL + 1] + tu.stallStep * xi;
+        sNew = STALL.min + (STALL.max - STALL.min) * normCdf(z2);
+        logA = -0.5 * (z2 * z2 - z[J_STALL + 1] * z[J_STALL + 1]);
+      }
+      const ellNew = (ell * sOld) / sNew;
+      if (ok && ellNew > G_THRESHOLD_FLOOR) {
+        const zH = (Math.log(p.H0) + p.kappa * ellNew * Math.LN10 - LN_MEDIAN_H_AR) / SD_LN_H_AR;
+        logA += -0.5 * (zH * zH - z[J_H_AR] * z[J_H_AR]) + Math.log(sOld / sNew);
+        if (Math.abs(zH) < Z_LIMIT && logU < logA) {
+          z[J_STALL] = z1; z[J_STALL + 1] = z2; z[J_H_AR] = zH;
+          changed = true; stallMoved = true;
+          stats.freeAccepted++;
+        }
+      }
+    }
+    // 2. 寒冬（这条粒子上还没开始过）
+    let wantWinter: boolean | null = null, tLim = -Infinity;
+    if ((pt.ev & EV_WINTER_START) === 0) {
+      const k = pt.s.k;
+      if (k > 0) tLim = T0 + (k - 1) / STEPS_PER_YEAR;
+      const tAR = pt.s.ms.AR;
+      if (tAR !== undefined && tAR < tLim) tLim = tAR;
+      const fLim = Math.min(1, Math.max(0, (tLim - WINTER_START.min) / (WINTER_START.max - WINTER_START.min)));
+      const pOn = WINTER.prob * (1 - fLim), pOff = 1 - WINTER.prob;
+      const u0 = rng.next(), u1 = rng.next(), u2 = rng.next(), g1 = gauss(rng), g2 = gauss(rng);
+      if (u0 * (pOn + pOff) < pOn) {
+        z[J_WINTER] = normQuantile(WINTER.prob * u1);
+        z[J_WINTER_START] = normQuantile(fLim + (1 - fLim) * u2);
+        z[J_WINTER_LEN] = g1;
+        wantWinter = true;
+      } else {
+        z[J_WINTER] = normQuantile(WINTER.prob + (1 - WINTER.prob) * u1);
+        z[J_WINTER_START] = g1;
+        z[J_WINTER_LEN] = g2;
+        wantWinter = false;
+      }
+      changed = true;
+    }
+    // 3. 监管减速（这条粒子上还没触发）
+    let govMustBeOff = false, govRefreshed = false;
+    if (pt.s.govUntil === null) {
+      govMustBeOff = pt.s.k > 0 && pt.lastG >= p.G_AR - GOV_TRIGGER_OOM;
+      const u = rng.next(), g1 = gauss(rng), g2 = gauss(rng);
+      z[J_GOV] = govMustBeOff ? normQuantile(GOV.prob + (1 - GOV.prob) * u) : g1;
+      z[J_GOV_LEN] = g2;
+      changed = true; govRefreshed = true;
+    }
+    if (!changed) continue;
+    const q = paramsFromLatent(z);
+    if (wantWinter !== null && (q.winter !== wantWinter || (wantWinter && !(q.winterStart > tLim)))) continue;   // 边界上的舍入：这次不动
+    if (govMustBeOff && q.gov) continue;
+    if (stallMoved) { q.G_AR = p.G_AR; q.G_AGI = p.G_AGI; q.G_ROB = p.G_ROB; q.G_ASI = p.G_ASI; }
+    else if (q.G_AR !== p.G_AR) continue;                                // 不应发生：没走撞墙脊时 G_AR 逐位不变
+    if (wantWinter !== null) stats.freeRefreshes++;
+    if (govRefreshed) stats.freeRefreshes++;
+    let qq = 0;
+    for (let j = 0; j < z.length; j++) qq += z[j] * z[j];
+    pop[i] = { z, p: q, s: pt.s, rec: pt.rec, ll: pt.ll, lp0: -0.5 * qq, ev: pt.ev, lastG: pt.lastG };
+  }
+}
+
+// ---- MH 的坐标 y：与潜变量 z 相同，只是 H_AR 那一维换成不封底的 AR 门槛 y_H = log10(H_AR/H0)/κ × stall
+//      （门槛下限之上就是 G_AR）。读数（研发提速）和公开事件（研发自动化）约束的是 G_AR，在 z 里它是 H_AR、H0、κ、撞墙
+//      四维上的一条弯脊，在 y 里是一个坐标轴，按粒子云拟合的高斯提议走得开。y ↔ z 一一对应（κ > 0、stall > 0），
+//      y 下的目标密度要乘雅可比 |∂z_H/∂y_H| = κ·ln10 / (σ_lnH_AR·stall)。
+
+/** 粒子在 y 坐标里的位置。 */
+function yOf(pt: Particle): Float64Array {
+  const y = Float64Array.from(pt.z);
+  y[J_H_AR] = (Math.log10(pt.p.H_AR / pt.p.H0) / pt.p.kappa) * pt.p.stall;
+  return y;
+}
+
+/** 雅可比的对数（省略常数 ln(ln10/σ)）：ln κ − ln stall。 */
+function logJacY(p: WorldParams): number {
+  return Math.log(p.kappa) - Math.log(p.stall);
+}
+
+/** y → z（就地改 y 的 H_AR 那一维），返回雅可比的对数；z_H 超出 ±Z_LIMIT 时返回 NaN（不可用的提议）。 */
+function zFromY(y: Float64Array): number {
+  const yH = y[J_H_AR];
+  y[J_H_AR] = 0;
+  const q = paramsFromLatent(y);                 // H0、κ、stall 与 z_H 无关
+  const zH = (Math.log(q.H0) + q.kappa * (yH / q.stall) * Math.LN10 - LN_MEDIAN_H_AR) / SD_LN_H_AR;
+  if (!(Math.abs(zH) < Z_LIMIT)) return NaN;
+  y[J_H_AR] = zH;
+  return logJacY(q);
+}
+
+/**
+ * 重采样之后的移动：先做 tu.freeSweeps 遍精确移动，再做若干轮 MH。提议在 y 坐标里，以粒子云的均值 μ、协方差 Σ 为准，
+ * ρ 按 tu.rhos 轮流：ρ = 0 是独立提议 (1−p)·N(μ, c²Σ) + p·N(μ, c_w²Σ)；ρ > 0 是自回归提议 y' = μ + ρ(y − μ) + √(1−ρ²)·c·Lξ
+ * （对 N(μ, c²Σ) 可逆）。目标 = 先验 × 已有观测 × 当前组^β（y 坐标下再乘雅可比）。每轮 MH 之前再做一遍精确移动。
+ * 一个粒子累计的去相关量（独立提议被接受记 1，自回归提议被接受记 1 − ρ²）到 1 算“动过”；动过的比例到 movedTarget 就停。
+ */
 function moveParticles(st: SmcState, g: number, beta: number): void {
-  const { pop, n, rng, tuning: tu, plan } = st;
+  const { n, rng, tuning: tu, plan } = st;
+  const pop = st.pop;
   const D = LATENT_DIM;
-  // 粒子云的均值与协方差（重采样之后等权）
+  for (let k = 0; k < tu.freeSweeps; k++) freeSweep(st);
+  // 粒子云在 y 坐标里的均值与协方差（重采样之后等权）
+  let Y = pop.map(yOf);
   const mu = new Float64Array(D);
-  for (const pt of pop) for (let j = 0; j < D; j++) mu[j] += pt.z[j];
+  for (const y of Y) for (let j = 0; j < D; j++) mu[j] += y[j];
   for (let j = 0; j < D; j++) mu[j] /= n;
   const cov = new Float64Array(D * D);
-  for (const pt of pop) {
+  for (const y of Y) {
     for (let a = 0; a < D; a++) {
-      const da = pt.z[a] - mu[a];
-      for (let b = 0; b <= a; b++) cov[a * D + b] += da * (pt.z[b] - mu[b]);
+      const da = y[a] - mu[a];
+      for (let b = 0; b <= a; b++) cov[a * D + b] += da * (y[b] - mu[b]);
     }
   }
   const denom = Math.max(1, n - 1);
@@ -499,10 +874,10 @@ function moveParticles(st: SmcState, g: number, beta: number): void {
   const tmp = new Float64Array(D);
   const lnS = Math.log(tu.scale), lnW = Math.log(tu.wideScale);
   const lnPn = Math.log(1 - tu.wideProb), lnPw = tu.wideProb > 0 ? Math.log(tu.wideProb) : -Infinity;
-  /** 马氏距离的平方 (z − μ)ᵀ Σ⁻¹ (z − μ)。 */
-  const maha2 = (z: Float64Array): number => {
+  /** 马氏距离的平方 (y − μ)ᵀ Σ⁻¹ (y − μ)。 */
+  const maha2 = (y: Float64Array): number => {
     for (let a = 0; a < D; a++) {
-      let s = z[a] - mu[a];
+      let s = y[a] - mu[a];
       for (let b = 0; b < a; b++) s -= L[a * D + b] * tmp[b];
       tmp[a] = s / L[a * D + a];
     }
@@ -510,8 +885,8 @@ function moveParticles(st: SmcState, g: number, beta: number): void {
     for (let a = 0; a < D; a++) m2 += tmp[a] * tmp[a];
     return m2;
   };
-  /** 独立提议的对数密度（省略各点共同的常数）：混合 (1−p)·N(μ, c²Σ) + p·N(μ, c_w²Σ)。 */
-  const logqMix = (m2: number): number => {
+  /** 独立提议在马氏距离平方 m2 处的对数密度（省略各点共同的常数）。 */
+  const logqInd = (m2: number): number => {
     const l1 = lnPn - D * lnS - (0.5 * m2) / (tu.scale * tu.scale);
     if (!(tu.wideProb > 0)) return l1;
     const l2 = lnPw - D * lnW - (0.5 * m2) / (tu.wideScale * tu.wideScale);
@@ -519,37 +894,53 @@ function moveParticles(st: SmcState, g: number, beta: number): void {
     return mx + Math.log(Math.exp(l1 - mx) + Math.exp(l2 - mx));
   };
   const cur = new Float64Array(n), curM = new Float64Array(n);
-  for (let i = 0; i < n; i++) { cur[i] = logTarget(st, pop[i], g, beta); curM[i] = maha2(pop[i].z); }
-  const moved = new Uint8Array(n);
+  const refresh = (): void => {
+    for (let i = 0; i < n; i++) {
+      cur[i] = logTarget(st, pop[i], g, beta) + logJacY(pop[i].p);
+      curM[i] = maha2(Y[i]);
+    }
+  };
+  refresh();
+  const mixed = new Float64Array(n);
   let movedCount = 0;
   const xi = new Float64Array(D);
   const rounds = beta < 1 ? Math.min(tu.movesMax, tu.movesTemperMax) : tu.movesMax;
   for (let m = 0; m < rounds; m++) {
     if (m >= tu.movesMin && movedCount >= tu.movedTarget * n) break;
+    if (m > 0 && tu.freeSweeps > 0) {
+      for (let k = 0; k < tu.freeSweeps; k++) freeSweep(st);
+      Y = pop.map(yOf);
+      refresh();
+    }
     st.stats.moveRounds++;
     const rho = tu.rhos.length > 0 ? tu.rhos[m % tu.rhos.length] : 0;
     const keep = Math.sqrt(1 - rho * rho);
     for (let i = 0; i < n; i++) {
-      // 随机数先全部抽完（与是否提前拒绝无关），保证结果确定。
+      // 随机数先全部抽完（与是否提前拒绝无关）。
       for (let j = 0; j < D; j++) xi[j] = gauss(rng);
-      const c = rng.next() < tu.wideProb ? tu.wideScale : tu.scale;
+      const wide = rng.next() < tu.wideProb;
       const logU = Math.log(rng.next());
-      const zi = pop[i].z;
-      const z = new Float64Array(D);
-      let q2 = 0;
+      const c = wide ? tu.wideScale : tu.scale;
+      const yi = Y[i];
+      const y = new Float64Array(D);
       for (let a = 0; a < D; a++) {
         let s = 0;
         for (let b = 0; b <= a; b++) s += L[a * D + b] * xi[b];
-        z[a] = mu[a] + rho * (zi[a] - mu[a]) + keep * c * s;
-        q2 += z[a] * z[a];
+        y[a] = mu[a] + rho * (yi[a] - mu[a]) + keep * c * s;
       }
       st.stats.proposals++;
-      const mNew = maha2(z);
-      // 提议密度之比：ρ = 0 用混合密度（独立提议）；ρ > 0 用这一支高斯 N(μ, c²Σ)（自回归提议对它可逆）。
-      const lqRatio = rho === 0 ? logqMix(mNew) - logqMix(curM[i]) : (0.5 * (curM[i] - mNew)) / (c * c);
-      // 接受 ⇔ logπ(z') > 门槛；logπ(z') = −|z'|²/2 + Σ 各组对数似然（每项 ≤ 0），只会越加越小。
+      const mNew = maha2(y);
+      // 提议密度之比：ρ = 0 用独立提议的混合密度；ρ > 0 用这一支高斯 N(μ, c²Σ)（自回归提议对它可逆）。
+      const lqRatio = rho === 0 ? logqInd(mNew) - logqInd(curM[i]) : (0.5 * (curM[i] - mNew)) / (c * c);
+      // 接受 ⇔ logπ_y(y') > 门槛；logπ_y(y') = −|z'|²/2 + 雅可比 + Σ 各组对数似然（每项 ≤ 0），只会越加越小。
       const thr = logU + cur[i] + lqRatio;
-      let acc = -0.5 * q2;
+      const yNew = Float64Array.from(y);
+      const z = y;
+      const jac = zFromY(z);
+      if (Number.isNaN(jac)) { st.stats.earlyRejected++; continue; }
+      let q2 = 0;
+      for (let a = 0; a < D; a++) q2 += z[a] * z[a];
+      let acc = -0.5 * q2 + jac;
       if (!(acc > thr)) { st.stats.earlyRejected++; continue; }
       const prop = newParticle(z);
       let ok = true;
@@ -563,15 +954,16 @@ function moveParticles(st: SmcState, g: number, beta: number): void {
       }
       if (!ok) { st.stats.earlyRejected++; continue; }
       pop[i] = prop;
+      Y[i] = yNew;
       cur[i] = acc;
       curM[i] = mNew;
       st.stats.accepted++;
-      if (!moved[i]) { moved[i] = 1; movedCount++; }
+      if (mixed[i] < 1) { mixed[i] += 1 - rho * rho; if (mixed[i] >= 1) movedCount++; }
     }
   }
 }
 
-/** 把第 g 组读数加进来：推进、算似然、自适应回火（必要时分步）、重采样、移动。 */
+/** 把第 g 组观测加进来：推进、算似然、自适应回火（必要时分步）、重采样、移动。 */
 function addGroup(st: SmcState, g: number): void {
   const { n, plan, tuning: tu } = st;
   const grp = plan.groups[g];
@@ -579,15 +971,17 @@ function addGroup(st: SmcState, g: number): void {
     st.stats.simulatedWeeks += advanceTo(pt, plan.weeks, grp.row);
     pt.ll[g] = groupLogLik(pt.rec, grp);
   }
-  const inc = new Float64Array(n);
   let maxInc = -Infinity;
-  for (let i = 0; i < n; i++) { inc[i] = st.pop[i].ll[g]; if (inc[i] > maxInc) maxInc = inc[i]; }
+  for (const pt of st.pop) if (pt.ll[g] > maxInc) maxInc = pt.ll[g];
   if (maxInc === -Infinity || Number.isNaN(maxInc)) { st.dropped.add(g); return; }
   st.stats.groups++;
   const target = tu.essFraction * n;
+  const inc = new Float64Array(n);
   const trial = new Float64Array(n);
   let beta = 0, steps = 0;
   while (beta < 1) {
+    // 增量权重按当前粒子取：重采样、移动之后 st.pop[i] 已是另一条粒子。
+    for (let i = 0; i < n; i++) inc[i] = st.pop[i].ll[g];
     const essAt = (b: number): number => {
       for (let i = 0; i < n; i++) trial[i] = st.logw[i] + (b - beta) * inc[i];
       return essOf(trial);
@@ -628,21 +1022,29 @@ function sameReading(a: SignalReading, b: SignalReading): boolean {
   return true;
 }
 
+/** 旧计划是否是新计划的前缀：记录周、各组（周、读数条数、公开事件的状态位）逐个相同。 */
 function isPrefixPlan(a: Plan, b: Plan): boolean {
   if (a.weeks.length > b.weeks.length || a.groups.length > b.groups.length) return false;
   for (let i = 0; i < a.weeks.length; i++) if (a.weeks[i] !== b.weeks[i]) return false;
-  for (let i = 0; i < a.groups.length; i++) if (a.groups[i].week !== b.groups[i].week || a.groups[i].obs.length !== b.groups[i].obs.length) return false;
+  for (let i = 0; i < a.groups.length; i++) {
+    const x = a.groups[i], y = b.groups[i];
+    if (x.week !== y.week || x.obs.length !== y.obs.length || x.evBits !== y.evBits || x.evMask !== y.evMask) return false;
+  }
   return true;
 }
 
 let CACHE: SmcState | null = null;
 
-/** 处理到 readings 的末尾（能用缓存就接着算），返回 SMC 状态。 */
-function runSmc(seed: number, readings: readonly SignalReading[], opts: SignalPanelOptions): SmcState {
+function fullTuning(opts: SignalPanelOptions): SignalPanelTuning {
+  return { ...DEFAULT_TUNING, ...(opts.tuning ?? {}) };
+}
+
+/** 处理到观测的末尾（能用缓存就接着算），返回 SMC 状态。 */
+function runSmc(seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null, opts: SignalPanelOptions): SmcState {
   const n = opts.candidates ?? SIGNAL_PANEL_CANDIDATES;
-  const tuning: SignalPanelTuning = { ...DEFAULT_TUNING, ...(opts.tuning ?? {}) };
-  const sorted = readings.slice().sort((a, b) => a.t - b.t || a.day - b.day);
-  const plan = buildPlan(sorted);
+  const tuning = fullTuning(opts);
+  const sorted = sortReadings(readings);
+  const plan = buildPlan(sorted, events, tuning.eventEps);
   let st: SmcState | null = null;
   const c = opts.noCache ? null : CACHE;
   if (c && c.seed === seed && c.n === n && c.tuningKey === JSON.stringify(tuning) && c.readings.length <= sorted.length
@@ -667,11 +1069,15 @@ function paramValue(p: WorldParams, k: ParamKey): number {
   return typeof v === 'boolean' ? (v ? 1 : 0) : v;
 }
 
-/** 每个粒子的里程碑日期（推算到 horizonT；已经发生的直接读）。不改粒子。 */
+/** 每个粒子的里程碑日期（推算到 horizonT；已经发生的直接读）。不改粒子。共用潜变量的粒子（重采样出的副本）轨迹相同，只算一次。 */
 function milestoneDates(pop: readonly Particle[], horizonT: number): Record<string, Float64Array> {
   const out: Record<string, Float64Array> = {};
   for (const k of PANEL_MILESTONES) out[k] = new Float64Array(pop.length);
+  const first = new Map<Float64Array, number>();
   pop.forEach((pt, i) => {
+    const j = first.get(pt.z);
+    if (j !== undefined) { for (const k of PANEL_MILESTONES) out[k][i] = out[k][j]; return; }
+    first.set(pt.z, i);
     let s = pt.s;
     const done = (): boolean => PANEL_MILESTONES.every((k) => s.ms[k] !== undefined);
     if (!done() && s.t < horizonT) {
@@ -683,7 +1089,32 @@ function milestoneDates(pop: readonly Particle[], horizonT: number): Record<stri
   return out;
 }
 
-function summarize(st: SmcState, horizonT: number): { intervals: ParamInterval[]; ess: number; weights: Float64Array } {
+/** 已公开的里程碑与开关（公开事件定下的，不靠推断）。 */
+function knownFromEvents(evWeek: Partial<Record<PublicEventKind, number>> | null): { ms: Partial<Record<string, number>>; on: Set<string> } {
+  const ms: Partial<Record<string, number>> = {}, on = new Set<string>();
+  if (!evWeek) return { ms, on };
+  for (const k of PANEL_MILESTONES) {
+    const w = evWeek[k as PublicEventKind];
+    if (w !== undefined) ms[k] = publicMilestoneDate(w);
+  }
+  if (evWeek.winterStart !== undefined || evWeek.winterEnd !== undefined) on.add('winter');
+  if (evWeek.govStart !== undefined) on.add('gov');
+  return { ms, on };
+}
+
+interface Summary {
+  intervals: ParamInterval[];
+  ess: number;
+  weights: Float64Array;
+  /** 每个粒子的里程碑日期（PIT 用）。 */
+  ms: Record<string, Float64Array>;
+}
+
+/**
+ * 区间。knownUpTo：第几周为止公开的事件按日志直接显示（游戏里是输入的全部事件，包括最近一次读数之后才公开、还没进似然的；
+ * 检验逐年汇总时是那一年的年末）。
+ */
+function summarize(st: SmcState, horizonT: number, knownUpTo: number): Summary {
   const w = weightsFromLogLik(st.logw);
   const [qLo, qHi] = SIGNAL_PANEL_INTERVAL;
   const qs = [qLo, 0.5, qHi];
@@ -693,19 +1124,34 @@ function summarize(st: SmcState, horizonT: number): { intervals: ParamInterval[]
     const [lo, mid, hi] = weightedQuantiles(st.pop.map((pt) => paramValue(pt.p, k)), w, qs);
     intervals.push({ key: k, label: spec?.label ?? k, unit: spec?.unit ?? '', kind: 'param', lo, mid, hi });
   }
+  let evDone: Partial<Record<PublicEventKind, number>> | null = null;
+  if (st.plan.evWeek) {
+    evDone = {};
+    for (const k of PUBLIC_EVENT_KINDS) { const ew = st.plan.evWeek[k]; if (ew !== undefined && ew <= knownUpTo) evDone[k] = ew; }
+  }
+  const known = knownFromEvents(evDone);
   for (const k of PANEL_SWITCHES) {
     const spec = PRIOR_BY_KEY.get(k);
     const off = spec && spec.kind === 'switchUniform' ? spec.off : 0;
     let pOn = 0;
-    st.pop.forEach((pt, i) => { if (paramValue(pt.p, k) !== off) pOn += w[i]; });
-    intervals.push({ key: k, label: spec?.label ?? k, unit: '概率', kind: 'switch', lo: pOn, mid: pOn, hi: pOn });
+    if (known.on.has(k)) pOn = 1;
+    else st.pop.forEach((pt, i) => { if (paramValue(pt.p, k) !== off) pOn += w[i]; });
+    const iv: ParamInterval = { key: k, label: spec?.label ?? k, unit: '概率', kind: 'switch', lo: pOn, mid: pOn, hi: pOn };
+    if (known.on.has(k)) iv.known = true;
+    intervals.push(iv);
   }
   const ms = milestoneDates(st.pop, horizonT);
   for (const k of PANEL_MILESTONES) {
+    const label = PANEL_MILESTONE_NAMES[k] ?? k;
+    const kt = known.ms[k];
+    if (kt !== undefined) {
+      intervals.push({ key: k, label, unit: '年', kind: 'milestone', lo: kt, mid: kt, hi: kt, known: true });
+      continue;
+    }
     const [lo, mid, hi] = weightedQuantiles(ms[k], w, qs);
-    intervals.push({ key: k, label: PANEL_MILESTONE_NAMES[k] ?? k, unit: '年', kind: 'milestone', lo, mid, hi });
+    intervals.push({ key: k, label, unit: '年', kind: 'milestone', lo, mid, hi });
   }
-  return { intervals, ess: effectiveSampleSize(w), weights: w };
+  return { intervals, ess: effectiveSampleSize(w), weights: w, ms };
 }
 
 // ============================================================================
@@ -727,52 +1173,135 @@ export function candidateEnsemble(seed: number, n: number = SIGNAL_PANEL_CANDIDA
   return simulateEnsemble(params, { tEnd: SIGNAL_PANEL_HORIZON_T });
 }
 
-/** 信号面板：隐藏参数与关键里程碑的可信区间。纯函数（模块内的缓存只省时间，不改结果）。 */
-export function signalPosterior(seed: number, readings: readonly SignalReading[], opts: SignalPanelOptions = {}): SignalPanelResult {
-  const st = runSmc(seed, readings, opts);
-  const { intervals, ess } = summarize(st, SIGNAL_PANEL_HORIZON_T);
+/**
+ * 信号面板：隐藏参数与关键里程碑的可信区间。纯函数（模块内的缓存只省时间，不改结果）。
+ * events：日志里公开的世界线事件（sim/selectors.signalPanelInput 给出；全部种类都当作已观测，没有列出 = 还没公开）；
+ * null 表示只用季度读数（对照用）。
+ */
+export function signalPosterior(
+  seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null = null, opts: SignalPanelOptions = {},
+): SignalPanelResult {
+  const st = runSmc(seed, readings, events, opts);
+  const { intervals, ess } = summarize(st, SIGNAL_PANEL_HORIZON_T, Infinity);
   const skipped = st.plan.skipped.slice();
-  for (const g of st.dropped) for (const id of st.plan.groups[g].ids) skipped.push({ id, reason: '所有候选世界线都与这组读数不相容，整组没有用上' });
+  for (const g of st.dropped) for (const id of st.plan.groups[g].ids) skipped.push({ id, reason: '所有候选世界线都与这组观测不相容，整组没有用上' });
   const used = st.plan.groups.flatMap((g, i) => (st.dropped.has(i) ? [] : g.ids));
   return {
     intervals, ess, lowEss: ess < Math.max(ESS_WARN_MIN, ESS_WARN_FRACTION * st.n), used, skipped, stats: { ...st.stats },
   };
 }
 
+/** 后验粒子的参数与权重（不推算里程碑；测试与诊断用）。与 signalPosterior 共用缓存与算法。 */
+export function signalPosteriorSamples(
+  seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null = null, opts: SignalPanelOptions = {},
+): { params: WorldParams[]; weights: Float64Array; stats: SignalPanelStats } {
+  const st = runSmc(seed, readings, events, opts);
+  return { params: st.pop.map((pt) => pt.p), weights: weightsFromLogLik(st.logw), stats: { ...st.stats } };
+}
+
+/** freeSweepSelfCheck 的计数。 */
+export interface FreeSweepCheck {
+  particles: number;
+  /** 参数被改过的粒子数、其中撞墙倍数变了的个数。 */
+  changed: number;
+  stallMoved: number;
+  /** 改过的粒子里，从头重新推进后记录或各组对数似然与移动前不逐位相同的个数（应为 0）。 */
+  mismatched: number;
+  /** 改过的粒子里，潜变量还原出的参数与粒子的参数不一致的个数（派生门槛允许 1e-9 的相对舍入差；应为 0）。 */
+  latentMismatched: number;
+}
+
+/**
+ * 测试用：精确移动（freeSweep）的自检。把 SMC 跑到观测的末尾，对全部粒子做一遍 freeSweep，再把每个参数被改过的粒子
+ * 用新参数从头推进到最后一个记录周，逐位比较记录（各组读数的模型值、公开事件的状态位）与各组对数似然。
+ */
+export function freeSweepSelfCheck(
+  seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null = null, opts: SignalPanelOptions = {},
+): FreeSweepCheck {
+  const st = runSmc(seed, readings, events, { ...opts, noCache: true });
+  const before = st.pop.slice();
+  freeSweep(st);
+  const out: FreeSweepCheck = { particles: st.n, changed: 0, stallMoved: 0, mismatched: 0, latentMismatched: 0 };
+  const last = st.plan.groups.length - 1;
+  const thresholds = ['G_AR', 'G_AGI', 'G_ROB', 'G_ASI'] as const;
+  st.pop.forEach((pt, i) => {
+    const old = before[i];
+    if (pt.p === old.p) return;
+    out.changed++;
+    if (pt.p.stall !== old.p.stall) out.stallMoved++;
+    const fresh = particleFromParams(pt.p);
+    if (last >= 0) advanceTo(fresh, st.plan.weeks, st.plan.groups[last].row);
+    let same = fresh.rec.length === old.rec.length && fresh.rec.every((v, j) => Object.is(v, old.rec[j]));
+    for (let h = 0; h <= last && same; h++) same = Object.is(groupLogLik(fresh.rec, st.plan.groups[h]), old.ll[h]);
+    if (!same) out.mismatched++;
+    // 抽样参数逐位等于潜变量还原的值；派生门槛（撞墙脊上照抄旧值）只差舍入
+    const q = paramsFromLatent(pt.z);
+    const sampledSame = PRIORS.every((s) => Object.is(paramValue(pt.p, s.key), paramValue(q, s.key)));
+    const thresholdsClose = thresholds.every((k) => Math.abs(pt.p[k] - q[k]) <= 1e-9 * Math.abs(pt.p[k]));
+    if (!sampledSame || !thresholdsClose) out.latentMismatched++;
+  });
+  return out;
+}
+
 // ============================================================================
-// M3 验收：覆盖率
+// 验收：覆盖率、PIT、真参数似然的秩、开关的可靠性（逐条世界线的原始数据；合并判定在 tools/check-signals.ts）
 // ============================================================================
 
-export interface CoverageResult {
-  /** 抽了几条“真”世界线。 */
-  worlds: number;
-  /** 各参数（和里程碑）的覆盖率（真值落在 80% 区间里的比例），以及全部合起来的覆盖率。情景开关不计（见 coverageCheck）。 */
-  byParam: Partial<Record<PanelParam | PanelMilestone, number>>;
-  overall: number;
-  /** 第 1…years 年末（每 4 组读数）的合计覆盖率。 */
-  byYear: number[];
-  /** 每条世界线最后的有效样本量的平均、SMC 计数之和。 */
-  meanEss: number;
+/** 覆盖率里计入的项：连续参数和里程碑（情景开关是 0/1，80% 区间对它没有意义，另做可靠性表）。 */
+export const COVERAGE_KEYS: readonly (PanelParam | PanelMilestone)[] = [...PANEL_PARAMS, ...PANEL_MILESTONES];
+
+export interface CoverageKey {
+  key: string;
+  truth: number;
+  lo: number;
+  mid: number;
+  hi: number;
+  /** 真值在后验粒子里的加权分位（并列的一半计入）。 */
+  pit: number;
+  hit: boolean;
+  /** 由公开事件直接定下的里程碑（已知量，不计入覆盖率）。 */
+  known: boolean;
+}
+
+export interface CoverageYear {
+  year: number;
+  keys: CoverageKey[];
+  ess: number;
+  /** 不同轨迹的粒子数（按各组对数似然之和区分；精确移动只改了参数、没改轨迹的算同一条）。 */
+  unique: number;
+  /** 三个开关打开的后验概率（已公开的记 1）。 */
+  pStall: number;
+  pWinter: number;
+  pGov: number;
+  /** 真参数的对数似然、参数空间的对数后验密度在后验粒子里的加权秩（并列的一半计入）：后验正确时都在 0–1 上均匀。 */
+  rankLL: number;
+  rankLP: number;
+  /** 到这一年末为止的计数（累计）。 */
   stats: SignalPanelStats;
 }
 
 export interface CoverageWorld {
   index: number;
-  /** 每年末各项是否包住真值：hits[年 − 1][键]。 */
-  hits: Record<string, boolean>[];
-  ess: number;
-  stats: SignalPanelStats;
+  truth: { stall: number; winter: boolean; gov: boolean };
+  /** 真世界线的里程碑日期（推算到 SIGNAL_PANEL_HORIZON_T，没发生记 +∞；JSON 里是 null）。 */
+  truthMs: Record<string, number | null>;
+  /** 真世界线在检验年限内的公开事件（不用公开事件时为空）。 */
+  events: PublicWorldEvent[];
+  years: CoverageYear[];
+  /** 这条世界线的用时，秒（参考：随机器负载变）。 */
+  secs: number;
 }
 
 export interface CoverageOptions extends SignalPanelOptions {
   /** 只算 [from, to) 这几条（并行切片用；每条的种子只由主种子和序号决定，切片方式不影响结果）。 */
   from?: number;
   to?: number;
+  /** 用不用公开事件（默认用，与游戏一致）。 */
+  events?: boolean;
+  /** 毫秒时钟（只用来报告用时；不给则 secs 记 0）。 */
+  now?: () => number;
   onWorld?: (r: CoverageWorld) => void;
 }
-
-/** 覆盖率里计入的项：连续参数和里程碑（情景开关是 0/1，80% 区间对它没有意义，不计）。 */
-export const COVERAGE_KEYS: readonly (PanelParam | PanelMilestone)[] = [...PANEL_PARAMS, ...PANEL_MILESTONES];
 
 /** 一条“真”世界线的季度读数：与游戏同一套生成函数（sim/signals.ts），噪声抽 'signals' 流；算力租金不进似然，真值给 1 只为同样消耗随机数。 */
 export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: number): { readings: SignalReading[]; state: WorldState } {
@@ -792,70 +1321,131 @@ export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: n
   return { readings, state: s };
 }
 
+const LN_SQRT_2PI = 0.5 * Math.log(2 * Math.PI);
+
 /**
- * M3 验收：在 worlds 条按先验抽的“真”世界线上，各模拟 years 年的季度读数，统计信号面板 80% 区间包住真值的比例。
+ * 参数空间里的对数先验密度（与 sampleParams 的分布一致；截断到边界的正态按边界处的概率质量记，开关按概率质量记）。
+ * 只用来给“真参数的对数后验密度”排秩：常数项对排秩没有影响。
+ */
+export function paramLogPrior(p: WorldParams): number {
+  let s = 0;
+  for (const sp of PRIORS) {
+    const v = p[sp.key];
+    switch (sp.kind) {
+      case 'asymLog10': {
+        const x = Math.log10((v as number) / sp.median), sc = x < 0 ? sp.scaleLo : sp.scaleHi, z = x / sc;
+        s += -0.5 * z * z - LN_SQRT_2PI - Math.log(sc * (v as number) * Math.LN10);
+        break;
+      }
+      case 'normal': {
+        const sd = (sp.p95 - sp.p5) / (2 * Z95), x = v as number;
+        if (x <= sp.clampLo) s += Math.log(Math.max(Number.MIN_VALUE, normCdf((sp.clampLo - sp.mean) / sd)));
+        else if (x >= sp.clampHi) s += Math.log(Math.max(Number.MIN_VALUE, 1 - normCdf((sp.clampHi - sp.mean) / sd)));
+        else { const z = (x - sp.mean) / sd; s += -0.5 * z * z - LN_SQRT_2PI - Math.log(sd); }
+        break;
+      }
+      case 'lognormal': {
+        const sdl = Math.log(sp.p95 / sp.p5) / (2 * Z95), z = Math.log((v as number) / sp.median) / sdl;
+        s += -0.5 * z * z - LN_SQRT_2PI - Math.log(sdl * (v as number));
+        break;
+      }
+      case 'uniform': s += -Math.log(sp.max - sp.min); break;
+      case 'switchUniform': s += (v as number) !== sp.off ? Math.log(sp.prob) - Math.log(sp.max - sp.min) : Math.log(1 - sp.prob); break;
+      case 'bernoulli': s += v ? Math.log(sp.prob) : Math.log(1 - sp.prob); break;
+      case 'fixed': break;
+    }
+  }
+  return s;
+}
+
+/** 加权经验分布在 x 处的值（并列的一半计入），即 PIT。 */
+function weightedPit(values: ArrayLike<number>, w: ArrayLike<number>, x: number): number {
+  let below = 0, tie = 0, tot = 0;
+  for (let i = 0; i < values.length; i++) {
+    const wi = w[i];
+    if (!(wi > 0)) continue;
+    tot += wi;
+    const v = values[i];
+    if (v < x) below += wi; else if (v === x) tie += wi;
+  }
+  return tot > 0 ? (below + 0.5 * tie) / tot : NaN;
+}
+
+/**
+ * 验收的原始数据：在 worlds 条按先验抽的“真”世界线上，各模拟 years 年的季度读数（和公开事件），每年末记下面板的区间、
+ * 真值的 PIT、真参数似然与后验密度的秩、开关的后验概率。
  * 真世界线的参数：sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'))（推演的同一套抽样）；
  * 第 i 条的读数噪声种子 deriveStreamSeed(seed, 'signalCheck:noise:i')，面板的种子 deriveStreamSeed(seed, 'signalCheck:panel:i')。
  */
-export function coverageCheck(worlds: number, seed: number, years: number, opts: CoverageOptions = {}): CoverageResult {
+export function coverageCheck(worlds: number, seed: number, years: number, opts: CoverageOptions = {}): CoverageWorld[] {
   const all = sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'));
   const from = opts.from ?? 0, to = Math.min(worlds, opts.to ?? worlds);
   const quartersPerYear = Math.round(1 / SIGNAL_INTERVAL_YEARS);
+  const useEvents = opts.events ?? true;
+  const tuning = fullTuning(opts);
   const res: CoverageWorld[] = [];
   for (let wi = from; wi < to; wi++) {
+    const t0 = opts.now?.() ?? 0;
     const p = all[wi];
     const { readings, state } = syntheticReadings(p, deriveStreamSeed(seed, `signalCheck:noise:${wi}`), years * quartersPerYear);
+    const lastWeek = years * STEPS_PER_YEAR;
+    const events = useEvents ? publicEventsOfWorld(p, lastWeek) : [];
     // 真值的里程碑：接着推进到推算终点
     const s = cloneWorldState(state);
     while (s.t < SIGNAL_PANEL_HORIZON_T && PANEL_MILESTONES.some((k) => s.ms[k] === undefined)) stepWorldInPlace(s, p);
     const truthMs: Record<string, number> = {};
     for (const k of PANEL_MILESTONES) truthMs[k] = s.ms[k] ?? Infinity;
-    const st = initSmc(deriveStreamSeed(seed, `signalCheck:panel:${wi}`), opts.candidates ?? SIGNAL_PANEL_CANDIDATES, { ...DEFAULT_TUNING, ...(opts.tuning ?? {}) });
-    st.plan = buildPlan(readings);
-    st.readings = readings;
-    const hits: Record<string, boolean>[] = [];
-    let ess = 0;
+    const st = initSmc(deriveStreamSeed(seed, `signalCheck:panel:${wi}`), opts.candidates ?? SIGNAL_PANEL_CANDIDATES, tuning);
+    st.plan = buildPlan(readings, useEvents ? events : null, tuning.eventEps);
+    st.readings = sortReadings(readings);
+    const truthPt = particleFromParams(p);
+    const truthLP0 = paramLogPrior(p);
+    const out: CoverageYear[] = [];
     for (let y = 1; y <= years; y++) {
-      for (let g = (y - 1) * quartersPerYear; g < y * quartersPerYear && g < st.plan.groups.length; g++) addGroup(st, g);
-      st.groupsDone = Math.min(st.plan.groups.length, y * quartersPerYear);
-      const sum = summarize(st, SIGNAL_PANEL_HORIZON_T);
-      ess = sum.ess;
-      const h: Record<string, boolean> = {};
-      for (const iv of sum.intervals) {
-        if (iv.kind === 'switch') continue;
-        const truth = iv.kind === 'milestone' ? truthMs[iv.key] : paramValue(p, iv.key as ParamKey);
-        h[iv.key] = truth >= iv.lo && truth <= iv.hi;
+      const endWeek = y * STEPS_PER_YEAR;
+      while (st.groupsDone < st.plan.groups.length && st.plan.groups[st.groupsDone].week <= endWeek) {
+        addGroup(st, st.groupsDone);
+        st.groupsDone++;
       }
-      hits.push(h);
+      const sum = summarize(st, SIGNAL_PANEL_HORIZON_T, endWeek);
+      const w = sum.weights;
+      const keys: CoverageKey[] = [];
+      let pStall = 0, pWinter = 0, pGov = 0;
+      for (const iv of sum.intervals) {
+        if (iv.kind === 'switch') {
+          if (iv.key === 'stall') pStall = iv.mid; else if (iv.key === 'winter') pWinter = iv.mid; else if (iv.key === 'gov') pGov = iv.mid;
+          continue;
+        }
+        const isMs = iv.kind === 'milestone';
+        const truth = isMs ? truthMs[iv.key] : paramValue(p, iv.key as ParamKey);
+        const vals = isMs ? sum.ms[iv.key] : st.pop.map((pt) => paramValue(pt.p, iv.key as ParamKey));
+        keys.push({ key: iv.key, truth, lo: iv.lo, mid: iv.mid, hi: iv.hi, pit: weightedPit(vals, w, truth), hit: truth >= iv.lo && truth <= iv.hi, known: iv.known === true });
+      }
+      // 秩：真参数在同一组观测下的对数似然、参数空间的对数后验（真值本身就是后验的一个抽样，秩应当均匀）
+      const nG = st.groupsDone;
+      const llSum = (ll: readonly number[]): number => { let a = 0; for (let h = 0; h < nG; h++) if (!st.dropped.has(h)) a += ll[h]; return a; };
+      for (let h = truthPt.ll.length; h < nG; h++) {
+        advanceTo(truthPt, st.plan.weeks, st.plan.groups[h].row);
+        truthPt.ll.push(groupLogLik(truthPt.rec, st.plan.groups[h]));
+      }
+      const tLL = llSum(truthPt.ll), tLP = tLL + truthLP0;
+      let rankLL = 0, rankLP = 0;
+      st.pop.forEach((pt, i) => {
+        const l = llSum(pt.ll), lp = l + paramLogPrior(pt.p);
+        if (l < tLL) rankLL += w[i]; else if (l === tLL) rankLL += 0.5 * w[i];
+        if (lp < tLP) rankLP += w[i]; else if (lp === tLP) rankLP += 0.5 * w[i];
+      });
+      out.push({
+        year: y, keys, ess: sum.ess, unique: new Set(st.pop.map((pt) => llSum(pt.ll))).size, pStall, pWinter, pGov, rankLL, rankLP, stats: { ...st.stats },
+      });
     }
-    const r: CoverageWorld = { index: wi, hits, ess, stats: { ...st.stats } };
+    const r: CoverageWorld = {
+      index: wi, truth: { stall: p.stall, winter: p.winter, gov: p.gov },
+      truthMs: Object.fromEntries(PANEL_MILESTONES.map((k) => [k, Number.isFinite(truthMs[k]) ? truthMs[k] : null])),
+      events, years: out, secs: ((opts.now?.() ?? 0) - t0) / 1000,
+    };
     res.push(r);
     opts.onWorld?.(r);
   }
-  return aggregateCoverage(res, years);
-}
-
-/** 把逐条结果合成覆盖率（工具里并行算完的切片也用它合并）。 */
-export function aggregateCoverage(res: readonly CoverageWorld[], years: number): CoverageResult {
-  const byParam: Partial<Record<PanelParam | PanelMilestone, number>> = {};
-  const byYear: number[] = [];
-  const stats: SignalPanelStats = { particles: 0, groups: 0, temperSteps: 0, resamples: 0, moveRounds: 0, proposals: 0, accepted: 0, earlyRejected: 0, simulatedWeeks: 0 };
-  for (let y = 0; y < years; y++) {
-    let h = 0, c = 0;
-    for (const r of res) for (const k of COVERAGE_KEYS) { const v = r.hits[y]?.[k]; if (v !== undefined) { c++; if (v) h++; } }
-    byYear.push(c > 0 ? h / c : NaN);
-  }
-  let hAll = 0, cAll = 0;
-  for (const k of COVERAGE_KEYS) {
-    let h = 0, c = 0;
-    for (const r of res) { const v = r.hits[years - 1]?.[k]; if (v !== undefined) { c++; if (v) h++; } }
-    byParam[k] = c > 0 ? h / c : NaN;
-    hAll += h; cAll += c;
-  }
-  let essSum = 0;
-  for (const r of res) {
-    essSum += r.ess;
-    for (const k of Object.keys(stats) as (keyof SignalPanelStats)[]) stats[k] += r.stats[k];
-  }
-  return { worlds: res.length, byParam, overall: cAll > 0 ? hAll / cAll : NaN, byYear, meanEss: res.length > 0 ? essSum / res.length : NaN, stats };
+  return res;
 }

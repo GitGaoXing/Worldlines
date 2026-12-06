@@ -688,25 +688,51 @@ export const SIGNAL_DOUBLING_DAYS_CAP = 3650;
 export const FORECAST_HORIZON_YEARS = 3;
 // 信号面板的推断算法（forecast/signalPanel.ts 的序贯蒙特卡洛：自适应回火 + 系统重采样 + 潜变量空间的 MH 移动）。
 // 这些只影响后验算得准不准、快不快，不是现实参数；改了要重跑 npm run check:signals。
-/** 回火时保持的有效样本量比例：新一组读数让有效样本量跌破 这个比例 × 粒子数 时，分几步加进来，每步之后重采样并移动。 */
-export const SIGNAL_PANEL_ESS_FRACTION = 0.5;
-/** 每次重采样后 MH 移动的轮数：至少 MIN 轮；之后动过的粒子比例到 SIGNAL_PANEL_MOVED_TARGET 就停，最多 MAX 轮。 */
+/**
+ * 回火时保持的有效样本量比例：新一组读数让有效样本量跌破 这个比例 × 粒子数 时，分几步加进来，每步之后重采样并移动。
+ * M4 包 S：0.5 → 0.4。准确度和计算量都大致只看“每组读数一共做了几轮 MH”（回火步数 × 每步轮数）。check:signals
+ * （3 个种子 × 50 条 × 4 年）：0.5 与 0.4 各配 36 轮，合计覆盖率 / 第 4 年末真参数似然秩均值 77.2% / 0.542 与 77.1% / 0.542，
+ * 计算量是修复前版本的 1.83 与 1.51 倍；0.3 配 36 轮 1.22 倍，但覆盖率降到 75.8%。
+ */
+export const SIGNAL_PANEL_ESS_FRACTION = 0.4;
+/**
+ * 每次重采样后 MH 移动的轮数：至少 MIN 轮；之后“动过”的粒子比例到 SIGNAL_PANEL_MOVED_TARGET 就停，最多 MAX 轮
+ * （“动过” = 累计去相关量到 1：独立提议被接受记 1，自回归提议被接受记 1 − ρ²）。36 轮时平均做 33 轮。
+ * M4 包 S：12 → 36（与 RHOS、ESS_FRACTION 一起定）。check:signals 在 ESS_FRACTION = 0.5 下第 4 年末真参数似然秩的均值 / KS
+ * 与计算量：8 轮 0.595 / 0.161、0.45 倍，12 轮 0.566 / 0.140、0.67 倍，24 轮 0.550 / 0.121、1.29 倍，36 轮 0.542 / 0.111、1.83 倍
+ * （修复前的版本 0.800 / 0.487；KS 的 5% 临界值 0.111）。轮数再多收益很小，按轮数外推到无穷多轮，秩均值约 0.525。
+ */
 export const SIGNAL_PANEL_MOVES_MIN = 2;
-export const SIGNAL_PANEL_MOVES_MAX = 12;
+export const SIGNAL_PANEL_MOVES_MAX = 36;
 export const SIGNAL_PANEL_MOVED_TARGET = 0.9;
 /**
- * 回火的中间步（这组读数还没全加进来）每步最多几轮 MH；最后一步仍用 SIGNAL_PANEL_MOVES_MAX。等于 MOVES_MAX 即不另设上限。
- * 计算量大半花在中间步：实测改成 4 轮，check:signals 耗时降到约 40%，但合计覆盖率 76.7% → 74.7% 且逐年下滑，所以默认不限。
+ * 回火的中间步（β < 1，这组读数还没全加进来）每步最多几轮 MH，不超过 MOVES_MAX；等于 MOVES_MAX 即不另设上限。
+ * 计算量几乎全在中间步：每组的最后一步（β = 1）只在有效样本量没跌破门槛时才走到，不重采样也不移动，MOVES_MAX 只在回火步数到
+ * MAX_TEMPER_STEPS、被迫一步加完时才用到。M3 实测改成 4 轮，耗时降到约 40%，但合计覆盖率 76.7% → 74.7% 且逐年下滑，所以默认不限。
  */
-export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 12;
+export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 36;
 /** 独立提议：以粒子云的均值和协方差为中心的正态混合，协方差放大倍数（标准差的倍数）；以 WIDE_PROB 的概率用宽的那一支。 */
 export const SIGNAL_PANEL_PROPOSAL_SCALE = 1.2;
 export const SIGNAL_PANEL_WIDE_SCALE = 2.5;
 export const SIGNAL_PANEL_WIDE_PROB = 0.15;
-/** 各轮 MH 提议的自相关 ρ，轮流使用：0 = 独立提议；大于 0 = 围着粒子云高斯的自回归提议（步子小、接受率高）。 */
-export const SIGNAL_PANEL_RHOS: readonly number[] = [0];
+/**
+ * 各轮 MH 提议的自相关 ρ，轮流使用：0 = 独立提议；大于 0 = 围着粒子云高斯的自回归提议（步子小、接受率高）。
+ * M4 包 S：[0] → [0, 0.7, 0.9]。独立提议的接受率只有 5–10%（后验不是高斯），自回归提议 10–30%，轮流用走得开。
+ */
+export const SIGNAL_PANEL_RHOS: readonly number[] = [0, 0.7, 0.9];
 /** 一组读数最多分几步回火（到了就一步加完，防止极端读数让步长无限变小）。 */
 export const SIGNAL_PANEL_MAX_TEMPER_STEPS = 50;
+// M4 包 S 新增（同样只影响后验算得准不准、快不快，不是现实参数）：
+/**
+ * 公开事件（日志里的寒冬开始与结束、监管减速开始、研发自动化 / AGI / 认知工作过半）在每组季度读数那一周当二元观测时的
+ * 误差概率 ε：粒子的状态与日志不符记 ln ε。状态口径与游戏相同，纯世界线上不会不符；ε 只为容下游戏里玩家的外部输入让事件
+ * 早晚一点、不让粒子整团清零。它也是后验里“与日志不符”的粒子能占的分量的量级（约 ε × 事件数 × 2），所以要小。
+ */
+export const SIGNAL_PANEL_EVENT_EPS = 0.001;
+/** 每轮 MH 之前做几遍不用推进世界层的精确移动（撞墙开关与 H_AR 沿 G_AR 不变的脊、还没起作用的寒冬与监管减速的条件重抽）。 */
+export const SIGNAL_PANEL_FREE_SWEEPS = 1;
+/** 撞墙倍数沿脊随机游走的步长（潜变量的标准差）。 */
+export const SIGNAL_PANEL_STALL_STEP = 0.5;
 /** 里程碑可信区间推算到这一年为止；之后才发生的显示为“之后”。 */
 export const SIGNAL_PANEL_HORIZON_T = 2060;
 
