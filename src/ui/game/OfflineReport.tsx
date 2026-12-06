@@ -1,0 +1,115 @@
+// OfflineReport.tsx — 离线报告弹层：开局页点「继续」后，按墙钟差离线推进了多少天、停在什么事件、关键数的变化、要点日志。
+// 报告由 session.resumeWithOffline 留下（数据来自 save/offline.ts，里面没有隐藏量）。可以点按钮或按 Esc 关掉；
+// 停在待决事件时，关掉之后决策弹层才出来（见 DecisionSheet）。
+
+import { useEffect, useRef } from 'preact/hooks';
+import type { OfflineReport } from '../../save/offline';
+import { formatGameDate } from '../../sim/calendar';
+import { formatPower, formatSigned, formatUsd } from '../format';
+import { ValueList, ValueRow } from './ValueRow';
+import { KIND_LABELS } from './DecisionSheet';
+import { dismissOfflineReport, useOfflineReport } from './session';
+
+const MS_PER_MINUTE = 60_000;
+const MIN_PER_HOUR = 60;
+
+function formatAway(ms: number): string {
+  const min = ms / MS_PER_MINUTE;
+  if (min < MIN_PER_HOUR) return `${Math.max(1, Math.round(min))} 分钟`;
+  const h = min / MIN_PER_HOUR;
+  return `${h < 10 ? h.toFixed(1) : Math.round(h)} 小时`;
+}
+
+function signedUsd(x: number): string {
+  return `${x > 0 ? '+' : ''}${formatUsd(x)}`;
+}
+
+function signedPower(w: number): string {
+  return `${w > 0 ? '+' : w < 0 ? '−' : ''}${formatPower(Math.abs(w))}`;
+}
+
+function stopText(r: OfflineReport): string {
+  if (r.stoppedBy === 'decision' && r.stoppedDecision) {
+    const k = KIND_LABELS[r.stoppedDecision.kind as keyof typeof KIND_LABELS] ?? '事件';
+    const title = r.stoppedDecision.title;
+    // 标题多半已经以类别开头（如「季度董事会：…」），这时不再重复类别名
+    const what = title.startsWith(k) ? `「${title}」` : `${k}「${title}」`;
+    return `停在待决的事：${what}，时间已停，等你回答。`;
+  }
+  if (r.capped) return `离开的时间超过上限，只补了 ${r.maxDays} 个游戏日。`;
+  return '离线的时间都补完了。';
+}
+
+function ReportBody({ r }: { r: OfflineReport }) {
+  const d = r.deltas;
+  const cred = formatSigned(d.credibility, 1);
+  const credUnchanged = cred === (0).toFixed(1); // 舍入到一位小数是 0，就写“不变”
+  const rows: { label: string; text: string; tone?: 'good' | 'bad' }[] = [
+    { label: '现金', text: signedUsd(d.cashUsd), tone: d.cashUsd > 0 ? 'good' : d.cashUsd < 0 ? 'bad' : undefined },
+    { label: '信誉', text: credUnchanged ? '不变' : cred, tone: credUnchanged ? undefined : d.credibility > 0 ? 'good' : 'bad' },
+  ];
+  if (d.groundPowerW !== 0) rows.push({ label: '地面机房供电', text: signedPower(d.groundPowerW) });
+  if (d.orbitalEffectiveW !== 0) rows.push({ label: '在轨有效功率', text: signedPower(d.orbitalEffectiveW) });
+  if (d.flights > 0) rows.push({ label: '星舰飞行', text: `+${d.flights} 次` });
+  if (d.projectsCompleted > 0) rows.push({ label: '完工项目', text: `+${d.projectsCompleted} 个` });
+  if (d.grokG !== 0) rows.push({ label: 'Grok 能力', text: `${formatSigned(d.grokG, 2)} 个量级` });
+  const total = Object.values(r.logCounts).reduce((a, b) => a + b, 0);
+  return (
+    <>
+      <p class="decision__body">
+        你离开了 {formatAway(r.elapsedMs)}，游戏里推进了 <strong class="num">{r.daysStepped}</strong> 天
+        （{formatGameDate(r.fromDay)} → {formatGameDate(r.toDay)}）。{stopText(r)}
+      </p>
+      <ValueList label="离线期间的变化">
+        {rows.map((x) => <ValueRow label={x.label} text={x.text} tone={x.tone ?? 'default'} />)}
+      </ValueList>
+      <h3 class="op__title">要点</h3>
+      {r.highlights.length === 0 ? (
+        <p class="fineprint">这段时间没有值得记的事。</p>
+      ) : (
+        <ol class="event-log" aria-label="离线期间的要点，按时间排">
+          {r.highlights.map((e) => (
+            <li key={e.seq} class={`event event--${e.tone}`}>
+              <span class="event__date num">{formatGameDate(e.day)}</span>
+              <span class="event__text">{e.text}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {total > r.highlights.length && <p class="fineprint">共 {total} 条日志，这里只列了最要紧的；全部在数据页签的事件日志里。</p>}
+      <p class="fineprint">离线时你没有调整任何设置；已委托的业务域由调度员照常代做，融资和决策事件仍等你亲自处理。</p>
+    </>
+  );
+}
+
+export function OfflineReportSheet() {
+  const r = useOfflineReport();
+  const ref = useRef<HTMLDialogElement>(null);
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const open = r !== null;
+
+  useEffect(() => {
+    const dlg = ref.current;
+    if (!dlg) return;
+    if (open && !dlg.open) { dlg.showModal(); headRef.current?.focus(); dlg.querySelector('.sheet__panel')?.scrollTo(0, 0); }
+    else if (!open && dlg.open) dlg.close();
+  }, [open]);
+
+  return (
+    <dialog ref={ref} class="sheet decision" aria-labelledby="offline-title" onCancel={(e) => { e.preventDefault(); dismissOfflineReport(); }}>
+      {r && (
+        <div class="sheet__panel">
+          <div class="sheet__grip" aria-hidden="true" />
+          <header class="decision__head">
+            <p class="decision__meta"><span class="chip chip--accent">离线报告</span></p>
+            <h2 class="sheet__title decision__title" id="offline-title" ref={headRef} tabIndex={-1}>你不在的时候</h2>
+          </header>
+          <ReportBody r={r} />
+          <button type="button" class="btn btn--primary offline__ok" onClick={dismissOfflineReport}>
+            {r.stoppedBy === 'decision' ? '知道了，去处理' : '知道了'}
+          </button>
+        </div>
+      )}
+    </dialog>
+  );
+}

@@ -2,9 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALIGNMENT_INCIDENT_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK, ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, AUTORESEARCH_LOAD_EXP,
-  DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY, GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_RISK_DROP, INCIDENT_CREDIBILITY_LOSS,
-  INCIDENT_REVOKE_RISK_DROP, INCIDENT_SEVERITY_BY_AUTONOMY, INCIDENT_THROTTLE_RISK_DROP, INCIDENT_THROTTLE_TO,
-  NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, NEURALINK_START_LEVEL, OVERSIGHT_FOUNDER_SLOTS,
+  AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY, GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_RISK_DROP,
+  INCIDENT_CREDIBILITY_LOSS, INCIDENT_REVOKE_RISK_DROP, INCIDENT_SEVERITY_BY_AUTONOMY, INCIDENT_THROTTLE_RISK_DROP, INCIDENT_THROTTLE_TO,
+  NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, NEURALINK_START_LEVEL, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
 } from '../src/data/balance';
 import { AMDAHL_AT_AR } from '../src/data/priors';
 import { TECH_NODES, type TechFlag } from '../src/data/tech';
@@ -13,10 +13,11 @@ import { stepDispatcher } from '../src/sim/dispatcher';
 import { cashOf } from '../src/sim/economy';
 import { checkInvariants } from '../src/sim/invariants';
 import {
-  DELEGATION_DOMAINS, autoResearchLoadFactor, domainSlots, initOversight, makeAlignmentIncidentDecision, neuralinkLevel,
-  oversightCapacity, oversightUsage, pastResearchAutomation, researchAmplification, stepOversight, throttledResearchMultiplier,
-  type Autonomy, type DelegationDomain,
+  DELEGATION_DOMAINS, autoResearchLoadFactor, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt,
+  domainUnavailableReason, governanceBudgetForCapacity, initOversight, makeAlignmentIncidentDecision, neuralinkLevel, oversightCapacity,
+  oversightUsage, pastResearchAutomation, researchAmplification, stepOversight, type Autonomy, type DelegationDomain,
 } from '../src/sim/oversight';
+import { autoResearchMultiplier } from '../src/sim/research';
 import { answerDefaultsPolicy, defaultPolicy, type Policy } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects } from '../src/sim/tech';
@@ -58,12 +59,20 @@ const answerIncidentWith = (optionId: string): Policy => (s) => {
   return [{ type: 'answerDecision', decisionId: d.id, optionId: d.kind === 'alignmentIncident' ? optionId : d.defaultOptionId }];
 };
 
-/** 四个常规业务域按“完全自主”委托：占 8 格，开局容量 4 格，无人看管 4 格。 */
+/** 开放委托的三个常规业务域（“算力分配”还没开放）按“完全自主”委托：占 6 格，开局容量 4 格，无人看管 2 格。 */
+const OPEN_ROUTINE_DOMAINS: DelegationDomain[] = ['launchOps', 'production', 'buildout'];
 function overDelegated(seed = 3): GameState {
   const s = started(seed);
   unlock(s, 'dispatcher');
-  delegate(s, 3, 'launchOps', 'production', 'computeAlloc', 'buildout');
+  delegate(s, 3, ...OPEN_ROUTINE_DOMAINS);
   return s;
+}
+
+/** 把玩家的 Grok 推到研发自动化之后 dG 个量级（前沿的放大倍数放开，玩家的倍数只由自己的能力决定）。 */
+function pastAR(s: GameState, dG: number): void {
+  s.world.state.ms.AR = s.world.reading.t;
+  s.world.reading.researchSpeedup = 1e9;
+  s.grok.G = s.world.params.G_AR + dG;
 }
 
 describe('监督容量', () => {
@@ -136,10 +145,12 @@ describe('监督占用', () => {
     expect(researchAmplification(s)).toBeLessThan(AMDAHL_AT_AR);
     expect(autoResearchLoadFactor(s)).toBe(1);
 
-    // 玩家越过研发自动化一个量级：倍数约 ×10 以上，占用按 (m / m_AR)^指数 上涨
+    // 玩家越过研发自动化一个量级：常规自主拿到 (m / m_AR)^0.8 倍，占用按它的 AUTORESEARCH_LOAD_EXP 次方上涨（限速之前）
     s.grok.G = s.world.params.G_AR + 1;
+    const r1 = researchAmplification(s) / AMDAHL_AT_AR;
+    expect(r1).toBeGreaterThan(10);
     const f1 = autoResearchLoadFactor(s);
-    expect(f1).toBeCloseTo(Math.pow(researchAmplification(s) / AMDAHL_AT_AR, AUTORESEARCH_LOAD_EXP), 12);
+    expect(f1).toBeCloseTo(Math.pow(Math.pow(r1, AUTORESEARCH_SHARE_BY_AUTONOMY[2]), AUTORESEARCH_LOAD_EXP), 9);
     expect(f1).toBeGreaterThan(2);
     expect(domainSlots(s, 'autoResearch')).toBeCloseTo(base * 0.5 * f1, 12);
     s.grok.G = s.world.params.G_AR + 2;
@@ -150,13 +161,66 @@ describe('监督占用', () => {
     expect(pastResearchAutomation(s)).toBe(true);
   });
 
-  it('限速给研究的代价：放大倍数超出 1 的部分按限速打折；不限速时原样返回', () => {
+  it('自动研究：各档的负荷倍数按这一档拿到的放大倍数算（限速之前）；占格 = 基准 × 限速 × 负荷；限速不改负荷倍数', () => {
     const s = started();
-    for (const m of [1, 2.5, 7.3, 1234.5678]) expect(throttledResearchMultiplier(s, m)).toBe(m);
-    s.oversight.researchThrottle = 0.5;
-    expect(throttledResearchMultiplier(s, 7.3)).toBeCloseTo(1 + 6.3 * 0.5, 12);
-    s.oversight.researchThrottle = 0;
-    expect(throttledResearchMultiplier(s, 7.3)).toBe(1);
+    unlock(s, 'dispatcher', 'autoResearch');
+    // 研发自动化之前：各档负荷都是 1，占格就是基准 × 限速
+    s.oversight.researchThrottle = 0.4;
+    for (const a of [1, 2, 3]) {
+      expect(autoResearchLoadFactor(s, a)).toBe(1);
+      expect(autoResearchSlots(s, a)).toBe(DELEGATION_SLOTS_BY_AUTONOMY[a] * 0.4);
+    }
+    pastAR(s, 1);
+    const m = researchAmplification(s);
+    expect(m).toBeGreaterThan(AMDAHL_AT_AR);
+    const loads = [1, 2, 3].map((a) => autoResearchLoadFactor(s, a));
+    for (const [i, a] of [1, 2, 3].entries()) {
+      const mDeleg = autoResearchMultiplier(m, a, 1);
+      expect(loads[i]).toBeCloseTo(Math.pow(mDeleg / AMDAHL_AT_AR, AUTORESEARCH_LOAD_EXP), 9);
+      expect(autoResearchSlots(s, a)).toBeCloseTo(DELEGATION_SLOTS_BY_AUTONOMY[a] * 0.4 * loads[i], 12);
+      expect(domainSlotsAt(s, 'autoResearch', a)).toBe(autoResearchSlots(s, a));
+    }
+    // 档位越高拿得越多，负荷也越大；完全自主的负荷就是 (m / m_AR)^指数
+    expect(loads[0]).toBeLessThan(loads[1]);
+    expect(loads[1]).toBeLessThan(loads[2]);
+    expect(loads[2]).toBeCloseTo(Math.pow(m / AMDAHL_AT_AR, AUTORESEARCH_LOAD_EXP), 9);
+    // 限速只按比例少占，不改负荷倍数
+    s.oversight.researchThrottle = 1;
+    for (const [i, a] of [1, 2, 3].entries()) expect(autoResearchLoadFactor(s, a)).toBe(loads[i]);
+    // 0 档不占格；其余业务域各档是基准格数
+    expect(autoResearchSlots(s, 0)).toBe(0);
+    for (const a of [0, 1, 2, 3]) expect(domainSlotsAt(s, 'launchOps', a)).toBe(DELEGATION_SLOTS_BY_AUTONOMY[a]);
+  });
+
+  it('“算力分配”还没开放：委托被拒（中文原因），收回总是允许；旧存档里已经委托的照常占格，直到收回', () => {
+    const s = started();
+    unlock(s, 'dispatcher');
+    const reason = domainUnavailableReason('computeAlloc');
+    expect(reason).toContain('这部分玩法还没做完');
+    for (const d of DELEGATION_DOMAINS) if (d !== 'computeAlloc') expect(domainUnavailableReason(d), d).toBeNull();
+    for (const a of [1, 2, 3] as const) {
+      expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: a })).toEqual({ ok: false, code: 'blocked', message: reason });
+    }
+    expect(s.oversight.delegations.computeAlloc.autonomy).toBe(0);
+    expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 0 }).ok).toBe(true);
+    // 旧存档：已经委托着
+    s.oversight.delegations.computeAlloc = { autonomy: 2, sinceDay: 0, lastRunDay: null };
+    expect(domainSlots(s, 'computeAlloc')).toBe(DELEGATION_SLOTS_BY_AUTONOMY[2]);
+    expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 0 }).ok).toBe(true);
+    expect(domainSlots(s, 'computeAlloc')).toBe(0);
+  });
+
+  it('治理预算与容量互为反函数：capacityWithGovernance 与 oversightCapacity 同式；governanceBudgetForCapacity 按步长向上取整', () => {
+    const s = started();
+    s.oversight.governanceFundedPerYear = 3e9;
+    expect(capacityWithGovernance(s, 3e9)).toBe(oversightCapacity(s));
+    const base = capacityWithGovernance(s, 0);
+    expect(governanceBudgetForCapacity(s, base)).toBe(0);
+    expect(governanceBudgetForCapacity(s, base - 1)).toBe(0);
+    const g = governanceBudgetForCapacity(s, base + 1.3);
+    expect(g % OVERSIGHT_BUDGET_STEP_USD).toBe(0);
+    expect(capacityWithGovernance(s, g)).toBeGreaterThanOrEqual(base + 1.3);
+    expect(capacityWithGovernance(s, g - OVERSIGHT_BUDGET_STEP_USD)).toBeLessThan(base + 1.3);
   });
 });
 
@@ -165,7 +229,7 @@ describe('对齐风险', () => {
     const s = overDelegated();
     advance(s, 7, { policy: answerDefaultsPolicy, ctx: { checkInvariants: true } });
     const o = s.oversight;
-    expect(o.usedSlots).toBe(4 * DELEGATION_SLOTS_BY_AUTONOMY[3]);
+    expect(o.usedSlots).toBe(OPEN_ROUTINE_DOMAINS.length * DELEGATION_SLOTS_BY_AUTONOMY[3]);
     expect(o.capacitySlots).toBe(oversightCapacity(s));
     expect(o.unsupervisedSlots).toBeCloseTo(o.usedSlots - o.capacitySlots, 12);
     expect(o.risk).toBeCloseTo(o.unsupervisedSlots * ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, 12);
@@ -173,7 +237,7 @@ describe('对齐风险', () => {
     expect(o.maxUnsupervisedShare).toBeCloseTo(o.unsupervisedSlots / o.usedSlots, 12);
 
     // 收回委托、加安全研究预算：一周降 预算/10 亿 × 速率；降到 0 为止
-    delegate(s, 0, 'launchOps', 'production', 'computeAlloc', 'buildout');
+    delegate(s, 0, ...OPEN_ROUTINE_DOMAINS);
     const before = o.risk;
     expect(applyAction(s, { type: 'setOversightBudget', governanceUsdPerYear: 0, safetyUsdPerYear: 2e9 }).ok).toBe(true);
     advance(s, 7, { policy: answerDefaultsPolicy });
@@ -288,10 +352,12 @@ describe('对齐事故', () => {
 
   it('回落到阈值以下重新武装，再越过时必定再出事', () => {
     const { s } = withIncident();
+    const culprit = s.events.pending!.ref as DelegationDomain;
     applyAction(s, { type: 'answerDecision', decisionId: s.events.pending!.id, optionId: 'revoke' });
     expect(s.oversight.risk).toBeLessThan(ALIGNMENT_INCIDENT_RISK);
     stepDayInPlace(s);
     expect(s.oversight.incidentArmed).toBe(true);
+    delegate(s, 3, culprit); // 再委托回去：又有 2 格无人看管
     s.oversight.risk = ALIGNMENT_INCIDENT_RISK - 1e-6;
     stepDayInPlace(s);
     expect(s.events.pending?.kind).toBe('alignmentIncident');
@@ -339,11 +405,13 @@ describe('对齐事故', () => {
 });
 
 describe('整合', () => {
-  it('五个域全部完全自主地委托给自动玩家：风险涨到阈值，出事，默认策略收回出事的域，全程不变量成立、可复现', () => {
+  it('开放的四个域全部完全自主地委托给自动玩家：风险涨到阈值，出事，默认策略收回出事的域，全程不变量成立、可复现', () => {
+    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(d) === null);
+    expect(open).toEqual(['launchOps', 'production', 'buildout', 'autoResearch']);
     const run = (): GameState => {
       const s = started(6);
       unlock(s, 'dispatcher', 'autoResearch');
-      delegate(s, 3, ...DELEGATION_DOMAINS);
+      delegate(s, 3, ...open);
       const r = advance(s, 2 * DAYS_PER_YEAR, { policy: defaultPolicy, ctx: { checkInvariants: true } });
       expect(r.stoppedBy).toBe('days');
       return s;
@@ -351,8 +419,9 @@ describe('整合', () => {
     const s = run();
     expect(s.oversight.incidents).toBeGreaterThanOrEqual(1);
     expect(s.oversight.peakRisk).toBeGreaterThanOrEqual(ALIGNMENT_INCIDENT_RISK);
-    expect(DELEGATION_DOMAINS.some((d) => s.oversight.delegations[d].autonomy === 0)).toBe(true);
-    expect(s.oversight.maxUnsupervisedShare).toBeGreaterThan(0.5);
+    expect(open.some((d) => s.oversight.delegations[d].autonomy === 0)).toBe(true);
+    // 8 格占用、约 4.1 格容量（创始人 3 + Neuralink 1 + 默认策略补的治理预算）：一半左右无人看管
+    expect(s.oversight.maxUnsupervisedShare).toBeGreaterThan(0.45);
     expect(json(run())).toBe(json(s));
   });
 

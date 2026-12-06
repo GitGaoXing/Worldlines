@@ -139,7 +139,8 @@ export const COMMIT_MATERIAL_COST_USD = 2e8;
 // 日费用继续花，所以真实总花费 ≈ 计划费用 × 拖期系数（mature 中位约 2.8 倍，novel 约 10 倍，routine 约 1.4 倍）。
 // 因此计划费用要按「现实的年烧钱率 × 计划工期」来定，而不是按最终总花费来定（【待核实】，见 PROGRESS）：
 //   飞船复飞：4 亿 / 91 天 ≈ 16 亿美元/年，典型总花费约 11 亿；在轨加注：2 亿 / 61 天 ≈ 12 亿美元/年，典型总花费约 20 亿；
-//   发射台：计划 4 亿，第一座（mature）典型约 11 亿，之后（routine）约 5.6 亿；
+//   发射台：计划 4 亿，第一座（mature）典型约 11 亿，之后（routine）约 5.6 亿；计划工期 300 天是节奏常数（M3 的科技树让阶段一
+//   快了约 4 分钟，260 → 300 天把参考世界线的中位拉回 45–55 分钟），真实工期 = 计划 × 拖期系数（第一座 mature 2–4 倍）；
 //   算力卫星产线：每 1 颗/年的产能计划 200 万美元，第一条典型约 560 万（约为首颗卫星平台造价 2,000 万的 1/4），之后约 280 万。
 // 地面机房与自建电源的计划费用由 projects.ts 从 START 的现实造价除以 routine 拖期的中位数得到（平均总花费对上现实造价）。
 // 投资线：研发与工厂类项目都走 'projects' 线；'launchOps' 线只付每次发射，'orbitalCapex' 只付造星，'chips' 只付买芯片——
@@ -185,7 +186,7 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
   starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'projects', plannedDays: 91, costUsd: 4e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
   orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'projects', plannedDays: 61, costUsd: 2e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
-  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 260, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
+  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 300, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
   satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2e6, repeatable: true, unit: 'starlink', expensed: false },
   terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'projects', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab', expensed: false },
 };
@@ -520,7 +521,7 @@ export const LEASE_RAISE_ACCEPT_MAX = 0.9;
 export const GROK_RESEARCH_USD_PER_YEAR_START = 5e9;
 /** 训练算力的平滑时间常数，天（模型能力反映一轮训练累积的算力，不随当天的分配跳变）。游戏性设定。 */
 export const GROK_TRAIN_SMOOTH_DAYS = 91;
-/** 模型发布决策“再训一轮”：推迟的天数，和额外软件效率（OOM）的均匀分布区间（用 'market' 流抽）。游戏性设定。 */
+/** 模型发布决策“再训一轮”：推迟的天数，和额外软件效率（OOM）的均匀分布区间（用 'grokBonus' 流抽）。游戏性设定。 */
 export const GROK_EXTRA_TRAIN_DAYS = 56;
 export const GROK_EXTRA_TRAIN_BONUS_OOM: readonly [number, number] = [0, 0.2];
 
@@ -667,7 +668,10 @@ export const TECH_SET = {
   evalsSlots: 1, interpretabilitySlots: 1, auditSlots: 2,
   tunnelQueueMul: 0.9, utilityTunnelQueueMul: 0.85, storageQueueMul: 0.8, gridStorageQueueMul: 0.85,
   millionLineBusCostMul: 0.85,
+  backhaulBusCostMul: 0.9,       // 在轨算力回传：卫星平台复用 Starlink 的产线，平台成本打九折
   lockedPlaceholderMul: 0.8,     // 阶段三以后的占位节点：先给一个温和的数，M4 起按阶段再定
+  massDriverFlightCostMul: 0.5,  // 月面质量投射器（锁定占位，M4 再定）
+  reversibleComputeMul: 2,       // 可逆计算（锁定占位，D 级，M5 再定）
 } as const;
 
 // ---- M3-D：监督容量、对齐风险与调度员（oversight.ts、dispatcher.ts）----
@@ -693,10 +697,19 @@ export const ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK = 0.001;
 /** 治理团队：每 10 亿美元/年加几格监督容量。初值，实现包 D 校准。 */
 export const GOVERNANCE_SLOTS_PER_BUSD_YEAR = 0.5;
 /**
- * “自动研究”域的负荷：越过研发自动化以后，占用再乘 (m / m_AR)^这个指数（m 是 Grok 对玩家研究人力的放大倍数，
- * m_AR 是研发自动化那一点的倍数 priors.AMDAHL_AT_AR ≈ 333；之后 m 大约每个量级的能力 ×10，占用每个量级 ×√10）。设定值。
+ * “自动研究”域的负荷：越过研发自动化以后，占用再乘 (m_deleg / m_AR)^这个指数。m_deleg 是这一档委托拿到的放大倍数（限速之前，
+ * research.autoResearchMultiplier），m_AR 是研发自动化那一点的倍数 priors.AMDAHL_AT_AR ≈ 333；完全自主时 m_deleg 就是 Grok 的
+ * 研发放大倍数，大约每个量级的能力 ×10，占用每个量级 ×√10。设定值。
  */
 export const AUTORESEARCH_LOAD_EXP = 0.5;
+/**
+ * 委托“自动研究”的各自主程度（下标 0–3）拿到越过研发自动化以后那部分提速的多少，按数量级算：玩家研究用到的放大倍数
+ * = m_AR × (m / m_AR)^(份额 × 限速)，m 是 Grok 的研发放大倍数（research.effectiveResearchMultiplier；研发自动化之前 m ≤ m_AR，
+ * 委托与否都一样）。设定值：不委托拿不到；“建议后执行”每一步等人复核，人成了串行的一环，只拿一半的数量级；“常规自主”只在
+ * 例外时等人，拿八成；“完全自主”全拿。占格按 0.5 : 1 : 2 涨、份额按 0.5 : 0.8 : 1 涨，越高的档每一格换到的数量级越少，
+ * 容量紧时降一档是真正的取舍（例如多出 100 倍时三档分别拿到 10、40、100 倍，占 1.6、6.3、20 格）。
+ */
+export const AUTORESEARCH_SHARE_BY_AUTONOMY: readonly number[] = [0, 0.5, 0.8, 1];
 /**
  * 对齐事故的复发：风险在事故阈值以上、这一轮已经出过事之后，每周再出一次事的概率（风险正好在阈值时；按 风险 / 阈值 放大，
  * 风险 100% 时翻倍）。设定值：阈值处约一个季度一次。风险回落到阈值以下再越过时，必定再出一次。
@@ -753,6 +766,9 @@ export const REG_LOBBY_FAIL_CREDIBILITY = -3;
 export const REG_DEFY_BONUS = 0.2;
 export const REG_DEFY_FINE_USD = 1e9;
 export const REG_DEFY_CREDIBILITY = -4;
+/** 各次裁决对减速倍数的累计加减（events.regBonus）的上下限：加分（游说成功、硬顶各 +0.2）最多叠到 +0.4。设定值。 */
+export const REG_BONUS_MIN = -0.3;
+export const REG_BONUS_MAX = 0.4;
 /** 世界里程碑决策：研发自动化时加大研究支出的倍数、安全研究预算加多少（美元/年）；AGI 公开发布的信誉与引来的审查（倍数减多少）；
  *  通用机器人门槛时提前布局 Optimus 扩产的花费（美元）与信誉。 */
 export const WM_AR_SURGE_MULT = 1.5;
@@ -763,3 +779,52 @@ export const WM_ROB_EARLY_COST_USD = 3e9;
 export const WM_ROB_EARLY_CREDIBILITY = 2;
 /** 离线报告里保留的日志条数上限（取最重要的，按时间排）。 */
 export const OFFLINE_REPORT_LOG_CAP = 12;
+
+// ---- M3 第二波：默认策略跟上新系统（policy.ts）----
+// 和「策略与节奏」小节一样，这些是“合理的普通玩家”怎样读界面的阈值，不是世界的参数；改了会改节奏测试的结果。
+
+/**
+ * 研究支出：平时维持开局水平（GROK_RESEARCH_USD_PER_YEAR_START），研发自动化（世界里程碑 AR）以后乘 WM_AR_SURGE_MULT；
+ * 现金少而钱紧时降到这个比例，缓过来（钱不紧）再恢复。
+ */
+export const POLICY_RESEARCH_TIGHT_SHARE = 0.5;
+/**
+ * 研究支出：当前阶段的科技树已经做完（研究队列排不出节点）时降到开局水平的这个比例，等下一个阶段开放新节点再恢复。
+ * 同一笔钱还养着 Grok 自己的研究（research.ts 的 lnSp，永远做不完），所以降到维持水平而不是停掉；
+ * 省下的现金进扩建，这是阶段一后期最紧的一环。
+ */
+export const POLICY_RESEARCH_IDLE_SHARE = 0.3;
+/** 研究支出：目标与现行支出相差超过这个比例才改。 */
+export const POLICY_RESEARCH_SPEND_HYSTERESIS = 0.05;
+/**
+ * 治理团队与安全研究的年预算下限，美元/年（有业务域委托出去、或对齐风险不为 0 时才补；没有委托时风险不会涨，不花这笔钱）。
+ * 治理 2 亿 ≈ 0.1 格监督容量；安全研究 3 亿每周把对齐风险降 0.03 个百分点，出过事之后慢慢回到 0。
+ * 只往上补，不压低决策（对齐事故的扩编、研发自动化时的加大安全研究）加上去的预算。
+ */
+export const POLICY_GOVERNANCE_USD_PER_YEAR = 2e8;
+export const POLICY_SAFETY_USD_PER_YEAR = 3e8;
+/**
+ * 委托自动研究（解锁“自动研究”、越过研发自动化以后）：选档时给占用留的余量，这一档的占用 × (1 + 余量) 放得进容量才选它。
+ * 越过研发自动化以后 Grok 每涨一个量级，完全自主的占用约 ×√10；默认策略每周看一次，两成的余量盖得住几周的增长，
+ * 不让占用在两次询问之间溢出容量（溢出的部分无人看管，风险每周都涨）。
+ */
+export const POLICY_AUTORESEARCH_HEADROOM = 0.2;
+/**
+ * 委托自动研究要的容量不够时，治理团队的年预算最多补到受管资金池平滑年营收的这个比例（不压低已有的预算），再不够就降档；
+ * 现金少而钱紧时不加预算，只在现有容量里选档。治理团队是经营成本、和扩建抢钱，每格约 20 亿美元/年；营收的 5% 是普通玩家
+ * 为“多拿研究提速”愿意付的上限。
+ */
+export const POLICY_GOVERNANCE_MAX_REVENUE_SHARE = 0.05;
+/**
+ * 年终预测题的概率：参考世界线（先验中位参数）上这个里程碑的日期，按前沿时间跨度读数比参考世界线超前多少平移，
+ * 剩余时间在对数上取逻辑斯谛分布，尺度是这个数（≈ 对数标准差 0.73；先验 5,000 条世界线上各里程碑的对数离散约 0.4–0.9）。
+ */
+export const POLICY_FORECAST_LOG_SCALE = 0.4;
+/** 平移用最近几组时间跨度读数的平均超前量（读数的噪声大，单组的对数标准差约 0.57）。 */
+export const POLICY_FORECAST_READINGS = 4;
+/** 估计的剩余时间不短于这么多年（参考世界线说早该发生了而还没发生时，按“快了，但说不准”处理）。 */
+export const POLICY_FORECAST_MIN_YEARS = 0.25;
+/** 参考世界线推算到 2027 年之后这么多年；到时还没发生的里程碑当成更晚。 */
+export const POLICY_FORECAST_REF_YEARS = 60;
+/** 填的概率夹在这个区间里（不填 0 和 100%），按整百分点取整（界面的粒度）。 */
+export const POLICY_FORECAST_P_RANGE: readonly [number, number] = [0.02, 0.98];

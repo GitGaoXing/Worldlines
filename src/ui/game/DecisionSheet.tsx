@@ -1,14 +1,18 @@
-// DecisionSheet.tsx — 待决决策的弹层：从底部升起，挡住操作，不能随手关掉（没有关闭按钮，点遮罩、按 Esc 都不关）。
-// 每个选项一张卡（label + detail），点选即回答。默认选项不预先高亮：打开时焦点落在标题上，而不是第一个选项。
+// DecisionSheet.tsx — 待决决策的弹层：从底部升起，挡住操作，不能随手关掉（点遮罩、按 Esc 都不关）。
+// 每个选项一张卡（label + detail），点选即回答；年终预测题（forecastQuestion）多一个概率滑杆作答区（ForecastSheet.tsx），「不作答」仍是选项卡。默认选项不预先高亮：打开时焦点落在标题上，而不是第一个选项。
 // 用原生 <dialog> 的 showModal：焦点圈在弹层里、背后的页面不可操作。样式沿用 Sheet 的 .sheet* 类。
+//
+// 「先看看再决定」：弹层收起（dialog.close），时间照停、决策照样待决，屏幕底部浮一个「回去决定」的按钮（在页签栏上方，不挡它）。
+// 收起时内容不卸载，所以预测题滑杆上填的概率回来还在。待决期间能做哪些操作由 store 的规则决定，这里不碰。
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { selectPendingDecision } from '../../sim/selectors';
 import type { DecisionKind } from '../../sim/events';
 import { formatGameDate } from '../../sim/calendar';
-import { gameStore, useGame } from './session';
+import { gameStore, useGame, useOfflineReport } from './session';
+import { ForecastAnswer } from './ForecastSheet';
 
-const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
+export const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
   merger: '合并', board: '季度董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
   forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
 };
@@ -18,20 +22,27 @@ export function DecisionSheet() {
   const ref = useRef<HTMLDialogElement>(null);
   const headRef = useRef<HTMLHeadingElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const id = d?.id ?? null;
+  /** 玩家点了「先看看再决定」的那个决策 id（只对它生效：换了决策照样弹出来）。 */
+  const [peekId, setPeekId] = useState<string | null>(null);
+  // 离线报告还没关时先不弹决策（报告里写着停在哪个事件，关掉之后决策弹层再出来）
+  const reportOpen = useOfflineReport() !== null;
+  const id = d && !reportOpen ? d.id : null;
+  const peeking = id !== null && peekId === id;
 
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg) return;
-    if (id !== null) {
+    if (id !== null && !peeking) {
       if (!dlg.open) dlg.showModal();
       headRef.current?.focus();
       dlg.querySelector('.sheet__panel')?.scrollTo(0, 0);
     } else if (dlg.open) {
       dlg.close();
     }
+    // 决策答完了（或离线报告先占着）：忘掉“先看看”，下一个决策照常弹出来
+    if (id === null) setPeekId(null);
     setError(null);
-  }, [id]);
+  }, [id, peeking]);
 
   const answer = (optionId: string) => {
     if (!d) return;
@@ -40,6 +51,7 @@ export function DecisionSheet() {
   };
 
   return (
+    <>
     <dialog
       ref={ref}
       class="sheet decision"
@@ -48,12 +60,12 @@ export function DecisionSheet() {
       onCancel={(e) => e.preventDefault()}
       onKeyDown={(e) => { if (e.key === 'Escape') e.preventDefault(); }}
       onClose={() => {
-        // Chrome 连按 Esc 时会无视 cancel 的 preventDefault 强行关闭；决策还没答就立刻重新打开。
+        // Chrome 连按 Esc 时会无视 cancel 的 preventDefault 强行关闭；决策还没答、也不是玩家自己收起的，就立刻重新打开。
         const dlg = ref.current;
-        if (dlg && !dlg.open && gameStore.isBlocked()) { dlg.showModal(); headRef.current?.focus(); }
+        if (dlg && !dlg.open && !peeking && gameStore.isBlocked()) { dlg.showModal(); headRef.current?.focus(); }
       }}
     >
-      {d && (
+      {d && id !== null && (
         <div class="sheet__panel">
           <div class="sheet__grip" aria-hidden="true" />
           <header class="decision__head">
@@ -64,7 +76,9 @@ export function DecisionSheet() {
             </p>
             <h2 class="sheet__title decision__title" id="decision-title" ref={headRef} tabIndex={-1}>{d.title}</h2>
           </header>
-          <p class="decision__body" id="decision-body">{d.body}</p>
+          {d.kind === 'forecastQuestion'
+            ? <ForecastAnswer key={d.id} decisionId={d.id} />
+            : <p class="decision__body" id="decision-body">{d.body}</p>}
           <ul class="decision__options" aria-label="选项">
             {d.options.map((o) => (
               <li>
@@ -76,8 +90,20 @@ export function DecisionSheet() {
             ))}
           </ul>
           {error && <p class="action-error" role="alert">{error}</p>}
+          <button type="button" class="btn btn--secondary decision__peek" onClick={() => setPeekId(d.id)}>先看看再决定</button>
+          <p class="fineprint decision__peek-note">
+            收起弹层去翻各个页签（比如世界页签的信号面板）：时间仍然停着，这个决策还等着你。
+            {d.kind === 'forecastQuestion' ? '滑杆上填的概率回来还在。' : ''}
+          </p>
         </div>
       )}
     </dialog>
+    {peeking && (
+      <div class="peek-bar">
+        <button type="button" class="btn btn--primary peek-bar__btn" onClick={() => setPeekId(null)}>回去决定</button>
+        <span class="peek-bar__note">时间已停 · 有一个决策等着你</span>
+      </div>
+    )}
+    </>
   );
 }

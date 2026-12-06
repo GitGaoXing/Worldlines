@@ -1,9 +1,9 @@
 // tech.ts — 科技树：研发人力、研究速度、节点进度、效果键与解锁标志（PLAN「科技树与研究」）。M3 实现包 C。
 //
 // 【所有权】切片 state.tech。只有本文件改写它。节点定义在 data/tech.ts（TECH_NODES）。
-// 读：grok.researchFundedPerYear（研究线实际花到的钱）、grok.G 与 grok.trainFlopsSmooth / Cp0Flops（实验算力）、
-//     research.playerResearchMultiplier（Grok 对研究人力的放大倍数）、world.params（α_L、α_X）、projects.list（由项目承载的节点）、
-//     oversight（自动研究的限速与委托，见下）、events.regulatorySlowdownFactor（监管减速）。
+// 读：grok.researchFundedPerYear（研究线实际花到的钱）、grok.trainFlopsSmooth / Cp0Flops（实验算力）、
+//     research.effectiveResearchMultiplier（玩家研究实际用到的放大倍数：Grok 的能力，加上“自动研究”的委托与限速，见 research.ts 文件头）、
+//     world.params（α_L、α_X）、projects.list（由项目承载的节点）、events.regulatorySlowdownFactor（监管减速）。
 // 写：只写 state.tech。花钱不在这里：研究线的钱由 research.stepResearch 统一花（trySpend(spacex, …, 'research')），
 //     本模块只把花到的钱折算成研发人力，所以 Grok 的软件研究和科技树用的是同一批人（不拆分，设计决定，见报告）。
 // 随机流：'tech'（地基新增，暂未使用；例如研究突破的抖动）。
@@ -18,9 +18,10 @@
 // 【要实现的】（tick 顺序 9b：research 之后、oversight 之前）
 // - 研发人力 laborPersonYearsPerYear = grok.researchFundedPerYear / TECH_USD_PER_RESEARCHER_YEAR（人年/年）。
 // - 研究速度 speedPerYear（有效人年/年）= 研发人力^α_L × 实验算力项^α_X × Grok 的放大倍数（PLAN；α_L、α_X 取这条世界线的参数，
-//   放大倍数用 research.playerResearchMultiplier(s, grok.G)，与 Grok 自己的研究同一条式子）。实验算力项和归一化（让起点的
-//   速度 ≈ 起点研发人力）由实现包 C 定，常数放 balance.ts 的「M3-C」小节。监管减速期间乘 events.regulatorySlowdownFactor(s)；
-//   给自动研究限速时（oversight.researchThrottle(s) < 1）放大倍数按限速封顶。
+//   放大倍数用 research.effectiveResearchMultiplier(s)，与 Grok 自己的研究同一个数）。实验算力项和归一化（让起点的
+//   速度 ≈ 起点研发人力）由实现包 C 定，常数放 balance.ts 的「M3-C」小节。监管减速期间乘 events.regulatorySlowdownFactor(s)。
+//   越过研发自动化以后超出的那部分提速要委托“自动研究”才拿得到，限速按数量级收回（都在 effectiveResearchMultiplier 里）；
+//   研发自动化之前委托与否、限速多少，研究速度都一样。
 // - 每天按队列 queue 把研究速度 × dt 分给第一个“可研究”的节点（前置都已完成、没锁定、carrier 是 research、所属阶段 ≤ 当前阶段）；
 //   做完的节点写 done / doneDay，调 recomputeTechEffects，记日志（logEvent(s, 'tech', …)）。队列空时研究速度不落到任何节点上。
 // - 由项目承载的节点：对应模板的项目完工时（projects.list 里 status = 'done'）视为完成，同样重算效果。开局之前已经完成的项目
@@ -38,9 +39,8 @@ import {
 } from '../data/tech';
 import type { ActionResult, TechAction } from './actions';
 import { logEvent, regulatorySlowdownFactor } from './events';
-import { researchThrottle } from './oversight';
 import { hasCompleted } from './projects';
-import { playerResearchMultiplier } from './research';
+import { effectiveResearchMultiplier } from './research';
 import type { GameState, InitContext } from './state';
 
 export interface TechState {
@@ -149,19 +149,16 @@ function startLabor(): number {
 }
 
 /**
- * 研究速度，有效人年/年 = L0 × (L/L0)^α_L × X^α_X × m。L 是研发人力，L0 起点研发人力，X = 平滑训练算力 ÷ 起点训练算力
- * （实验算力），m 是 Grok 对研究的放大倍数（与 research.ts 同一条式子，按玩家自己的 G 取值）。
- * 自动研究限速（oversight.researchThrottle < 1）时放大部分按比例封顶：m' = 1 + (m − 1) × 限速。
+ * 研究速度，有效人年/年 = L0 × (L/L0)^α_L × X^α_X × m × 监管减速倍数。L 是研发人力，L0 起点研发人力，X = 平滑训练算力 ÷
+ * 起点训练算力（实验算力），m = research.effectiveResearchMultiplier(s)（与 Grok 自己的研究同一个数：研发自动化之前就是 Grok
+ * 的放大倍数；之后超出的那部分按“自动研究”的委托与限速取用）。
  */
 export function techResearchSpeed(s: GameState, laborPerYear: number): number {
   if (!(laborPerYear > 0)) return 0;
   const g = s.grok, p = s.world.params;
   const L0 = startLabor();
   const x = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? g.trainFlopsSmooth / g.Cp0Flops : 1;
-  let m = playerResearchMultiplier(s, g.G);
-  const th = researchThrottle(s);
-  if (th < 1) m = 1 + (m - 1) * th;
-  return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * m * regulatorySlowdownFactor(s);
+  return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);
 }
 
 /** 节点现在能不能研究（前置都完成、没锁定、研究承载、阶段够、没做完）。 */
@@ -179,17 +176,17 @@ function completeNode(s: GameState, n: TechNodeDef, silent: boolean): void {
   const q = t.queue.indexOf(n.id);
   if (q >= 0) t.queue.splice(q, 1);
   recomputeTechEffects(s);
-  if (!silent) logEvent(s, 'tech', `科技完成：${TECH_BRANCH_LABELS[n.branch]}“${n.label}”`, 'good');
+  if (!silent) logEvent(s, 'tech', `科技完成：${TECH_BRANCH_LABELS[n.branch]}「${n.label}」`, 'good');
 }
 
 /** 每日科技树（tick 顺序 9b）。 */
 export function stepTech(s: GameState): void {
   const t = s.tech;
-  // 由项目承载的节点：项目完工即完成（开局第一天已完成的静默登记）
+  // 由项目承载的节点：项目完工即完成，静默登记（项目完工和解锁效果在项目模块里已经各记了一条日志，这里不再重复）
   for (const n of TECH_NODES) {
     if (n.carrier.kind !== 'project' || t.done.includes(n.id)) continue;
     if (!n.prereqs.every((p) => t.done.includes(p))) continue;
-    if (hasCompleted(s, n.carrier.template)) completeNode(s, n, s.day <= 0);
+    if (hasCompleted(s, n.carrier.template)) completeNode(s, n, true);
   }
 
   t.laborPersonYearsPerYear = researchLaborFromSpend(s.grok.researchFundedPerYear);

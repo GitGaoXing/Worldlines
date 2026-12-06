@@ -10,13 +10,16 @@ import { gameStore, saves, useGameMeta } from './session';
 import { startLoop } from './loop';
 import { StatusBar, PhaseProgress } from './StatusBar';
 import { DecisionSheet } from './DecisionSheet';
-import { EventLog, EventToast } from './EventLog';
+import { EventToast } from './EventLog';
 import { SaveMenu } from './SaveMenu';
 import { StartScreen } from './StartScreen';
 import { CompanyTab } from './CompanyTab';
 import { LaunchTab } from './LaunchTab';
 import { BuildTab } from './BuildTab';
 import { SceneView } from './SceneView';
+import { DataTab } from './DataTab';
+import { ResearchTab } from './ResearchTab';
+import { WorldTab } from './WorldTab';
 
 export type GameTab = 'company' | 'launch' | 'build' | 'research' | 'world' | 'data';
 
@@ -32,8 +35,8 @@ export const GAME_TABS: TabSpec[] = [
   { value: 'company', label: '公司', title: '公司' },
   { value: 'launch', label: '发射', title: '发射' },
   { value: 'build', label: '建造', title: '建造' },
-  { value: 'research', label: '研究', title: '研究', later: ['科技树', 'Grok 相对前沿的位置与研究投入'] },
-  { value: 'world', label: '世界', title: '世界', later: ['前沿对手', '六类工作的替代率', '信号面板：带噪声的观测折算成隐藏参数的可信区间'] },
+  { value: 'research', label: '研究', title: '研究' },
+  { value: 'world', label: '世界', title: '世界' },
   { value: 'data', label: '数据', title: '数据', later: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'] },
 ];
 
@@ -51,14 +54,9 @@ function TabContent({ spec }: { spec: TabSpec }) {
     case 'company': return <CompanyTab />;
     case 'launch': return <LaunchTab />;
     case 'build': return <BuildTab />;
-    case 'data': return (
-      <div class="tab-body">
-        <Card title="事件日志" subtitle="最新的在前；绿色是好消息，红色是坏消息。" level={3}>
-          <EventLog />
-        </Card>
-        <LaterNote items={spec.later ?? []} />
-      </div>
-    );
+    case 'research': return <ResearchTab />;
+    case 'world': return <WorldTab />;
+    case 'data': return <DataTab />;
     default: return <LaterNote items={spec.later ?? []} />;
   }
 }

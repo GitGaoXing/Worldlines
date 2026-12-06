@@ -12,6 +12,7 @@ import { observeWorld, type WorldState } from '../sim/world';
 import { WORLD_C0_FLOPS } from '../sim/tick';
 import { initMarkets } from '../sim/markets';
 import { initTech } from '../sim/tech';
+import { TECH_NODES } from '../data/tech';
 import { initOversight } from '../sim/oversight';
 import { initSignals } from '../sim/signals';
 import type { RngStreams } from '../sim/random';
@@ -91,6 +92,9 @@ function migrate2to3(o: Json): Json {
  * - world.reading 补 M3 的五个读数（世界产出、增速、机器人存量与产量、太空功率）：用存档里的世界层状态和当前的在轨算力、
  *   Grok 能力重算一次 observeWorld，只取这五个量，原有字段不动。机器人存量与产量是“本周更新后”的值，与下一次世界层步进后
  *   的读数可能差一点（最多 7 天），下一次世界层步进后精确。
+ * - 由项目承载的科技节点（飞船复飞、在轨加注）：存档里承载项目早已完工的，按项目的完工日登记为已完成（与没存过档、
+ *   当天由 stepTech 登记的结果相同）；不登记的话迁移后第一天才补上，完成日期会写成迁移那天。这两个节点没有效果、不解锁标志，
+ *   所以科技的效果缓存不用重算。
  */
 function migrate3to4(o: Json): Json {
   const seed = (o.seed as number) | 0;
@@ -111,6 +115,17 @@ function migrate3to4(o: Json): Json {
   const { tree: _tree, ...grok } = o.grok as Json;
   // 事件切片在第 4 版加了监管裁决的三个量（实现包 E）
   const events = { ...(o.events as Json), regShiftYears: 0, regBonus: 0, govSeenT: null };
+  const tech = initTech(ctx);
+  const plist = (o.projects as Json).list as Json[];
+  for (const n of TECH_NODES) {
+    if (n.carrier.kind !== 'project' || !n.prereqs.every((p) => tech.done.includes(p))) continue;
+    const tpl = n.carrier.template;
+    let day = Infinity;
+    for (const p of plist) if (p.template === tpl && p.status === 'done' && typeof p.doneDay === 'number' && p.doneDay < day) day = p.doneDay;
+    if (day === Infinity) continue;
+    tech.done.push(n.id);
+    tech.doneDay[n.id] = day;
+  }
   return {
     ...o,
     rng,
@@ -118,7 +133,7 @@ function migrate3to4(o: Json): Json {
     grok,
     events,
     markets: initMarkets(ctx),
-    tech: initTech(ctx),
+    tech,
     oversight: initOversight(ctx),
     signals: initSignals(ctx),
   };

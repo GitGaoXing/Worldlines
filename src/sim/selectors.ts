@@ -22,7 +22,7 @@ import {
   commitAggressiveness, nearestCommitment, projectDailyCostUsd, projectEtaInterval, publicProgress, slipRange as etaSpreadOf,
   templateCostUsd, templatePlannedDays, valuationBoost, type ProjectStatus,
 } from './projects';
-import { gapMonths, gapOOM } from './research';
+import { autoResearchMultiplier, gapMonths, gapOOM } from './research';
 import { LAST_JUDGED_PHASE, MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
 import { currentSatTech, manifestKg, satSpec, specBinding, specEffectiveW } from './orbital';
 import { techEffect } from './tech';
@@ -48,6 +48,29 @@ import {
 } from '../data/balance';
 import { START } from '../data/start2027';
 import type { Constraint } from './physics';
+import { GROUP_CONSTRAINTS, GROUP_CONSTRAINT_LABELS, type GroupConstraint } from './ids';
+import {
+  DELEGATION_DOMAINS, DELEGATION_DOMAIN_LABELS, MAX_AUTONOMY, domainSlots, domainSlotsAt, domainUnavailableReason, governanceSlots,
+  neuralinkLevel, oversightCapacity, oversightUsage, pastResearchAutomation, researchAmplification, type Autonomy, type DelegationDomain,
+} from './oversight';
+import { techUnlocked } from './tech';
+import {
+  ALIGNMENT_INCIDENT_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK, AUTORESEARCH_SHARE_BY_AUTONOMY, GOVERNANCE_SLOTS_PER_BUSD_YEAR,
+  NEURALINK_OVERSIGHT_MULT, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
+} from '../data/balance';
+
+// M3 第二波：研究页签、世界页签（只在这里追加；已在上面引入的名字不再重复引入）
+import { researchLaborFromSpend, techResearchable, techResearchSpeed } from './tech';
+import { TECH_BRANCHES, TECH_BRANCH_LABELS, TECH_NODES, type TechBranch, type TechFlag, type TechNodeDef } from '../data/tech';
+import { CATS, type EvidenceTier } from '../data/priors';
+import { computeGapOOM, releasedBehindOOM, softwareGapOOM } from './research';
+import { servePriceFactor } from './compute';
+import { regulatorySlowdownFactor } from './events';
+import { phaseName } from './phases';
+import { SIGNAL_KINDS, SIGNAL_LABELS, signalNoiseMultiplier, type SignalKind, type SignalReading } from './signals';
+import {
+  ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, GROK_RESEARCH_USD_PER_YEAR_START, MARKET_PHYS_CHANNELS, TECH_QUEUE_MAX,
+} from '../data/balance';
 
 // ============================================================================
 // 状态栏
@@ -1064,10 +1087,786 @@ export function selectScene(s: GameState): SceneView {
   };
 }
 
+// ============================================================================
+// M3 第二波：数据页签、预测题记录、监督与委托
+// ============================================================================
+
+export interface BottleneckShareView {
+  key: GroupConstraint;
+  label: string;
+  /** 在历史记录点上，这一环是“最紧的一环”的比例（0–1）。 */
+  share: number;
+  modeled: boolean;
+}
+
+/** 一道预测题的记录行。结果在揭晓前为 null（隐藏）；Brier 只有作答并揭晓后才有。 */
+export interface ForecastRecordView {
+  id: string;
+  text: string;
+  askedDateText: string;
+  /** 揭晓时刻，小数年。 */
+  deadlineYear: number;
+  /** open = 还没揭晓；resolved = 已揭晓。 */
+  status: 'awaiting' | 'open' | 'resolved';
+  /** 你填的概率（0–1）；没作答为 null。 */
+  p: number | null;
+  outcome: boolean | null;
+  brier: number | null;
+  resolvedDateText: string | null;
+}
+
+export interface ForecastRecordsView {
+  /** 最新的在前。 */
+  rows: ForecastRecordView[];
+  answered: number;
+  resolvedAnswered: number;
+  /** 已揭晓且作答的题的平均 Brier；没有为 null。 */
+  meanBrier: number | null;
+}
+
+export function selectForecastRecords(s: GameState): ForecastRecordsView {
+  const pend = s.events.pending;
+  const rows: ForecastRecordView[] = [];
+  let answered = 0, resolvedAnswered = 0, sum = 0;
+  const qs = s.signals.questions;
+  for (let i = qs.length - 1; i >= 0; i--) {
+    const q = qs[i];
+    const awaiting = !q.resolved && q.p === null && (q.decisionId === null || (pend !== null && pend.id === q.decisionId));
+    if (q.p !== null) answered++;
+    const brier = q.resolved && q.p !== null && q.brier !== undefined ? q.brier : null;
+    if (brier !== null) { resolvedAnswered++; sum += brier; }
+    rows.push({
+      id: q.id, text: q.text, askedDateText: formatGameDate(q.askedDay), deadlineYear: q.deadlineT,
+      status: q.resolved ? 'resolved' : awaiting ? 'awaiting' : 'open',
+      p: q.p, outcome: q.resolved ? q.outcome : null, brier,
+      resolvedDateText: q.resolved && q.resolvedDay !== null ? formatGameDate(q.resolvedDay) : null,
+    });
+  }
+  return { rows, answered, resolvedAnswered, meanBrier: resolvedAnswered > 0 ? sum / resolvedAnswered : null };
+}
+
+/** 当前待决的预测题（预测题弹层）；待决决策不是预测题时为 null。 */
+export interface PendingForecastView {
+  decisionId: string;
+  text: string;
+  deadlineYear: number;
+  /** 离揭晓还有几年（以游戏日历算）。 */
+  yearsLeft: number;
+  /** 之前已揭晓并作答的题数与平均 Brier。 */
+  resolvedAnswered: number;
+  meanBrier: number | null;
+}
+
+export function selectPendingForecast(s: GameState): PendingForecastView | null {
+  const d = s.events.pending;
+  if (d === null || d.kind !== 'forecastQuestion') return null;
+  const q = s.signals.questions.find((x) => x.id === d.ref);
+  if (!q) return null;
+  const rec = selectForecastRecords(s);
+  return {
+    decisionId: d.id, text: q.text, deadlineYear: q.deadlineT, yearsLeft: Math.max(0, q.deadlineT - dayToYear(s.day)),
+    resolvedAnswered: rec.resolvedAnswered, meanBrier: rec.meanBrier,
+  };
+}
+
+export interface DataTabView {
+  /** 集团瓶颈的当前读数。 */
+  bottleneck: BottleneckAnalysis;
+  /** 历史上各环节做“最紧一环”的占比；historyPoints 是记录点数。 */
+  bottleneckShares: BottleneckShareView[];
+  historyPoints: number;
+  /** 历史曲线（列式；year 是小数年）。 */
+  series: {
+    year: number[]; cashUsd: number[]; computeFlops: number[]; groundW: number[]; orbitalW: number[];
+    grokGapOOM: number[]; kardashev: number[]; launchUsdPerKg: number[]; credibility: number[];
+  };
+  forecasts: ForecastRecordsView;
+}
+
+export function selectDataTab(s: GameState): DataTabView {
+  const c = s.history.cols;
+  const n = c.bottleneck.length;
+  const counts = new Array<number>(GROUP_CONSTRAINTS.length).fill(0);
+  for (let i = 0; i < n; i++) { const k = c.bottleneck[i]; if (k >= 0 && k < counts.length) counts[k]++; }
+  const analysis = analyzeBottleneck(s);
+  const modeled = new Map(analysis.group.readings.map((r) => [r.key, r.modeled] as const));
+  return {
+    bottleneck: analysis,
+    bottleneckShares: GROUP_CONSTRAINTS.map((k, i) => ({
+      key: k, label: GROUP_CONSTRAINT_LABELS[k], share: n > 0 ? counts[i] / n : 0, modeled: modeled.get(k) ?? true,
+    })),
+    historyPoints: n,
+    series: {
+      year: c.day.map(dayToYear), cashUsd: c.cashUsd.slice(), computeFlops: c.computeFlops.slice(), groundW: c.groundW.slice(),
+      orbitalW: c.orbitalW.slice(), grokGapOOM: c.grokGapOOM.slice(), kardashev: c.kardashev.slice(),
+      launchUsdPerKg: c.launchUsdPerKg.slice(), credibility: c.credibility.slice(),
+    },
+    forecasts: selectForecastRecords(s),
+  };
+}
+
+export interface DelegationDomainView {
+  domain: DelegationDomain;
+  label: string;
+  autonomy: Autonomy;
+  /** 现在占几格监督容量（自动研究在研发自动化之后会被放大）。 */
+  slots: number;
+  /** 各自主程度（下标 0–3）现在委托会占几格：自动研究带上限速和这一档的负荷倍数（oversight.domainSlotsAt），其余域是基准格数。 */
+  slotsByAutonomy: readonly number[];
+  /** 调度员最近一次替这个域做操作的游戏日；没做过为 null。 */
+  lastRunDay: number | null;
+  /** 不能委托的原因（这一块还没开放、还没研究出调度员等）；可以委托时为 null。 */
+  lockedReason: string | null;
+  /** 只有“自动研究”域有（其余为 null）：委托对研究速度的效果。 */
+  research: AutoResearchEffectView | null;
+}
+
+/** 委托“自动研究”对研究速度的效果（与 research.effectiveResearchMultiplier 同一条式子）。 */
+export interface AutoResearchEffectView {
+  /** 是否已越过研发自动化：之前委托与否、限速多少，研究速度都一样。 */
+  pastResearchAutomation: boolean;
+  /** 各自主程度（下标 0–3）拿到越过研发自动化以后那部分提速的比例（按数量级算，限速之前）。 */
+  shareByAutonomy: readonly number[];
+  /** 各自主程度按现在的限速让研究快几倍（相对不委托；越过研发自动化之前都是 1）。 */
+  boostByAutonomy: readonly number[];
+}
+
+/** 0 到 MAX_AUTONOMY 各档。 */
+const AUTONOMY_LEVELS: readonly number[] = Array.from({ length: MAX_AUTONOMY + 1 }, (_, a) => a);
+
+function autoResearchEffect(s: GameState): AutoResearchEffectView {
+  const m = researchAmplification(s), th = s.oversight.researchThrottle;
+  const none = autoResearchMultiplier(m, 0, th);
+  return {
+    pastResearchAutomation: pastResearchAutomation(s),
+    shareByAutonomy: AUTONOMY_LEVELS.map((a) => AUTORESEARCH_SHARE_BY_AUTONOMY[a] ?? 0),
+    boostByAutonomy: AUTONOMY_LEVELS.map((a) => autoResearchMultiplier(m, a, th) / none),
+  };
+}
+
+/** 业务域不能委托的原因：这一块还没开放 → 没研究出调度员 → 自动研究域没研究出“自动研究”。 */
+function delegationLockedReason(s: GameState, d: DelegationDomain, dispatcherUnlocked: boolean): string | null {
+  const closed = domainUnavailableReason(d);
+  if (closed !== null) return closed;
+  if (!dispatcherUnlocked) return '先在研究页签研究“调度员”';
+  if (d === 'autoResearch' && !techUnlocked(s, 'autoResearch')) return '先在研究页签研究“自动研究”';
+  return null;
+}
+
+export interface OversightView {
+  dispatcherUnlocked: boolean;
+  domains: DelegationDomainView[];
+  /** 监督容量与占用，格。 */
+  capacity: number;
+  used: number;
+  unsupervised: number;
+  founderSlots: number;
+  governanceSlots: number;
+  /** Neuralink 加的格数与科技加成（倍数之前），格。 */
+  otherSlots: number;
+  neuralinkLevel: number;
+  neuralinkMult: number;
+  /** 对齐风险（0–1）、历史峰值、事故阈值、已发生的事故次数。 */
+  risk: number;
+  peakRisk: number;
+  incidentRisk: number;
+  incidents: number;
+  lostControl: boolean;
+  /** 预算：目标与实际花到的（年化），美元/年。 */
+  governanceUsdPerYear: number;
+  governanceFundedPerYear: number;
+  safetyUsdPerYear: number;
+  safetyFundedPerYear: number;
+  budgetStepUsd: number;
+  researchThrottle: number;
+  autoResearchDelegated: boolean;
+  level: 'ok' | 'warn' | 'danger';
+}
+
+function oversightLevel(s: GameState, used: number, capacity: number): 'ok' | 'warn' | 'danger' {
+  const o = s.oversight;
+  if (o.lostControl || o.risk >= ALIGNMENT_INCIDENT_RISK) return 'danger';
+  if (used > capacity || o.unsupervisedSlots > 0 || o.risk > 0) return 'warn';
+  return 'ok';
+}
+
+export function selectOversight(s: GameState): OversightView {
+  const o = s.oversight;
+  const dispatcherUnlocked = techUnlocked(s, 'dispatcher');
+  const capacity = oversightCapacity(s), used = oversightUsage(s);
+  const lv = neuralinkLevel(s);
+  return {
+    dispatcherUnlocked,
+    domains: DELEGATION_DOMAINS.map((d) => ({
+      domain: d, label: DELEGATION_DOMAIN_LABELS[d], autonomy: o.delegations[d].autonomy, slots: domainSlots(s, d),
+      slotsByAutonomy: AUTONOMY_LEVELS.map((a) => domainSlotsAt(s, d, a)), lastRunDay: o.delegations[d].lastRunDay,
+      lockedReason: delegationLockedReason(s, d, dispatcherUnlocked),
+      research: d === 'autoResearch' ? autoResearchEffect(s) : null,
+    })),
+    capacity, used, unsupervised: Math.max(0, o.unsupervisedSlots),
+    founderSlots: OVERSIGHT_FOUNDER_SLOTS, governanceSlots: governanceSlots(s), otherSlots: capacity / (NEURALINK_OVERSIGHT_MULT[lv] ?? 1) - OVERSIGHT_FOUNDER_SLOTS - governanceSlots(s), neuralinkLevel: lv, neuralinkMult: NEURALINK_OVERSIGHT_MULT[lv] ?? 1,
+    risk: o.risk, peakRisk: o.peakRisk, incidentRisk: ALIGNMENT_INCIDENT_RISK, incidents: o.incidents, lostControl: o.lostControl,
+    governanceUsdPerYear: o.governanceUsdPerYear, governanceFundedPerYear: o.governanceFundedPerYear,
+    safetyUsdPerYear: o.safetyUsdPerYear, safetyFundedPerYear: o.safetyFundedPerYear,
+    budgetStepUsd: OVERSIGHT_BUDGET_STEP_USD, researchThrottle: o.researchThrottle,
+    autoResearchDelegated: o.delegations.autoResearch.autonomy > 0,
+    level: oversightLevel(s, used, capacity),
+  };
+}
+
+/** 状态栏的“监督占用 x / y 格”；没有委托、没有风险、也还不能委托时为 null（不占状态栏）。 */
+export interface OversightBadgeView {
+  used: number;
+  capacity: number;
+  risk: number;
+  level: 'ok' | 'warn' | 'danger';
+}
+
+export function selectOversightBadge(s: GameState): OversightBadgeView | null {
+  const used = oversightUsage(s), capacity = oversightCapacity(s);
+  if (used <= 0 && s.oversight.risk <= 0 && !techUnlocked(s, 'dispatcher')) return null;
+  return { used, capacity, risk: s.oversight.risk, level: oversightLevel(s, used, capacity) };
+}
+
+export interface DelegationPreview {
+  /** 改完之后的占用与容量，格。 */
+  usedAfter: number;
+  capacity: number;
+  overCapacity: boolean;
+  /** 这个域改完之后占几格。 */
+  domainSlotsAfter: number;
+}
+
+/**
+ * 把某业务域改成某自主程度之后的占用（只读）。这个域改完占几格用模拟层同一个函数（oversight.domainSlotsAt）：自动研究带
+ * 限速和那一档自己的负荷倍数（越过研发自动化以后，档位越高拿到的提速越多，负荷倍数也越大）。
+ */
+export function previewDelegation(s: GameState, domain: DelegationDomain, autonomy: Autonomy): DelegationPreview {
+  const now = domainSlots(s, domain);
+  const after = domainSlotsAt(s, domain, autonomy);
+  const usedAfter = Math.max(0, oversightUsage(s) - now + after);
+  const capacity = oversightCapacity(s);
+  return { usedAfter, capacity, overCapacity: usedAfter > capacity, domainSlotsAfter: after };
+}
+
+/** 10 亿美元：安全研究预算折算降风险速度的单位（与 oversight.ts 的 USD_PER_BUSD 同一个数）。 */
+const PREVIEW_USD_PER_BUSD = 1e9;
+
+interface AlignmentRiskRate {
+  /** 无人看管的占用带来的每周上升（0–1 尺度）。 */
+  upPerWeek: number;
+  /** 安全研究带来的每周下降。 */
+  downPerWeek: number;
+  /** 净变化（风险已经是 0 时模拟层不会再往下，这里不夹）。 */
+  netPerWeek: number;
+}
+
+/**
+ * 对齐风险每周的变化：与 oversight.stepOversight 里算 up / down 的两行（「对齐风险」那一段）同式，
+ * 两个预览（监督预算、自动研究限速）都用这里，免得两边算式走偏。
+ * unsupervisedSlots、safetyUsdPerYear 由调用方给：预算预览给滑杆上的目标值，限速预览给实际花到的钱。
+ */
+function alignmentRiskRate(s: GameState, unsupervisedSlots: number, safetyUsdPerYear: number): AlignmentRiskRate {
+  const up = unsupervisedSlots > 0 ? unsupervisedSlots * ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK * techEffect(s, 'alignmentRiskRate') : 0;
+  const down = safetyUsdPerYear > 0
+    ? (safetyUsdPerYear / PREVIEW_USD_PER_BUSD) * ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK * techEffect(s, 'safetyResearch') : 0;
+  return { upPerWeek: up, downPerWeek: down, netPerWeek: up - down };
+}
+
+export interface OversightBudgetPreview {
+  governanceSlotsAfter: number;
+  capacityAfter: number;
+  /** 安全研究每周降低的对齐风险（绝对值，0–1 尺度）。 */
+  riskDecayPerWeek: number;
+}
+
+/** 治理与安全研究预算改到某目标之后的容量与降风险速度（只读；实际花到多少看当天的现金）。 */
+export function previewOversightBudget(s: GameState, governanceUsdPerYear: number, safetyUsdPerYear: number): OversightBudgetPreview {
+  const add = (governanceUsdPerYear / PREVIEW_USD_PER_BUSD) * GOVERNANCE_SLOTS_PER_BUSD_YEAR;
+  const mult = NEURALINK_OVERSIGHT_MULT[neuralinkLevel(s)] ?? 1;
+  return {
+    governanceSlotsAfter: add,
+    capacityAfter: oversightCapacity(s) + (add - governanceSlots(s)) * mult,
+    riskDecayPerWeek: alignmentRiskRate(s, 0, safetyUsdPerYear).downPerWeek,
+  };
+}
+
+// ============================================================================
+// M3 第二波：研究页签与世界页签（科技树、研究队列、研究投入、自动研究限速、前沿对手、六个市场、信号面板的读数）
+// ============================================================================
+
+/** 节点 id → 定义（与 tech.techNode 同一张表，这里建成表免得每次线性查找）。 */
+const TECH_BY_ID: ReadonlyMap<string, TechNodeDef> = new Map(TECH_NODES.map((n) => [n.id, n] as const));
+/** 研究支出“没拿满”：实际花到的不到目标的这个比例（界面提示用；容下按天花钱的舍入）。 */
+const RESEARCH_UNDERFUNDED_RATIO = 0.995;
+/** 世界页签列出的季度读数组数（最新的在前；界面呈现，不是游戏性常数）。后验用全部读数，见 signalPanelInput。 */
+const WORLD_TAB_READINGS = 12;
+
+/** 节点在科技树上的状态。project = 由项目承载、还没完成（项目完工即完成，不进研究队列）。 */
+export type TechNodeStatus = 'done' | 'researchable' | 'blocked' | 'locked' | 'project';
+
+export interface TechPrereqView {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface TechNodeView {
+  id: string;
+  branch: TechBranch;
+  label: string;
+  detail: string;
+  evidence: EvidenceTier;
+  /** 最早可研究的阶段（1–6）。 */
+  phase: number;
+  status: TechNodeStatus;
+  /** blocked / locked / project 时为什么做不了（一句中文）；done、researchable 为 null。 */
+  reason: string | null;
+  /** 工作量与已完成的部分，人年（由项目承载的节点为 0）。 */
+  workPersonYears: number;
+  progressPersonYears: number;
+  prereqs: TechPrereqView[];
+  /** 完成后置为 true 的解锁标志（界面给中文说明）。 */
+  unlocks: readonly TechFlag[];
+  /** 在研究队列里的位置（0 起）；不在队列为 null。 */
+  queueIndex: number | null;
+  /** 点“加入队列”时追加到队尾的节点：缺的研究承载前置按依赖顺序在前，节点自己在最后。不能加时为空，原因在 queueBlocked。 */
+  queueAdds: string[];
+  queueBlocked: string | null;
+  /** 完成的游戏日；没完成为 null。 */
+  doneDay: number | null;
+}
+
+export interface TechBranchView {
+  branch: TechBranch;
+  label: string;
+  nodes: TechNodeView[];
+  done: number;
+  total: number;
+  /** 现在可研究、又不在队列里的节点数。 */
+  researchable: number;
+}
+
+export interface ResearchQueueItemView {
+  id: string;
+  label: string;
+  branchLabel: string;
+  workPersonYears: number;
+  progressPersonYears: number;
+  remainingPersonYears: number;
+  /**
+   * 开工前还要先做完多少工作量，人年：模拟 tech.stepTech 的分配（每天只给队列里第一个可研究的节点，做完再给下一个，
+   * 前置在队列里做完后它才可研究）。排不上（阶段不够、前置不在队列里、等项目完工）为 null。用时 = 工作量 ÷ 研究速度。
+   */
+  workAheadPersonYears: number | null;
+  /** 正在吃研究量的那一个（队列里第一个可研究的节点）。 */
+  active: boolean;
+  /** 排不上的原因；排得上为 null。 */
+  blockedReason: string | null;
+}
+
+/** 玩家 Grok 相对前沿的位置（研究页签和世界页签共用）。 */
+export interface GrokPositionView {
+  /** 训练中的版本相对前沿，OOM（负数 = 落后）；折合月数（前沿不动时为 null）。 */
+  gapOOM: number;
+  gapMonths: number | null;
+  /** 差距拆成训练算力与软件效率两部分，OOM（负数 = 落后）。 */
+  computeGapOOM: number;
+  softwareGapOOM: number;
+  isFrontier: boolean;
+  overtakeDay: number | null;
+  /** 已发布版本落后前沿的量级（≥ 0），和由它决定的服务价格系数（相对前沿价）。 */
+  releasedBehindOOM: number;
+  servePriceFactor: number;
+  lastReleaseDay: number;
+  /** 再训一轮的自动发布日（玩家选的，公开）；没有为 null。 */
+  releaseDueDay: number | null;
+  /** 平滑后的训练算力是开局的几倍。 */
+  trainComputeMultiple: number;
+}
+
+export interface ResearchTabView {
+  day: number;
+  phase: number;
+  branches: TechBranchView[];
+  queue: ResearchQueueItemView[];
+  queueIds: string[];
+  queueMax: number;
+  /** 队列里没有现在能做的节点：研究量落不到任何节点上。 */
+  queueIdle: boolean;
+  /** 当前阶段能研究的节点（没锁定、研究承载、所属阶段不高于当前阶段）都做完了：下一批要到下一个阶段才开放。 */
+  phaseTreeDone: boolean;
+  /** 研究支出：目标、实际花到的（年化）、开局水平，美元/年。underfunded = 资本计划的研究线额度或现金不够，没拿满目标。 */
+  spendTargetUsdPerYear: number;
+  spendFundedUsdPerYear: number;
+  spendStartUsdPerYear: number;
+  underfunded: boolean;
+  /** 研发人力，人年/年；研究速度，有效人年/年：现在的，和研究线拿满目标支出时的。 */
+  laborPersonYearsPerYear: number;
+  speedPerYear: number;
+  speedAtTargetPerYear: number;
+  /** 监管减速给研究速度的倍数（1 = 没有减速）。 */
+  regulatoryFactor: number;
+  autoResearchUnlocked: boolean;
+  autoResearchDelegated: boolean;
+  /** 是否已越过研发自动化（oversight.pastResearchAutomation）：之后限速才影响委托出去的自动研究拿到的提速。 */
+  pastResearchAutomation: boolean;
+  /** 自动研究限速（0–1；1 = 不限速）。只作用于委托出去的自动研究，见 ResearchThrottleView。 */
+  throttle: number;
+  grok: GrokPositionView;
+}
+
+function remainingWork(s: GameState, n: TechNodeDef): number {
+  const left = n.workPersonYears - (s.tech.progress[n.id] ?? 0);
+  return left > 0 ? left : 0;
+}
+
+function techLabel(id: string): string {
+  return TECH_BY_ID.get(id)?.label ?? id;
+}
+
+/** 与 tech.techResearchable 同一条规则，只是“已完成”换成给定的集合（排队模拟用）。 */
+function researchableGiven(s: GameState, n: TechNodeDef, done: ReadonlySet<string>): boolean {
+  if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current || done.has(n.id)) return false;
+  return n.prereqs.every((p) => done.has(p));
+}
+
+/** 现在的研发人力，人年/年：按研究线实际花到的钱折算（与 tech.stepTech 同式）；开局第一天之前还没花过钱，按目标支出折算。 */
+function researchLaborNow(s: GameState): number {
+  return researchLaborFromSpend(s.day > 0 ? s.grok.researchFundedPerYear : s.grok.researchUsdPerYear);
+}
+
+/** 排队模拟：各队列节点开工前要先做完的工作量（人年），和第一个开工的节点。 */
+function queueSchedule(s: GameState): { ahead: Map<string, number | null>; firstId: string | null } {
+  const t = s.tech;
+  const ahead = new Map<string, number | null>();
+  for (const id of t.queue) ahead.set(id, null);
+  const done = new Set(t.done);
+  const left = t.queue.slice();
+  let work = 0;
+  let firstId: string | null = null;
+  for (let guard = 0; guard < t.queue.length; guard++) {
+    const i = left.findIndex((id) => {
+      const n = TECH_BY_ID.get(id);
+      return n !== undefined && researchableGiven(s, n, done);
+    });
+    if (i < 0) break;
+    const n = TECH_BY_ID.get(left[i])!;
+    if (firstId === null) firstId = n.id;
+    ahead.set(n.id, work);
+    work += remainingWork(s, n);
+    done.add(n.id);
+    left.splice(i, 1);
+  }
+  return { ahead, firstId };
+}
+
+/**
+ * 队列里排不上的节点为什么排不上。ahead 是排队模拟的结果（queueSchedule）：在队列里、而且排得上的前置不算原因
+ * （它会先做完）；在队列里却也排不上的前置才写“前置还排不上”。
+ */
+function queueWaitReason(s: GameState, n: TechNodeDef, ahead: ReadonlyMap<string, number | null>): string {
+  const t = s.tech;
+  const parts: string[] = [];
+  if (n.phase > s.phase.current) parts.push(`要到${phaseName(n.phase)}`);
+  const missing = n.prereqs.filter((p) => !t.done.includes(p));
+  const notQueued = missing.filter((p) => !t.queue.includes(p));
+  const proj = notQueued.filter((p) => TECH_BY_ID.get(p)?.carrier.kind === 'project');
+  const res = notQueued.filter((p) => !proj.includes(p));
+  const queuedStuck = missing.filter((p) => t.queue.includes(p) && (ahead.get(p) ?? null) === null);
+  if (proj.length > 0) parts.push(`等项目完工：${proj.map(techLabel).join('、')}`);
+  if (res.length > 0) parts.push(`前置不在队列里：${res.map(techLabel).join('、')}`);
+  if (queuedStuck.length > 0) parts.push(`前置还排不上：${queuedStuck.map(techLabel).join('、')}`);
+  return parts.length > 0 ? parts.join('；') : '现在研究不了';
+}
+
+/** 由项目承载的节点：对应项目的状态（取最好的那个：完工 > 在建 > 没立项）。 */
+function carrierProjectStatus(s: GameState, template: ProjectTemplateId): 'none' | 'active' | 'done' {
+  let st: 'none' | 'active' | 'done' = 'none';
+  for (const p of s.projects.list) {
+    if (p.template !== template) continue;
+    if (p.status === 'done') return 'done';
+    if (p.status === 'active') st = 'active';
+  }
+  return st;
+}
+
+/** 没完成、也不可研究的节点：状态与原因。 */
+function techWait(s: GameState, n: TechNodeDef): { status: TechNodeStatus; reason: string } {
+  // 「这部分玩法还没做完」是状态栏已有的说法：界面文字里不写版本号（M4 之类只写在注释里）
+  if (n.locked) return { status: 'locked', reason: `锁定：${phaseName(n.phase)}的节点，这部分玩法还没做完` };
+  const missing = n.prereqs.filter((p) => !s.tech.done.includes(p)).map(techLabel);
+  if (n.carrier.kind === 'project') {
+    const tpl = PROJECT_TEMPLATES[n.carrier.template].label;
+    const ps = carrierProjectStatus(s, n.carrier.template);
+    const why = ps === 'done' ? `项目已完工，等前置完成：${missing.join('、')}` : ps === 'active' ? '项目在建，完工即完成' : '还没立项（到公司页签立项）';
+    return { status: 'project', reason: `由项目「${tpl}」承载：${why}` };
+  }
+  const parts: string[] = [];
+  if (n.phase > s.phase.current) parts.push(`要到${phaseName(n.phase)}才能研究`);
+  if (missing.length > 0) parts.push(`前置没完成：${missing.join('、')}`);
+  return { status: 'blocked', reason: `${parts.join('；')}（可以先排进队列等着）` };
+}
+
+/** 点“加入队列”时要追加的节点：缺的研究承载前置（按依赖顺序）在前，节点自己在最后；前置锁着时给原因。 */
+function queueChain(s: GameState, n: TechNodeDef): { adds: string[]; blocked: string | null } {
+  const t = s.tech;
+  const adds: string[] = [];
+  const seen = new Set<string>();
+  let blocked: string | null = null;
+  const visit = (m: TechNodeDef): void => {
+    if (seen.has(m.id)) return;
+    seen.add(m.id);
+    if (t.done.includes(m.id) || t.queue.includes(m.id)) return;
+    if (m.locked) { if (blocked === null) blocked = `前置“${m.label}”还锁着`; return; }
+    if (m.carrier.kind !== 'research') return;          // 由项目承载：等项目完工，不进队列
+    for (const p of m.prereqs) { const pn = TECH_BY_ID.get(p); if (pn) visit(pn); }
+    adds.push(m.id);
+  };
+  visit(n);
+  return { adds, blocked };
+}
+
+function techNodeView(s: GameState, n: TechNodeDef): TechNodeView {
+  const t = s.tech;
+  const done = t.done.includes(n.id);
+  const researchable = !done && techResearchable(s, n);
+  const wait = done || researchable ? null : techWait(s, n);
+  const qi = t.queue.indexOf(n.id);
+  let queueAdds: string[] = [];
+  let queueBlocked: string | null = null;
+  if (done) queueBlocked = '已完成';
+  else if (qi >= 0) queueBlocked = `已在队列第 ${qi + 1} 位`;
+  else if (n.carrier.kind !== 'research') queueBlocked = '由项目承载，不用排队';
+  else if (n.locked) queueBlocked = '还锁着';
+  else {
+    const c = queueChain(s, n);
+    const room = TECH_QUEUE_MAX - t.queue.length;
+    if (c.blocked !== null) queueBlocked = c.blocked;
+    else if (c.adds.length > room) queueBlocked = c.adds.length > 1 ? `队列放不下：连同前置要 ${c.adds.length} 个位置，只剩 ${Math.max(0, room)} 个` : `队列最多 ${TECH_QUEUE_MAX} 项，已经排满`;
+    else queueAdds = c.adds;
+  }
+  return {
+    id: n.id, branch: n.branch, label: n.label, detail: n.detail, evidence: n.evidence, phase: n.phase,
+    status: wait === null ? (done ? 'done' : 'researchable') : wait.status,
+    reason: wait === null ? null : wait.reason,
+    workPersonYears: n.workPersonYears, progressPersonYears: done ? n.workPersonYears : (t.progress[n.id] ?? 0),
+    prereqs: n.prereqs.map((p) => ({ id: p, label: techLabel(p), done: t.done.includes(p) })),
+    unlocks: n.unlocks, queueIndex: qi >= 0 ? qi : null, queueAdds, queueBlocked, doneDay: t.doneDay[n.id] ?? null,
+  };
+}
+
+function grokPosition(s: GameState): GrokPositionView {
+  const g = s.grok;
+  return {
+    gapOOM: gapOOM(s), gapMonths: gapMonths(s), computeGapOOM: computeGapOOM(s), softwareGapOOM: softwareGapOOM(s),
+    isFrontier: g.isFrontier, overtakeDay: g.overtakeDay, releasedBehindOOM: releasedBehindOOM(s), servePriceFactor: servePriceFactor(s),
+    lastReleaseDay: g.lastReleaseDay, releaseDueDay: g.releaseDueDay,
+    trainComputeMultiple: g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? g.trainFlopsSmooth / g.Cp0Flops : 1,
+  };
+}
+
+export function selectResearchTab(s: GameState): ResearchTabView {
+  const t = s.tech, g = s.grok;
+  const { ahead, firstId } = queueSchedule(s);
+  const queue: ResearchQueueItemView[] = [];
+  for (const id of t.queue) {
+    const n = TECH_BY_ID.get(id);
+    if (!n) continue;
+    const w = ahead.get(id) ?? null;
+    queue.push({
+      id, label: n.label, branchLabel: TECH_BRANCH_LABELS[n.branch], workPersonYears: n.workPersonYears,
+      progressPersonYears: t.progress[id] ?? 0, remainingPersonYears: remainingWork(s, n), workAheadPersonYears: w,
+      active: id === firstId, blockedReason: w === null ? queueWaitReason(s, n, ahead) : null,
+    });
+  }
+  const branches: TechBranchView[] = TECH_BRANCHES.map((b) => {
+    const nodes = TECH_NODES.filter((n) => n.branch === b).map((n) => techNodeView(s, n));
+    return {
+      branch: b, label: TECH_BRANCH_LABELS[b], nodes, total: nodes.length,
+      done: nodes.filter((x) => x.status === 'done').length,
+      researchable: nodes.filter((x) => x.status === 'researchable' && x.queueIndex === null).length,
+    };
+  });
+  const funded = s.day > 0 ? g.researchFundedPerYear : 0;
+  const doneSet = new Set(t.done);
+  const phaseTreeDone = TECH_NODES.every((n) => n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current || doneSet.has(n.id));
+  return {
+    day: s.day, phase: s.phase.current, branches, queue, queueIds: t.queue.slice(), queueMax: TECH_QUEUE_MAX, queueIdle: firstId === null,
+    phaseTreeDone,
+    spendTargetUsdPerYear: g.researchUsdPerYear, spendFundedUsdPerYear: funded, spendStartUsdPerYear: GROK_RESEARCH_USD_PER_YEAR_START,
+    underfunded: s.day > 0 && g.researchUsdPerYear > 0 && funded < g.researchUsdPerYear * RESEARCH_UNDERFUNDED_RATIO,
+    laborPersonYearsPerYear: researchLaborNow(s), speedPerYear: techResearchSpeed(s, researchLaborNow(s)),
+    speedAtTargetPerYear: techResearchSpeed(s, researchLaborFromSpend(g.researchUsdPerYear)),
+    regulatoryFactor: regulatorySlowdownFactor(s),
+    autoResearchUnlocked: techUnlocked(s, 'autoResearch'), autoResearchDelegated: s.oversight.delegations.autoResearch.autonomy > 0,
+    pastResearchAutomation: pastResearchAutomation(s),
+    throttle: s.oversight.researchThrottle, grok: grokPosition(s),
+  };
+}
+
+export interface ResearchSpendPreview {
+  /** 研发人力，人年/年；研究速度，有效人年/年（按现在的 Grok 能力、训练算力与限速，研究线拿满这个支出时）。 */
+  laborPersonYearsPerYear: number;
+  speedPerYear: number;
+  /** 相对现在研究速度的倍数（现在为 0 时为 null）。 */
+  speedRatio: number | null;
+}
+
+/** 研究支出改到某目标之后的研发人力与研究速度（与 tech.techResearchSpeed 同一条式子；实际花到多少还看资本计划的研究线与现金）。 */
+export function previewResearchSpend(s: GameState, usdPerYear: number): ResearchSpendPreview {
+  const labor = researchLaborFromSpend(usdPerYear > 0 ? usdPerYear : 0);
+  const speed = techResearchSpeed(s, labor);
+  const now = techResearchSpeed(s, researchLaborNow(s));
+  return { laborPersonYearsPerYear: labor, speedPerYear: speed, speedRatio: now > 0 ? speed / now : null };
+}
+
+export interface ResearchThrottlePreview {
+  /**
+   * 这个限速下的研究速度，有效人年/年（研发人力按现在的）。限速只收回委托的自动研究在越过研发自动化以后拿到的那部分提速：
+   * 没委托或还没越过时，各个限速下都一样。
+   */
+  speedPerYear: number;
+  /** “自动研究”域占几格（没委托为 0），总占用、容量、超出容量无人看管的部分，格。 */
+  autoResearchSlots: number;
+  usedSlots: number;
+  capacitySlots: number;
+  unsupervisedSlots: number;
+  /** 对齐风险每周上升多少（无人看管那部分带来的），和扣掉安全研究之后的净变化（0–1 尺度；风险为 0 时不会再往下）。 */
+  riskUpPerWeek: number;
+  riskNetPerWeek: number;
+}
+
+/** 自动研究限速改到 throttle（0–1）之后的研究速度与监督占用（只读：在一份只换了限速的浅拷贝上调模拟层同一组函数）。 */
+export function previewResearchThrottle(s: GameState, throttle: number): ResearchThrottlePreview {
+  const th = throttle > 0 ? (throttle < 1 ? throttle : 1) : 0;
+  const o = s.oversight;
+  const alt: GameState = { ...s, oversight: { ...o, researchThrottle: th } };
+  const used = oversightUsage(alt), cap = oversightCapacity(s);
+  const unsup = used > cap ? used - cap : 0;
+  const risk = alignmentRiskRate(s, unsup, o.safetyFundedPerYear);
+  return {
+    speedPerYear: techResearchSpeed(alt, researchLaborNow(s)), autoResearchSlots: domainSlots(alt, 'autoResearch'),
+    usedSlots: used, capacitySlots: cap, unsupervisedSlots: unsup, riskUpPerWeek: risk.upPerWeek, riskNetPerWeek: risk.netPerWeek,
+  };
+}
+
+/** 自动研究限速这一个设置（滑杆在公司页签的「调度员与监督」卡里；研究页签只读地显示它）。 */
+export interface ResearchThrottleView {
+  /**
+   * 0–1；1 = 不限速。只作用于委托出去的自动研究：占的监督格按比例减少；越过研发自动化以后，委托拿到的那部分提速也按比例
+   * 收回（按数量级算）。没委托、或还没越过研发自动化时，研究速度不受它影响。
+   */
+  throttle: number;
+  autoResearchUnlocked: boolean;
+  autoResearchDelegated: boolean;
+  /** 是否已越过研发自动化（oversight.pastResearchAutomation）。 */
+  pastResearchAutomation: boolean;
+}
+
+export function selectResearchThrottle(s: GameState): ResearchThrottleView {
+  return {
+    throttle: s.oversight.researchThrottle,
+    autoResearchUnlocked: techUnlocked(s, 'autoResearch'),
+    autoResearchDelegated: s.oversight.delegations.autoResearch.autonomy > 0,
+    pastResearchAutomation: pastResearchAutomation(s),
+  };
+}
+
+export interface MarketView {
+  key: string;
+  label: string;
+  phys: boolean;
+  /** 市场上限，美元/年：这一类已经交给 AI 的工资，按你的价位折成的收入。 */
+  capPerYear: number;
+  /** 你最多能卖进去的，美元/年（认知类 = 上限 × 触达比例；体力类现在为 0）。 */
+  demandPerYear: number;
+  revenuePerYear: number;
+  /** 可卖份额（认知类，0–1）；体力类为 null。 */
+  saleableShare: number | null;
+  /** 体力类的销售渠道（后续版本接上产量才能卖）；认知类为 null。 */
+  channel: 'optimus' | 'cybercab' | null;
+}
+
+export interface SignalValueView {
+  kind: SignalKind;
+  label: string;
+  unit: string;
+  value: number;
+}
+
+/** 一组季度读数（带噪声的公开观测）。 */
+export interface SignalReadingView {
+  day: number;
+  t: number;
+  dateText: string;
+  values: SignalValueView[];
+}
+
+export interface WorldTabView {
+  frontier: GrokPositionView;
+  /** 六个市场，顺序同 priors.CATS（认知四类在前）。 */
+  markets: MarketView[];
+  /** 六类收入合计；认知四类需求合计；服务算力能挣的钱（不考虑需求），美元/年。 */
+  revenuePerYear: number;
+  cognitiveDemandPerYear: number;
+  serveCapacityPerYear: number;
+  /** 认知类收入卡在哪：服务算力不够（compute）还是能卖的需求不够（demand）。 */
+  serveLimitedBy: 'compute' | 'demand';
+  /** 最近的季度读数，最新的在前（最多 WORLD_TAB_READINGS 组）；readingCount 是一共有几组。 */
+  readings: SignalReadingView[];
+  readingCount: number;
+  /** 读数噪声的倍数（科技与 Neuralink 让读数更准；1 = 现实里的噪声）。 */
+  noiseMultiplier: number;
+}
+
+export function selectWorldTab(s: GameState): WorldTabView {
+  const mk = s.markets;
+  const markets: MarketView[] = mk.cats.map((m, j) => {
+    const c = CATS[j];
+    const phys = c !== undefined && c.phys;
+    const ch = phys ? (MARKET_PHYS_CHANNELS as Readonly<Record<string, 'optimus' | 'cybercab'>>)[m.key] : undefined;
+    return {
+      key: m.key, label: c !== undefined ? c.label : m.key, phys, capPerYear: m.capPerYear, demandPerYear: m.demandPerYear,
+      revenuePerYear: m.revenuePerYear, saleableShare: phys ? null : m.playerShare, channel: ch ?? null,
+    };
+  });
+  const rs = s.signals.readings;
+  const readings: SignalReadingView[] = [];
+  for (let i = rs.length - 1; i >= 0 && readings.length < WORLD_TAB_READINGS; i--) {
+    const r = rs[i];
+    readings.push({
+      day: r.day, t: r.t, dateText: formatGameDate(r.day),
+      values: SIGNAL_KINDS.map((k) => ({ kind: k, label: SIGNAL_LABELS[k].label, unit: SIGNAL_LABELS[k].unit, value: r.values[k] })),
+    });
+  }
+  return {
+    frontier: grokPosition(s), markets,
+    revenuePerYear: mk.totalRevenuePerYear, cognitiveDemandPerYear: mk.totalDemandPerYear, serveCapacityPerYear: mk.serveCapacityPerYear,
+    serveLimitedBy: mk.serveCapacityPerYear < mk.totalDemandPerYear ? 'compute' : 'demand',
+    readings, readingCount: rs.length, noiseMultiplier: signalNoiseMultiplier(s),
+  };
+}
+
+/**
+ * 信号面板后验的输入（交给 Web Worker 算，见 ui/game/signalClient.ts）：主种子与全部季度读数（复制）。读数里带着生成时各信号的
+ * 噪声大小（似然要用），所以它不是给界面显示的视图，不放进 selectAllViews；显示用的读数在 selectWorldTab 里（读档检查由它覆盖）。
+ */
+export interface SignalPanelInput {
+  seed: number;
+  readings: SignalReading[];
+}
+
+export function signalPanelInput(s: GameState): SignalPanelInput {
+  return { seed: s.seed, readings: s.signals.readings.map((r) => ({ day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } })) };
+}
+
 /** 读档检查与测试用：全部单参数视图（新加的 select* 要加进来）。 */
 export function selectAllViews(s: GameState): unknown[] {
   return [
     selectStatusBar(s), selectCompanyTab(s), selectProjectTemplates(s), selectLaunchTab(s), selectLaunchCostHistory(s), selectBuildTab(s),
+    selectDataTab(s), selectOversight(s), selectOversightBadge(s), selectPendingForecast(s),
+    selectResearchTab(s), selectWorldTab(s), selectResearchThrottle(s),
     selectPhase(s), selectScene(s), selectMeta(s), selectPendingDecision(s), selectEventLog(s), selectHistory(s),
   ];
 }

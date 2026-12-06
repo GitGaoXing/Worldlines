@@ -6,6 +6,7 @@ import { useGame } from './session';
 import { CapitalPlanCard, CashFlowCard, EntitiesCard, FinancingCard } from './FinancePanel';
 import { NewProjectCard, ProjectsCard } from './ProjectsPanel';
 import { UnitsCard } from './UnitsPanel';
+import { OversightCard } from './OversightPanel';
 
 export function CompanyTab() {
   const v = useGame(selectCompanyTab);
@@ -19,6 +20,7 @@ export function CompanyTab() {
       <FinancingCard v={v} />
       <CashFlowCard v={v} />
       <UnitsCard v={v} />
+      <OversightCard />
       <p class="fineprint">数都是这局游戏里的情景，不是预测，也不构成投资建议。</p>
     </div>
   );

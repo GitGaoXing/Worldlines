@@ -7,6 +7,8 @@ import { applyAction } from '../src/sim/actions';
 import { defaultPolicy } from '../src/sim/policy';
 import { advanceOffline, offlineDaysFor, offlineMaxDays } from '../src/save/offline';
 import { totalCash } from '../src/sim/economy';
+import { recomputeTechEffects } from '../src/sim/tech';
+import { TECH_NODES } from '../src/data/tech';
 import { BASE_DAYS_PER_MINUTE, OFFLINE_MAX_DAYS, OFFLINE_REPORT_LOG_CAP } from '../src/data/balance';
 
 const json = (s: GameState): string => JSON.stringify(s);
@@ -56,6 +58,36 @@ describe('离线推进与在线逐位相同', () => {
         while (s.events.pending) applyAction(s, { type: 'answerDecision', decisionId: s.events.pending.id, optionId: s.events.pending.defaultOptionId });
       }
       expect(json(offline)).toBe(json(online));
+    }
+  });
+
+  it('业务委托给调度员时（每日步进的第 0 步代做日常操作），离线与在线逐日一致，几轮下来仍全等', () => {
+    const answerAll = (s: GameState): void => {
+      while (s.events.pending) applyAction(s, { type: 'answerDecision', decisionId: s.events.pending.id, optionId: s.events.pending.defaultOptionId });
+    };
+    for (const [seed, play] of [[3, 0], [6, 300]] as const) {
+      const online = started(seed, play);
+      // 解锁调度员和自动研究（同 dispatcher.test 的 unlock），开放的四个域都委托到“常规自主”；超容量也照样能委托
+      for (const f of ['dispatcher', 'autoResearch'] as const) {
+        const n = TECH_NODES.find((x) => x.unlocks.includes(f))!;
+        if (!online.tech.done.includes(n.id)) online.tech.done.push(n.id);
+      }
+      recomputeTechEffects(online);
+      online.tech.flags.dispatcher = true;
+      online.tech.flags.autoResearch = true;
+      for (const domain of ['launchOps', 'production', 'buildout', 'autoResearch'] as const) {
+        const r = applyAction(online, { type: 'setDelegation', domain, autonomy: 2 });
+        expect(r.ok, r.ok ? '' : r.message).toBe(true);
+      }
+      const offline = cloneState(online);
+      for (let k = 0; k < 4; k++) {
+        const rep = advanceOffline(offline, msForDays(OFFLINE_MAX_DAYS));
+        expect(onlineDayByDay(online, rep.daysRequested)).toBe(rep.daysStepped);
+        expect(json(offline), `种子 ${seed} 第 ${k + 1} 轮`).toBe(json(online));
+        answerAll(offline);
+        answerAll(online);
+      }
+      expect(Object.values(offline.oversight.delegations).some((d) => d.lastRunDay !== null), `种子 ${seed}：调度员没有代做过`).toBe(true);
     }
   });
 });

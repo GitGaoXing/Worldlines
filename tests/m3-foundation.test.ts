@@ -5,11 +5,11 @@ import { describe, expect, it } from 'vitest';
 import { createInitialState, cloneState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
 import { advance, stepDayInPlace } from '../src/sim/tick';
 import { applyAction, DECISION_HANDLERS, validateShape, type Action } from '../src/sim/actions';
-import { answerDefaultsPolicy, DOMAIN_POLICIES, defaultPolicy } from '../src/sim/policy';
+import { answerDefaultsPolicy, DOMAIN_POLICIES, defaultPolicy, type Policy } from '../src/sim/policy';
 import { openDecision, makeRegulatoryDecision, makeWorldMilestoneDecision, type DecisionKind } from '../src/sim/events';
 import { makeForecastDecision, SIGNAL_KINDS, type ForecastQuestion } from '../src/sim/signals';
 import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, makeAlignmentIncidentDecision, oversightCapacity } from '../src/sim/oversight';
-import { techBonus, techEffect, techUnlocked, initTech } from '../src/sim/tech';
+import { techBonus, techEffect, techUnlocked, initTech, recomputeTechEffects } from '../src/sim/tech';
 import { initMarkets } from '../src/sim/markets';
 import { initOversight } from '../src/sim/oversight';
 import { initSignals } from '../src/sim/signals';
@@ -58,7 +58,7 @@ describe('M3 地基：新切片与桩', () => {
     expect(s.world.reading.robotProductionPerYear).toBeGreaterThan(0);
   });
 
-  it('桩是空操作：跑一年半（默认策略）后新切片仍等于初值（科技树只比较队列、进度与效果缓存），不变量全程成立', () => {
+  it('跑一年半（默认策略）：新切片照规则变化（研究队列、预测题由第二波的默认策略处理），没委托时监督不动，不变量全程成立', () => {
     const s = started();
     advance(s, 550, { policy: defaultPolicy, ctx: { checkInvariants: true } });
     const ctx = initCtx(s);
@@ -66,18 +66,27 @@ describe('M3 地基：新切片与桩', () => {
     expect(s.markets.cats.map((m) => m.key)).toEqual(initMarkets(ctx).cats.map((m) => m.key));
     expect(s.markets.cats.map((m) => m.revenuePerYear > 0)).toEqual([true, true, true, true, false, false]);
     expect(s.compute.serve.revenuePerYear).toBe(s.markets.totalRevenuePerYear);
-    // 科技树已由实现包 C 实现：没有研究队列时，进度、队列、效果、加成、标志仍是初值（研究速度与项目承载的节点会动）
+    // 科技树已由实现包 C 实现，研究队列由默认策略排（第二波）：效果、加成、标志的缓存与已完成的节点一致，
+    // 进度只记在没做完的节点上；一年半里还解锁不了调度员
     const t0 = initTech(ctx);
-    expect(s.tech.queue).toEqual(t0.queue);
-    expect(s.tech.progress).toEqual(t0.progress);
-    expect(s.tech.effects).toEqual(t0.effects);
-    expect(s.tech.bonuses).toEqual(t0.bonuses);
+    expect(s.tech.queue.length).toBeGreaterThan(0);
+    expect(s.tech.done.some((id) => TECH_NODES.find((n) => n.id === id)!.carrier.kind === 'research')).toBe(true);
+    for (const id of Object.keys(s.tech.progress)) expect(s.tech.done.includes(id), id).toBe(false);
+    const recomputed = cloneState(s);
+    recomputeTechEffects(recomputed);
+    expect(s.tech.effects).toEqual(recomputed.tech.effects);
+    expect(s.tech.bonuses).toEqual(recomputed.tech.bonuses);
     expect(s.tech.flags).toEqual(t0.flags);
-    // 监督已由实现包 D 实现：没有委托、没有预算时只每天写一次容量读数，其余仍是初值（风险不动、不开决策、不花钱）
+    // 监督已由实现包 D 实现：没有委托、没有预算时只每天写一次容量读数，其余仍是初值（风险不动、不开决策、不花钱）。
+    // 默认策略不委托，解锁调度员以前也不设预算
     expect(s.oversight).toEqual({ ...initOversight(ctx), capacitySlots: oversightCapacity(s) });
-    // 信号已由实现包 B 实现：每个季度边界一组读数（第 91、182、…、546 天）；年末开一道预测题，默认策略选“不作答”
+    // 信号已由实现包 B 实现：每个季度边界一组读数（第 91、182、…、546 天）；年末开一道预测题，默认策略按公开读数填概率（第二波）
     expect(s.signals.readings.map((r) => r.day)).toEqual([91, 182, 273, 364, 455, 546]);
-    expect(s.signals.questions.map((q) => [q.askedDay, q.p, q.resolved])).toEqual([[363, null, false]]);
+    expect(s.signals.questions.map((q) => [q.askedDay, q.resolved])).toEqual([[363, false]]);
+    const p = s.signals.questions[0].p;
+    expect(p).not.toBeNull();
+    expect(p!).toBeGreaterThan(0);
+    expect(p!).toBeLessThan(1);
     expect(initSignals(ctx).readings).toEqual([]);
     checkInvariants(s);
   });
@@ -163,8 +172,12 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
   });
 
   it('玩了一段的存档：迁移后接着跑，与没存过档的那一局逐位相同', () => {
+    // 第 3 版存档来自 M2：那时的默认策略不碰新切片。第二波的默认策略开局就排研究队列，所以存档前那段用去掉 M3 行动的默认策略玩，
+    // 迁移的前提（新切片在存档时等于初值）才成立；存档之后两边都用完整的默认策略。
+    const m3Types: readonly string[] = ['setResearchQueue', 'setResearchSpend', 'setOversightBudget', 'answerForecast'];
+    const m2Policy: Policy = (st) => defaultPolicy(st).filter((a) => !m3Types.includes(a.type));
     const s = started(11);
-    advance(s, 200, { policy: defaultPolicy });
+    advance(s, 200, { policy: m2Policy });
     const r = deserializeState(toV3(s));
     expect(r.ok).toBe(true);
     if (!r.ok) return;

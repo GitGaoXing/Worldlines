@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DAYS_PER_YEAR, DISPATCHER_INTERVAL_DAYS } from '../src/data/balance';
 import { TECH_NODES, type TechFlag } from '../src/data/tech';
 import { applyAction, type Action, type ActionLogEntry, type ActionType } from '../src/sim/actions';
-import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, type DelegationDomain } from '../src/sim/oversight';
+import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, domainUnavailableReason, type DelegationDomain } from '../src/sim/oversight';
 import { answerDefaultsPolicy, DOMAIN_POLICIES, defaultPolicy } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects } from '../src/sim/tech';
@@ -42,6 +42,8 @@ function runDomainByHand(s: GameState, d: DelegationDomain): void {
 }
 
 const FINANCE_TYPES: readonly ActionType[] = ['setCapitalAllocation', 'raiseEquity', 'issueDebt', 'repayDebt', 'relatedPartyTransfer'];
+/** 永远归玩家、不属于任何业务域的其余行动（M3 第二波：预测题的概率、研究支出、监督预算、委托本身）。 */
+const PLAYER_TYPES: readonly ActionType[] = ['answerForecast', 'setResearchSpend', 'setOversightBudget', 'setDelegation'];
 /** M2 默认策略里日常操作的先后（发射计划 → 卫星 → 立项 → 芯片 → 算力分配 → 自动研究）。 */
 const M2_ORDER: Readonly<Partial<Record<ActionType, number>>> = {
   setLaunchPlan: 0, setSatelliteDesign: 1, setSatelliteProduction: 2, startProject: 3, setProjectFunding: 3, setChipOrders: 4,
@@ -56,7 +58,8 @@ function walkPhase1(seed: number, visit: (s: GameState) => void, maxDays = 8 * D
   const s = started(seed);
   while (s.day < maxDays && s.phase.current === 1) {
     for (let k = 0; k < 16 && s.events.pending !== null; k++) {
-      for (const a of defaultPolicy(s)) if (a.type === 'answerDecision') applyAction(s, a);
+      // 预测题用 answerForecast 回答（M3 第二波），不答就一直待决
+      for (const a of defaultPolicy(s)) if (a.type === 'answerDecision' || a.type === 'answerForecast') applyAction(s, a);
     }
     if (s.day % DISPATCHER_INTERVAL_DAYS === 0) {
       visit(s);
@@ -74,7 +77,7 @@ describe('默认策略按业务域拆分', () => {
     walkPhase1(1, (s) => {
       points++;
       const all = defaultPolicy(s);
-      const routine = all.filter((a) => a.type !== 'answerDecision' && !FINANCE_TYPES.includes(a.type));
+      const routine = all.filter((a) => a.type !== 'answerDecision' && !FINANCE_TYPES.includes(a.type) && !PLAYER_TYPES.includes(a.type));
       for (const a of routine) {
         expect(DELEGATION_DOMAINS.filter((d) => DOMAIN_ACTION_TYPES[d].includes(a.type)).length, a.type).toBe(1);
       }
@@ -88,21 +91,22 @@ describe('默认策略按业务域拆分', () => {
       for (let i = 1; i < ranks.length; i++) expect(ranks[i]).toBeGreaterThanOrEqual(ranks[i - 1]);
       if (routine.length > 0) {
         nonEmpty++;
-        // 委托出发射排程与生产配置：默认策略不再发这两个域的行动，其余不变
+        // 委托出发射排程与生产配置：默认策略不再发这两个域的行动，其余不变（有了委托才补监督预算，那一条另算）
         const t = cloneState(s);
         setDelegated(t, 'launchOps', 'production');
         const skip = [...DOMAIN_ACTION_TYPES.launchOps, ...DOMAIN_ACTION_TYPES.production];
-        expect(defaultPolicy(t)).toEqual(all.filter((a) => !skip.includes(a.type)));
+        expect(defaultPolicy(t).filter((a) => a.type !== 'setOversightBudget')).toEqual(all.filter((a) => !skip.includes(a.type)));
+        expect(all.some((a) => a.type === 'setOversightBudget')).toBe(false);
       }
     });
     expect(points).toBeGreaterThan(150);
     expect(nonEmpty).toBeGreaterThan(30);
-    // 拆出来的三个域在阶段一里都真的发过行动；算力分配、自动研究在第一波还是空的
+    // 四个域在阶段一里都真的发过行动（自动研究从第二波起排研究队列）；算力分配还是空的
     expect(perDomain.launchOps).toBeGreaterThan(0);
     expect(perDomain.production).toBeGreaterThan(0);
     expect(perDomain.buildout).toBeGreaterThan(0);
+    expect(perDomain.autoResearch).toBeGreaterThan(0);
     expect(perDomain.computeAlloc).toBe(0);
-    expect(perDomain.autoResearch).toBe(0);
   });
 
   it('域函数是纯函数：不改状态，同一状态两次结果相同', () => {
@@ -186,12 +190,15 @@ describe('调度员：每日步进的第 0 步', () => {
     expect(json(replay(initial, log, s.day))).toBe(json(s));
   });
 
-  it('五个域全部委托（建议后执行，不超容量）：自动玩家只答决策和融资，阶段一照样能过，用时与不委托相近', () => {
+  it('开放的四个域全部委托（建议后执行，不超容量）：自动玩家只答决策和融资，阶段一照样能过，用时与不委托相近', () => {
     const base = walkPhase1(1, () => {});
+    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(d) === null);
+    expect(open.length).toBe(DELEGATION_DOMAINS.length - 1);
     const run = (): GameState => {
       const s = started(1);
       unlock(s, 'dispatcher', 'autoResearch');
-      for (const d of DELEGATION_DOMAINS) expect(applyAction(s, { type: 'setDelegation', domain: d, autonomy: 1 }).ok).toBe(true);
+      for (const d of open) expect(applyAction(s, { type: 'setDelegation', domain: d, autonomy: 1 }).ok).toBe(true);
+      expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 1 }).ok).toBe(false);
       advance(s, 8 * DAYS_PER_YEAR, { policy: defaultPolicy, stopAtPhase: 2 });
       return s;
     };

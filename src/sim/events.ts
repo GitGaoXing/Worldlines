@@ -25,22 +25,23 @@
 // - 目标密度：基础流速下每 1–2 分钟一个决策（DECISION_DENSITY_MINUTES）。
 // 发射异常（launch）、项目节点（projects）由各自模块在发生时调用 openDecision。
 //
-// 【M3 实现包 E 要做的】（地基已留桩，下面的函数现在都是空操作或返回中性值，M2 的行为逐位不变）
+// 【M3】
 // - 世界线事件对游戏层的影响（PLAN「事件与风险」）：
-//   · 监管减速：regulatorySlowdownFactor(s) 在 world.state.govUntil 生效期间返回 < 1 的倍数（研发与扩建速度），其余时间 1。
-//     读它的地方：tech.stepTech（研究速度，实现包 C）、projects 的推进速度（实现包 E 自己接，projects.ts 里乘一个倍数）。
-//   · 范式撞墙：paradigmWallActive(s)（世界线参数 stall 生效、前沿停滞时为 true）。效果（例如模型发布的收获变小、市场上限增长放慢）
-//     由实现包 E 定，读取点写在这里的注释里。查询不向界面透露隐藏参数，界面只看日志。
-// - 'regulatory'（监管裁决）：监管减速开始时（或别的触发）开决策，选项例如“合规投入 / 游说 / 硬扛”；makeRegulatoryDecision 起草，
+//   · 监管减速：regulatorySlowdownFactor(s) 在减速期内返回 < 1 的倍数（研发与扩建速度），其余时间 1。读它的地方：
+//     projects（项目推进速度）、ground（并网排队）、tech（科技树的研究速度）、research（Grok 自己的研究，对应世界层给前沿的减速）。
+//   · 范式撞墙：世界模型里它只是把研发自动化的门槛 G_AR 抬高 1.5–3 倍（原型 world_v1.mjs），前沿并不停下来。游戏层不另加机制，
+//     也不记日志：日志的触发时刻只能用隐藏参数（stall、G_AR）判断，等于把世界线告诉了玩家。玩家从信号面板里撞墙情景的概率、
+//     以及研发自动化迟迟不来，自己判断。
+// - 'regulatory'（监管裁决）：监管减速开始、满一年复审、研发自动化之后的审计听证各开一次；makeRegulatoryDecision 起草，
 //   resolveEventDecision 处理。
-// - 'worldMilestone'（世界里程碑带来的选择）：checkWorldMilestones 里对选定的里程碑（例如 AR、AGI、ROB）在记日志之外开决策，
+// - 'worldMilestone'（世界里程碑带来的选择）：checkWorldMilestones 对 AR、AGI、ROB 在记日志之外开决策，
 //   makeWorldMilestoneDecision 起草，resolveEventDecision 处理。
 // - 离线推进在 src/save/offline.ts（同一个 tick.advance；离线报告读 log 的 seq 区间）。
 // 随机流：'events'（地基之前就已存在、从未被抽过）。
 
 import {
   BOARD_INTERVAL_DAYS, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER,
-  REG_AR_HEARING_DELAY_YEARS, REG_BASE_FACTOR, REG_COMPLY_COST_USD, REG_COMPLY_CREDIBILITY, REG_COMPLY_SHIFT_YEARS, REG_CRED_SPAN,
+  REG_AR_HEARING_DELAY_YEARS, REG_BASE_FACTOR, REG_BONUS_MAX, REG_BONUS_MIN, REG_COMPLY_COST_USD, REG_COMPLY_CREDIBILITY, REG_COMPLY_SHIFT_YEARS, REG_CRED_SPAN,
   REG_DEFY_BONUS, REG_DEFY_CREDIBILITY, REG_DEFY_FINE_USD, REG_FACTOR_MAX, REG_FACTOR_MIN, REG_FOLLOWUP_YEARS, REG_LOBBY_BONUS,
   REG_LOBBY_COST_USD, REG_LOBBY_FAIL_CREDIBILITY, REG_LOBBY_SUCCESS_P, WM_AGI_ANNOUNCE_CREDIBILITY, WM_AGI_SCRUTINY_BONUS,
   WM_AR_SAFETY_USD_PER_YEAR, WM_AR_SURGE_MULT, WM_ROB_EARLY_COST_USD, WM_ROB_EARLY_CREDIBILITY,
@@ -171,23 +172,14 @@ function regulationActive(s: GameState): boolean {
 
 /**
  * 监管减速对游戏层研发与扩建速度的倍数（1 = 没有减速）。减速期内 = REG_BASE_FACTOR + 裁决累计加减 + 信誉项，夹在
- * [REG_FACTOR_MIN, REG_FACTOR_MAX]。读取点：projects.stepProjects（项目推进速度）、ground（并网排队时长）、tech（研究速度，实现包 C）。
+ * [REG_FACTOR_MIN, REG_FACTOR_MAX]。读取点：projects.stepProjects（项目推进速度）、ground（并网排队时长）、tech（科技树的研究速度）、
+ * research（Grok 自己的研究）。
  * 不向界面透露减速何时结束（只有日志）。
  */
 export function regulatorySlowdownFactor(s: GameState): number {
   if (!regulationActive(s)) return 1;
   const f = REG_BASE_FACTOR + (s.events.regBonus ?? 0) + (REG_CRED_SPAN * (s.projects.credibility - 50)) / 50;
   return f < REG_FACTOR_MIN ? REG_FACTOR_MIN : f > REG_FACTOR_MAX ? REG_FACTOR_MAX : f;
-}
-
-/**
- * 范式撞墙是否正在生效（前沿停滞）：世界线带撞墙情景（stall > 1），前沿已达到“没撞墙时的研发自动化门槛”G_AR / stall，
- * 而研发自动化还没发生。世界层已经让前沿停滞；游戏层只记日志、并在信号面板里体现（时间跨度读数增长放慢），不另加机制。
- * 读取点：checkWorldEvents（日志）。
- */
-export function paradigmWallActive(s: GameState): boolean {
-  const p = s.world.params;
-  return p.stall > 1 && s.world.state.ms.AR === undefined && s.world.reading.G >= p.G_AR / p.stall;
 }
 
 // ============================================================================
@@ -251,7 +243,7 @@ export function makeWorldMilestoneDecision(_s: GameState, key: MilestoneKey): De
       body: 'AI 能力跨过通用机器人门槛：Optimus 扩产的窗口打开了。现在提前布局，还是再观望一阵？',
       options: [
         { id: 'wait', label: '观望', detail: '不动，等 Optimus 的实际产量再说。' },
-        { id: 'early', label: '提前布局', detail: `现在投入 ${formatUsdZh(WM_ROB_EARLY_COST_USD)} 预订产线和供应链：信誉 +${WM_ROB_EARLY_CREDIBILITY}，并记下“已提前布局”（M4 的 Optimus 产线读它）。` },
+        { id: 'early', label: '提前布局', detail: `现在投入 ${formatUsdZh(WM_ROB_EARLY_COST_USD)} 预订产线和供应链：信誉 +${WM_ROB_EARLY_CREDIBILITY}，并记下“已提前布局”（Optimus 产线这部分玩法还没做完，眼下只有信誉加成）。` },
       ],
       defaultOptionId: 'wait', ref: key,
     };
@@ -269,7 +261,7 @@ function payShare(s: GameState, usd: number, line: 'opex' | 'fines', entity: Ent
 }
 
 function addRegBonus(ev: EventsState, d: number): void {
-  ev.regBonus = Math.min(0.4, Math.max(-0.3, (ev.regBonus ?? 0) + d));
+  ev.regBonus = Math.min(REG_BONUS_MAX, Math.max(REG_BONUS_MIN, (ev.regBonus ?? 0) + d));
 }
 
 function resolveRegulatory(s: GameState, optionId: string): ActionResult {
@@ -433,14 +425,7 @@ function checkWorldEvents(s: GameState): void {
     ev.announced.push('regAR');
     openDecision(s, makeRegulatoryDecision(s, 'hearing'));
   }
-  const wall = paradigmWallActive(s);
-  if (wall && !hasKey(ev, 'wall')) {
-    ev.announced.push('wall');
-    logEvent(s, 'world', '范式撞墙：前沿进展停滞，模型的时间跨度读数增长明显放慢（信号面板上看得到）；算力和制造的投入比押注智能更稳', 'bad');
-  } else if (!wall && hasKey(ev, 'wall') && !hasKey(ev, 'wallEnd')) {
-    ev.announced.push('wallEnd');
-    logEvent(s, 'world', '范式撞墙结束：新的技术路线打通，前沿重新起步', 'good');
-  }
+  // 范式撞墙不记日志（见文件头）。
 }
 
 /** 每日事件排程（tick 顺序 1）。见文件头。 */

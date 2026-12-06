@@ -12,6 +12,7 @@ import { useEffect, useReducer } from 'preact/hooks';
 import { createGameStore, type ChangeReason, type GameStore, type Speed, type ActionError } from './store';
 import { createSaveManager, type SaveManager } from '../../save/storage';
 import type { LoadResult } from '../../save/codec';
+import { advanceOffline, type OfflineReport } from '../../save/offline';
 import type { GameState } from '../../sim/state';
 import * as selectors from '../../sim/selectors';
 
@@ -72,6 +73,56 @@ export function useGame<T>(selector: (s: GameState) => T): T | null {
     selectorCache.set(selector, c);
   }
   return c.value as T | null;
+}
+
+// ---------------------------------------------------------------------------
+// 离线推进与离线报告（墙钟只在这一层读，传给 save/offline.ts 的是毫秒数）
+// ---------------------------------------------------------------------------
+
+let offlineReport: OfflineReport | null = null;
+
+/** 界面上等玩家确认的离线报告；没有为 null。 */
+export function useOfflineReport(): OfflineReport | null {
+  useUiVersion();
+  return offlineReport;
+}
+
+/** 玩家看完离线报告。 */
+export function dismissOfflineReport(): void {
+  if (offlineReport === null) return;
+  offlineReport = null;
+  flush();
+}
+
+/**
+ * 「继续」：读当前存档，按存档时间到现在的墙钟差离线推进（不足 OFFLINE_MIN_MS 不推进；上限见 offline.ts），
+ * 成功后换成当前局、立刻存一次（免得刷新页面又按旧时间补推一次），有推进时留下离线报告。失败返回中文原因，现有的局不变。
+ */
+export function resumeWithOffline(): string | null {
+  const r = saves.loadCurrent();
+  if (!r.ok) return r.error;
+  const savedAt = saves.savedAt();
+  const elapsedMs = savedAt === null ? 0 : Math.max(0, Date.now() - savedAt);
+  let report: OfflineReport | null = null;
+  let loaded = r;
+  if (elapsedMs > 0) {
+    try {
+      report = advanceOffline(r.state, elapsedMs);
+    } catch {
+      // 离线推进出错：丢掉推了一半的状态，从存档原样读回来
+      const again = saves.loadCurrent();
+      if (!again.ok) return again.error;
+      loaded = again;
+      report = null;
+    }
+  }
+  // 先留下报告再换局：换局那次刷新里，报告弹层就已经在了。一天都没推进（比如存档里本来就有待决决策）就不出报告，
+  // 决策弹层直接出来
+  offlineReport = report !== null && report.stoppedBy !== 'none' && report.daysStepped > 0 ? report : null;
+  const err = adoptLoad(loaded);
+  if (err) { offlineReport = null; return err; }
+  saves.saveNow();
+  return null;
 }
 
 export interface GameMeta {

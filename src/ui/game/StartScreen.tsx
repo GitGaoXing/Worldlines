@@ -3,9 +3,9 @@
 import { useMemo, useState } from 'preact/hooks';
 import { Disclosure } from '../components/Basics';
 import { formatPower } from '../format';
-import { PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS } from '../../data/balance';
+import { OFFLINE_MAX_DAYS, OFFLINE_MIN_MS, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS } from '../../data/balance';
 import { isoGameDate } from '../../sim/calendar';
-import { adoptLoad, gameStore, randomSeed, saves } from './session';
+import { adoptLoad, gameStore, randomSeed, resumeWithOffline, saves } from './session';
 
 /** 种子输入的上限（2^31 − 1，与 randomSeed 的范围一致）。 */
 const SEED_MAX = 2_147_483_647;
@@ -40,7 +40,8 @@ export function StartScreen() {
   };
 
   const resume = () => {
-    const err = adoptLoad(saves.loadCurrent());
+    // 按存档时间到现在的时间差离线推进（不足阈值不推进），有推进时进游戏后弹离线报告
+    const err = resumeWithOffline();
     setLoadErr(err ? `读档失败：${err}` : null);
   };
 
@@ -80,6 +81,7 @@ export function StartScreen() {
             <div class="start__resume">
               <button type="button" class="btn btn--primary" onClick={resume}>继续（{isoGameDate(saved.day)}）</button>
               {loadErr && <p class="action-error" role="alert">{loadErr}</p>}
+              <p class="fineprint">离开超过 {Math.round(OFFLINE_MIN_MS / 60_000)} 分钟再回来，会按 ×1 流速补推进（最多 {OFFLINE_MAX_DAYS} 个游戏日），遇到要你拍板的事就停下，并给你一份离线报告。</p>
             </div>
           )}
           <label class="field">

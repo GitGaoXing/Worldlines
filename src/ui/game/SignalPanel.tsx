@@ -1,0 +1,205 @@
+// SignalPanel.tsx — 世界页签的信号面板：季度读数（带噪声的公开观测），和由它推断的隐藏参数、AR / AGI / COG50 年份的 80% 可信区间。
+// 后验在 Web Worker 里算（signalClient.ts）：算的时候显示“正在更新”，旧结果照常显示；出错给原因和重试。
+// 区间是这局游戏的候选世界线算出的情景分布，不是预测。
+
+import { Card, Disclosure } from '../components/Basics';
+import { Tag } from '../components/Tag';
+import type { ParamInterval, SignalPanelResult } from '../../forecast/signalPanel';
+import { signalPanelInput, type SignalReadingView, type SignalValueView } from '../../sim/selectors';
+import type { SignalKind } from '../../sim/signals';
+import { SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL } from '../../data/balance';
+import { W_PER_GW } from '../../data/priors';
+import { formatHours, formatNumber, formatPct, formatPower, formatUsd, formatYearMonth } from '../format';
+import { paramInfo } from '../forecast/labels';
+import { Hint } from './controls';
+import { useGame } from './session';
+import { signalPanelClient, useSignalPanel, type SignalPanelSnapshot } from './signalClient';
+import { formatMetric } from './units';
+import { ValueList, ValueRow } from './ValueRow';
+
+/** 只显示、不进推断的读数（与 forecast/signalPanel.ts 的 QUANTITY_BY_SIGNAL 一致：算力租金是游戏层的量，世界线里没有对应的序列）。 */
+const DISPLAY_ONLY: ReadonlySet<SignalKind> = new Set<SignalKind>(['computeRentUsdPerWYear']);
+
+/** 没用上的观测里，哪些本来就只是显示用的（观测 id 形如 signal-<游戏日>-<信号名>，见 signalPanel.signalObsId）。 */
+function isDisplayOnlyObs(id: string): boolean {
+  for (const k of DISPLAY_ONLY) if (id.endsWith(`-${k}`)) return true;
+  return false;
+}
+/** 情景开关在面板上的叫法（先验表里的 label 是参数的定义，这里显示“这个情景发生的概率”）。 */
+const SWITCH_NAMES: Readonly<Record<string, string>> = {
+  stall: '范式撞墙（研发自动化的门槛更高）', winter: '投资寒冬', gov: '临近研发自动化时的监管减速',
+};
+/** 区间的覆盖比例（80%）。 */
+const INTERVAL_PCT = Math.round((SIGNAL_PANEL_INTERVAL[1] - SIGNAL_PANEL_INTERVAL[0]) * 100);
+
+/** 一个读数按它的单位写出来。读数为 0 表示这一季没有有效读数（推断会跳过它）。 */
+function formatReading(v: SignalValueView): string {
+  if (!(v.value > 0)) return '—';
+  switch (v.kind) {
+    case 'horizonHours': return formatHours(v.value);
+    case 'horizonDoublingDays':
+      return v.value >= SIGNAL_DOUBLING_DAYS_CAP ? `≥ ${formatNumber(SIGNAL_DOUBLING_DAYS_CAP)} 天（几乎没涨）` : `${formatNumber(v.value)} 天`;
+    case 'researchSpeedup': return `${formatNumber(v.value)} 倍`;
+    case 'aiServiceRevenue': return formatMetric(v.value, '美元/年');
+    case 'aiPowerGW': return formatPower(v.value * W_PER_GW);
+    case 'computeRentUsdPerWYear': return `${formatUsd(v.value)}/W/年`;
+    case 'robotShipmentsPerYear': return formatMetric(v.value, '台/年');
+  }
+}
+
+/** 隐藏参数的取值按先验表的单位写出来。 */
+function formatParam(x: number, unit: string): string {
+  if (!Number.isFinite(x)) return '—';
+  switch (unit) {
+    case 'h': return formatHours(x);
+    case '份额': case '占世界年产出的比例': return formatPct(x);
+    case '台/年': return formatMetric(x, '台/年');
+    case 'GW/年': return `${formatPower(x * W_PER_GW)}/年`;
+    case 'OOM': return `${formatNumber(x)} 个量级`;
+    case 'OOM/年': return `${formatNumber(x)} 个量级/年`;
+    case 'OOM/OOM': return `${formatNumber(x)} 个量级/量级`;
+    case '×/年': return `${formatNumber(x)} 倍/年`;
+    case '× 人类研究队伍': return `${formatNumber(x)} 倍`;
+    case '年': return `${formatNumber(x)} 年`;
+    case '': case '—': return formatNumber(x);
+    default: return `${formatNumber(x)} ${unit}`;
+  }
+}
+
+/** 里程碑日期：2031 年 4 月；推算到面板的终点还没发生的写“之后”。 */
+function formatMilestone(t: number): string {
+  return Number.isFinite(t) ? formatYearMonth(t) : `${SIGNAL_PANEL_HORIZON_T} 年之后`;
+}
+
+function IntervalRows({ items }: { items: ParamInterval[] }) {
+  return (
+    <ValueList label="可信区间">
+      {items.map((iv) => {
+        if (iv.kind === 'switch') return <ValueRow key={iv.key} label={SWITCH_NAMES[iv.key] ?? iv.label} text={formatPct(iv.mid)} detail="这个情景发生的概率" />;
+        if (iv.kind === 'milestone') {
+          return <ValueRow key={iv.key} label={iv.label} text={formatMilestone(iv.mid)} detail={`${INTERVAL_PCT}% 区间 ${formatMilestone(iv.lo)} – ${formatMilestone(iv.hi)}`} />;
+        }
+        const tier = paramInfo(iv.key).tier;
+        return (
+          <ValueRow key={iv.key} label={<span class="sig-param">{iv.label}{tier && <Tag tier={tier} />}</span>} text={formatParam(iv.mid, iv.unit)}
+            detail={`${INTERVAL_PCT}% 区间 ${formatParam(iv.lo, iv.unit)} – ${formatParam(iv.hi, iv.unit)}`} />
+        );
+      })}
+    </ValueList>
+  );
+}
+
+function ReadingGrid({ r }: { r: SignalReadingView }) {
+  return (
+    <dl class="sig-grid">
+      {r.values.map((x) => (
+        <div class="sig-grid__row" key={x.kind}>
+          <dt>{x.label}</dt>
+          <dd class="num">{formatReading(x)}{DISPLAY_ONLY.has(x.kind) ? '（只显示）' : ''}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function StatusLine({ snap, readingCount }: { snap: SignalPanelSnapshot; readingCount: number }) {
+  if (snap.error) {
+    return (
+      <div class="sig-sec">
+        <Hint>{snap.error}{snap.shown ? ' 下面是上一次算出的结果。' : ''}</Hint>
+        <button type="button" class="btn btn--secondary btn--sm" onClick={() => signalPanelClient().retry()}>重试</button>
+      </div>
+    );
+  }
+  if (snap.busy) {
+    const p = snap.progress;
+    return (
+      <p class="sig-status is-busy" role="status" aria-live="polite">
+        <span class="sig-status__dot" aria-hidden="true" />
+        <span>
+          正在更新{p ? `（已算到第 ${p.done} / ${p.total} 组读数）` : '…'}
+          {snap.shown ? `。下面先显示按 ${snap.shown.count} 组读数算的结果。` : '。第一次算要等一会儿（读档后从头算约半分钟），游戏照常进行。'}
+        </span>
+      </p>
+    );
+  }
+  if (!snap.shown) return null;
+  return (
+    <p class="sig-status" role="status" aria-live="polite">
+      {readingCount === 0 ? '还没有季度读数：下面是先验区间（还没用任何观测）。第一组读数在开局一个季度后出来。' : `已按全部 ${snap.shown.count} 组读数更新。`}
+    </p>
+  );
+}
+
+function ResultBlock({ result }: { result: SignalPanelResult }) {
+  const ms = result.intervals.filter((x) => x.kind === 'milestone');
+  const sw = result.intervals.filter((x) => x.kind === 'switch');
+  const ps = result.intervals.filter((x) => x.kind === 'param');
+  const others = result.skipped.filter((x) => !isDisplayOnlyObs(x.id));
+  const otherSkips = [...new Set(others.map((x) => x.reason))];
+  return (
+    <>
+      {result.lowEss && <Hint>有效样本只剩约 {formatNumber(result.ess, 2)} 条候选世界线，区间可能偏窄、不稳；再来几组读数会好一些。</Hint>}
+      <div class="sig-sec">
+        <h4 class="sig-sec__title">关键里程碑</h4>
+        <IntervalRows items={ms} />
+      </div>
+      <div class="sig-sec">
+        <h4 class="sig-sec__title">世界线情景</h4>
+        <IntervalRows items={sw} />
+      </div>
+      <Disclosure summary={`隐藏参数（${ps.length} 个）`}>
+        <p class="fineprint">中间的数是中位；字母是证据等级。</p>
+        <IntervalRows items={ps} />
+      </Disclosure>
+      {others.length > 0 && <p class="fineprint">有 {others.length} 个读数没有用上：{otherSkips.join('；')}。</p>}
+    </>
+  );
+}
+
+export interface SignalPanelProps {
+  /** 最近的读数，最新的在前（selectWorldTab）。 */
+  readings: SignalReadingView[];
+  readingCount: number;
+  noiseMultiplier: number;
+}
+
+export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalPanelProps) {
+  const input = useGame(signalPanelInput);
+  const snap = useSignalPanel(input ? input.seed : null, input ? input.readings : null);
+  const latest = readings[0];
+  const older = readings.slice(1);
+  return (
+    <Card title="信号面板" subtitle={`每个季度一组带噪声的公开读数。面板对几百条候选世界线按读数加权，给出隐藏参数和关键里程碑的 ${INTERVAL_PCT}% 区间；读数越多，区间越窄。`} level={3}>
+      <StatusLine snap={snap} readingCount={readingCount} />
+      {snap.shown && <ResultBlock result={snap.shown.result} />}
+      <div class="sig-sec">
+        <h4 class="sig-sec__title">{latest ? `最新读数（${latest.dateText}）` : '季度读数'}</h4>
+        {latest ? (
+          <ValueList label="最新一组读数">
+            {latest.values.map((x) => (
+              <ValueRow key={x.kind} label={x.label} text={formatReading(x)} detail={DISPLAY_ONLY.has(x.kind) ? '只显示，不进推断' : undefined} />
+            ))}
+          </ValueList>
+        ) : (
+          <p class="fineprint">还没有读数：每个季度末出一组（时间跨度、翻倍天数、研发提速、AI 服务收入、AI 用电、算力租金、机器人出货量）。</p>
+        )}
+        {older.length > 0 && (
+          <Disclosure summary={`更早的读数（${older.length} 组）`}>
+            <ul class="sig-readings">
+              {older.map((r) => (
+                <li class="sig-reading" key={r.day}>
+                  <span class="sig-reading__date">{r.dateText}</span>
+                  <ReadingGrid r={r} />
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        )}
+        {readingCount > readings.length && <p class="fineprint">一共 {readingCount} 组读数，这里列最近 {readings.length} 组；推断用的是全部读数。</p>}
+        {noiseMultiplier < 1 && <p class="fineprint">读数噪声是现实里的 {formatPct(noiseMultiplier)}：科技与 Neuralink 让新读数更准。</p>}
+      </div>
+      <p class="fineprint">区间来自这局游戏的候选世界线，是情景分布，不是对现实的预测，也不构成投资建议。</p>
+    </Card>
+  );
+}

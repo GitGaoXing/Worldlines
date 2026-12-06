@@ -18,7 +18,9 @@
   display: grid; gap: 0;
 }
 
-.game__main { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-rows: auto 1fr; }
+/* position: relative 让内容区成为绝对定位后代（读屏用的 .sr-only 等）的包含块：它们随内容区一起被裁剪，
+   不会把整个文档撑高（否则文档能整体滚动，状态栏会被滚出屏幕）。 */
+.game__main { position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-rows: auto 1fr; }
 .game__scene {
   position: relative; height: 15dvh; min-height: 88px; max-height: 150px;
   display: grid; place-items: center; overflow: hidden;
@@ -288,3 +290,138 @@
   .spec__fill { transition: none; }
 }
 
+
+/* ======================================================================
+   M3 第二波：数据页签、预测题、监督与委托、离线报告
+   ====================================================================== */
+
+/* ---- 数据页签：历史曲线 */
+.charts { display: grid; gap: var(--sp-3); }
+.chart-row { display: grid; gap: 2px; min-width: 0; }
+.chart-row__title { font-size: var(--fs-sm); font-weight: var(--fw-medium); display: flex; align-items: center; gap: var(--sp-2); }
+.chart-row__tag { font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); }
+.spark__ends span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- 数据页签：预测题记录 */
+.fq-list { list-style: none; display: grid; }
+.fq { display: grid; gap: 6px; padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.fq:first-child { border-top: 0; }
+.fq__text { font-size: var(--fs-sm); line-height: 1.55; }
+.fq__facts, .fq__sum { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px var(--sp-3); font-size: var(--fs-xs); }
+.fq__sum { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-bottom: var(--sp-2); }
+.fq__facts > div, .fq__sum > div { display: flex; flex-wrap: wrap; gap: 0 var(--sp-2); min-width: 0; }
+.fq__facts dt, .fq__sum dt { color: var(--text-2); }
+.fq__facts dd, .fq__sum dd { color: var(--text-1); font-weight: var(--fw-medium); min-width: 0; }
+.fq__sum dd { font-size: var(--fs-md); flex-basis: 100%; }
+.fq dd.is-good, .fq__sum dd.is-good { color: var(--good); }
+.fq dd.is-bad, .fq__sum dd.is-bad { color: var(--critical); }
+
+/* ---- 预测题弹层的作答区 */
+.forecast { display: grid; gap: var(--sp-3); min-width: 0; }
+.forecast__q { display: grid; gap: 4px; }
+.forecast__text { font-size: var(--fs-md); line-height: 1.6; font-weight: var(--fw-medium); }
+.forecast__when { font-size: var(--fs-xs); color: var(--text-2); }
+.forecast__preview { font-size: var(--fs-xs); color: var(--text-2); }
+.forecast__confirm { width: 100%; }
+.forecast__rules { font-size: var(--fs-sm); line-height: 1.55; color: var(--text-2); }
+
+/* ---- 状态栏的监督占用 */
+.hud__oversight.is-warn dd { color: var(--warn); font-weight: var(--fw-bold); }
+.hud__oversight.is-danger dt, .hud__oversight.is-danger dd { color: var(--critical); font-weight: var(--fw-bold); }
+
+/* ---- 委托与监督 */
+.deleg-list { list-style: none; display: grid; }
+.deleg { display: grid; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.deleg__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.deleg__name { font-size: var(--fs-md); font-weight: var(--fw-bold); min-width: 0; }
+.deleg__now { font-size: var(--fs-xs); color: var(--text-2); }
+.deleg__opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.deleg__opt {
+  min-height: var(--touch); display: grid; align-content: center; justify-items: center; gap: 2px; padding: 4px 2px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface-2); color: var(--text-1);
+  min-width: 0; text-align: center;
+}
+.deleg__opt:disabled { opacity: 0.45; }
+.deleg__opt.is-on { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 18%, var(--surface-1)); font-weight: var(--fw-bold); }
+.deleg__opt.is-over { border-style: dashed; border-color: var(--warn); }
+.deleg__opt-name { font-size: var(--fs-xs); line-height: 1.25; }
+.deleg__opt-slots { font-size: var(--fs-xs); color: var(--text-2); }
+.deleg__warn { color: var(--warn); }
+
+/* ---- 离线报告 */
+.offline__ok { width: 100%; }
+
+
+/* ======================================================================
+   M3 第二波：研究页签（队列、科技树）、世界页签（市场、信号面板）
+   ====================================================================== */
+
+/* ---- 研究队列 */
+.rq-list, .tech-list, .mkt-list, .sig-readings { list-style: none; display: grid; gap: 0; }
+.rq, .tech, .mkt, .sig-reading { display: grid; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.rq:first-child, .tech:first-child, .mkt:first-child, .sig-reading:first-child { border-top: 0; padding-top: 0; }
+.rq__head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.rq__pos {
+  flex: none; width: 1.6em; height: 1.6em; display: grid; place-items: center; border-radius: 50%;
+  background: var(--surface-3); color: var(--text-2); font-size: var(--fs-xs); font-weight: var(--fw-bold);
+}
+.rq__name { flex: 1 1 8em; min-width: 0; font-size: var(--fs-md); font-weight: var(--fw-bold); overflow-wrap: anywhere; }
+.rq__branch { display: block; font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); }
+.rq.is-active .rq__pos { background: color-mix(in oklab, var(--accent) 30%, var(--surface-1)); color: var(--text-1); }
+.rq__eta { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
+.rq__btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.rq__btns .btn { flex: 1 1 4.5em; min-width: 0; }
+
+/* ---- 科技树 */
+.tech__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.tech__name { flex: 1 1 8em; min-width: 0; font-size: var(--fs-md); font-weight: var(--fw-bold); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.tech__detail { font-size: var(--fs-sm); line-height: 1.55; color: var(--text-1); }
+.tech__meta, .tech__pre, .tech__unlock, .tech__why { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.tech__why { color: var(--warn); }
+.tech__unlock { color: var(--accent); }
+.tech--done .tech__name { color: var(--text-2); }
+.tech--locked { opacity: 0.72; }
+.tech .action { width: 100%; }
+.tech .action .btn { width: 100%; }
+
+/* ---- 六个市场 */
+.mkt__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.mkt__name { flex: 1 1 8em; min-width: 0; font-size: var(--fs-md); font-weight: var(--fw-bold); overflow-wrap: anywhere; }
+.mkt--phys .vrow__value { color: var(--text-2); }
+
+/* ---- 信号面板 */
+.sig-sec { display: grid; gap: var(--sp-2); min-width: 0; }
+.sig-sec__title { font-size: var(--fs-md); font-weight: var(--fw-bold); }
+.sig-status { display: flex; align-items: flex-start; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); min-width: 0; }
+.sig-status > span { min-width: 0; overflow-wrap: anywhere; }
+.sig-status.is-busy { color: var(--text-1); }
+.sig-status__dot {
+  flex: none; width: 10px; height: 10px; margin-top: 0.4em; border-radius: 50%;
+  background: var(--accent); animation: sig-pulse 1.4s var(--ease) infinite;
+}
+@keyframes sig-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+.sig-param { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.sig-reading__date { font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text-2); }
+.sig-grid { display: grid; gap: 2px; font-size: var(--fs-xs); }
+.sig-grid__row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
+.sig-grid dt { color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
+.sig-grid dd { text-align: right; color: var(--text-1); min-width: 0; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sig-status__dot { animation: none; opacity: 0.8; }
+}
+
+/* ---- 决策弹层的「先看看再决定」与收起后浮在底部的「回去决定」 */
+.decision__peek { width: 100%; }
+.decision__peek-note { text-align: center; }
+/* 一条实底的横条，紧贴在页签栏上方（底色、分隔线与页签栏相同），下面的内容不会透出来 */
+.peek-bar {
+  position: fixed; z-index: 5; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+  display: grid; justify-items: center; gap: 4px;
+  padding: var(--sp-2) max(var(--sp-3), var(--safe-right)) var(--sp-2) max(var(--sp-3), var(--safe-left));
+  border-top: 1px solid var(--border); background: var(--surface-1);
+}
+.peek-bar .peek-bar__btn { justify-self: center; width: 100%; max-width: 20em; }
+/* 横条盖住内容区底部一截：收起期间内容区底部多留出横条的高度，最后一张卡也能滚到横条上方 */
+body:has(.peek-bar) .game__panel { padding-bottom: calc(var(--sp-5) + var(--touch) + 2 * var(--sp-2) + 2em); }
+.peek-bar__note { font-size: var(--fs-xs); color: var(--text-2); text-align: center; min-width: 0; }

@@ -4,7 +4,9 @@
 // 不碰本切片——lastRunDay 由 dispatcher 调本文件的 markDelegationRun 写）。
 // 读：tech（techBonus(s, 'oversightSlots')、techEffect(s, 'alignmentRiskRate' | 'safetyResearch')、techUnlocked(s, 'dispatcher' |
 //     'autoResearch' | 'neuralinkL2…4')）、companies.neuralink.level、research.playerResearchMultiplier（Grok 对玩家研究人力的
-//     放大倍数，tech 的研究速度用同一个数）、world.state.ms.AR、finance.revenue（事故损失按营收折算）。
+//     全部放大倍数 m_full，“研发放大倍数”）与 research.autoResearchMultiplier（委托一档拿到多少）、world.state.ms.AR、
+//     finance.revenue（事故损失按营收折算）。
+// 反过来，research.effectiveResearchMultiplier 只读本切片的 delegations.autoResearch 与 researchThrottle（不写）。
 // 写：state.oversight；花钱只通过 economy.trySpend / trySpendExact（治理团队、安全研究、事故损失、审计都记 'opex'，SpaceX 付；
 //     合并后自动走集团池）；信誉只通过 projects.adjustCredibility；开决策只通过 events.openDecision（'alignmentIncident'）；
 //     日志只通过 events.logEvent（kind 'oversight'）。
@@ -15,10 +17,14 @@
 //   治理团队 = governanceFundedPerYear（当天实际花到的年化预算）/ 10 亿 × GOVERNANCE_SLOTS_PER_BUSD_YEAR。
 //   Neuralink 等级 = companies.neuralink.level 与科技解锁 neuralinkL2…4 里高的那个（开局 1 级：3 + 1 = 4 格）。
 // 【占用（格）】每个已委托的业务域占 DELEGATION_SLOTS_BY_AUTONOMY[自主程度]（0.5 / 1 / 2）。“自动研究”域另乘：
-//   限速 researchThrottle（0–1，按比例少占）× 负荷倍数 autoResearchLoadFactor：越过研发自动化（世界层 AR 里程碑已记录，
-//   或玩家 Grok 的放大倍数 m 已到研发自动化那一点 AMDAHL_AT_AR ≈ 333）以后 = max(1, m / AMDAHL_AT_AR)^AUTORESEARCH_LOAD_EXP，
-//   之前 = 1。m 在玩家自己越过研发自动化之前到不了 333，所以落后前沿时世界层先到 AR 也不放大；之后每个量级的能力 m 约 ×10，
-//   占用约 ×√10——这是容量最紧的时候，限速可以腾出容量。
+//   限速 researchThrottle（0–1，按比例少占）× 负荷倍数 autoResearchLoadFactor = max(1, m_deleg / AMDAHL_AT_AR)^AUTORESEARCH_LOAD_EXP，
+//   m_deleg = research.autoResearchMultiplier(m_full, 自主程度, 1)：这一档委托拿到的放大倍数（限速之前）。研发自动化之前
+//   m_full ≤ AMDAHL_AT_AR ≈ 333，m_deleg = m_full，倍数为 1（落后前沿时世界层先到 AR 也不放大）；之后完全自主每个量级的能力
+//   m 约 ×10、占用约 ×√10，低档拿得少、涨得也慢——这是容量最紧的时候，降档或限速可以腾出容量。
+//   pastResearchAutomation（世界层 AR 里程碑已记录，或 m_full 已到 AMDAHL_AT_AR）给界面和默认策略判断“越过研发自动化”。
+// 【限速与委托给研究的效果】在 research.effectiveResearchMultiplier（Grok 自己的研究和 tech 的科技树共用）：越过研发自动化以后
+//   超出的那部分提速按 AUTORESEARCH_SHARE_BY_AUTONOMY[自主程度] × 限速 按数量级取用；没委托就拿不到。研发自动化之前委托与否、
+//   限速多少，研究速度都一样（那时没有自动研究的提速可收），限速只少占格。
 // 【对齐风险】按日累积（每天加周速率的 1/7，玩家在一周之内收放委托也躲不开）：
 //   risk += max(0, 占用 − 容量) × ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK × techEffect('alignmentRiskRate') / 7
 //   risk −= safetyFundedPerYear / 10 亿 × ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK × techEffect('safetyResearch') / 7
@@ -31,10 +37,13 @@
 // 【失控】风险 ≥ ALIGNMENT_LOSS_RISK 时置 lostControl = true、lostControlDay，记日志（标志永久；失控结局是 M5 的事），之后不再开事故决策。
 // 【决策】'alignmentIncident'（ref = 出事的业务域）→ resolveOversightDecision：收回这项委托 / 紧急审计并扩编治理团队 /
 //   给自动研究限速（委托了自动研究且限速高于 INCIDENT_THROTTLE_TO 时才有）/ 照旧运行。默认：有出事的域就收回，否则照旧。
-// 【行动】setDelegation（委托或收回一个业务域，设自主程度；没解锁 dispatcher 时拒绝；autoResearch 域另需 autoResearch 标志）、
-//   setOversightBudget（治理团队与安全研究的年预算）、setResearchThrottle（自动研究限速，0–1）。融资和决策事件永远归玩家，不是业务域。
-// 【限速给研究的代价】throttledResearchMultiplier(s, m) = 1 + (m − 1) × 限速（限速 1 时原样返回 m）：tech / research 用它给
-//   Grok 的研究放大倍数打折（tech.techResearchSpeed 里写的是同一条式子）。
+// 【行动】setDelegation（委托或收回一个业务域，设自主程度；没解锁 dispatcher 时拒绝；autoResearch 域另需 autoResearch 标志；
+//   还没开放的域拒绝委托，见 domainUnavailableReason：M3 的“算力分配”域函数还是空的，委托它只占格，所以不开放；收回总是允许，
+//   旧存档里已经委托的照常占格，直到收回）、setOversightBudget（治理团队与安全研究的年预算）、setResearchThrottle（自动研究限速，0–1）。
+//   融资和决策事件永远归玩家，不是业务域。
+// 【给默认策略和界面的查询】capacityWithGovernance（治理预算换成某个数时的容量）、governanceBudgetForCapacity（容量要到某个
+//   格数时的治理预算）、autoResearchSlots / domainSlotsAt（按某一档委托时占几格）、auditCostUsd 与 governedRevenuePerYear
+//   （审计费与营收基数，policy.ts 不另写一份）。
 //
 // 【调度员的业务域】DELEGATION_DOMAINS（下面）。每个域的“代做”是 policy.ts 里按域拆出的纯函数（DOMAIN_POLICIES），
 // 只允许发出 DOMAIN_ACTION_TYPES 里列的行动类型（dispatcher.ts 强制）。
@@ -53,7 +62,7 @@ import { formatUsdZh, trySpend, trySpendExact } from './economy';
 import { logEvent, openDecision } from './events';
 import { adjustCredibility } from './projects';
 import { uniform } from './random';
-import { playerResearchMultiplier } from './research';
+import { autoResearchMultiplier, playerResearchMultiplier } from './research';
 import { techBonus, techEffect, techUnlocked } from './tech';
 import type { ActionResult, OversightAction } from './actions';
 import type { ActionType } from './actions';
@@ -67,6 +76,19 @@ export type DelegationDomain = (typeof DELEGATION_DOMAINS)[number];
 export const DELEGATION_DOMAIN_LABELS: Readonly<Record<DelegationDomain, string>> = {
   launchOps: '发射排程', production: '卫星与芯片的生产配置', computeAlloc: '算力分配', buildout: '扩建立项', autoResearch: '自动研究',
 };
+
+/**
+ * 还没开放、不能委托的业务域 → 界面上的原因（不带句号）。“算力分配”的域函数（policy.computeAlloc）还没有规则，
+ * 委托它只占监督格、什么都不做，所以 M3 不开放；成员留在 DELEGATION_DOMAINS 里（存档里有这个键）。
+ */
+const DOMAIN_UNAVAILABLE: Readonly<Partial<Record<DelegationDomain, string>>> = {
+  computeAlloc: '算力分配交给 Grok：这部分玩法还没做完',
+};
+
+/** 业务域还没开放时的原因；开放的域为 null。setDelegation 的校验与界面的锁定原因都读它。 */
+export function domainUnavailableReason(d: DelegationDomain): string | null {
+  return DOMAIN_UNAVAILABLE[d] ?? null;
+}
 
 /** 每个业务域的代做只允许发出这些行动（dispatcher.ts 丢掉其余的；决策回答、融资、关联交易永远不在其中）。 */
 export const DOMAIN_ACTION_TYPES: Readonly<Record<DelegationDomain, readonly ActionType[]>> = {
@@ -152,14 +174,33 @@ export function governanceSlots(s: GameState): number {
   return (s.oversight.governanceFundedPerYear / USD_PER_BUSD) * GOVERNANCE_SLOTS_PER_BUSD_YEAR;
 }
 
-/** 当前监督容量，格（见文件头公式）。 */
-export function oversightCapacity(s: GameState): number {
+/** 治理团队按 governanceUsdPerYear 花满时的监督容量，格（与 oversightCapacity 同一条式子，只换治理团队的年预算）。 */
+export function capacityWithGovernance(s: GameState, governanceUsdPerYear: number): number {
   const lv = neuralinkLevel(s);
-  const base = OVERSIGHT_FOUNDER_SLOTS + governanceSlots(s) + techBonus(s, 'oversightSlots') + (NEURALINK_OVERSIGHT_SLOTS_ADD[lv] ?? 0);
+  const gov = (governanceUsdPerYear / USD_PER_BUSD) * GOVERNANCE_SLOTS_PER_BUSD_YEAR;
+  const base = OVERSIGHT_FOUNDER_SLOTS + gov + techBonus(s, 'oversightSlots') + (NEURALINK_OVERSIGHT_SLOTS_ADD[lv] ?? 0);
   return base * (NEURALINK_OVERSIGHT_MULT[lv] ?? 1);
 }
 
-/** 研发放大倍数：Grok 对玩家研究人力的放大 m_L(G_p)（没限速；research.playerResearchMultiplier，tech 的研究速度用同一个数）。 */
+/** 当前监督容量，格（见文件头公式；治理团队按当天实际花到的预算）。 */
+export function oversightCapacity(s: GameState): number {
+  return capacityWithGovernance(s, s.oversight.governanceFundedPerYear);
+}
+
+/**
+ * 监督容量至少要到 slots 格时治理团队的年预算，美元/年（按 OVERSIGHT_BUDGET_STEP_USD 向上取整；不靠治理团队就够时为 0）。
+ * 默认策略给委托的自动研究补容量时用（capacityWithGovernance 的反函数）。
+ */
+export function governanceBudgetForCapacity(s: GameState, slots: number): number {
+  const lv = neuralinkLevel(s);
+  const other = OVERSIGHT_FOUNDER_SLOTS + techBonus(s, 'oversightSlots') + (NEURALINK_OVERSIGHT_SLOTS_ADD[lv] ?? 0);
+  const need = slots / (NEURALINK_OVERSIGHT_MULT[lv] ?? 1) - other;
+  if (!(need > 0)) return 0;
+  const usd = (need / GOVERNANCE_SLOTS_PER_BUSD_YEAR) * USD_PER_BUSD;
+  return Math.ceil(usd / OVERSIGHT_BUDGET_STEP_USD) * OVERSIGHT_BUDGET_STEP_USD;
+}
+
+/** 研发放大倍数 m_full：Grok 对玩家研究人力的全部放大 m_L(G_p)（research.playerResearchMultiplier；委托与限速之前）。 */
 export function researchAmplification(s: GameState): number {
   return playerResearchMultiplier(s, s.grok.G);
 }
@@ -169,21 +210,31 @@ export function pastResearchAutomation(s: GameState): boolean {
   return s.world.state.ms.AR !== undefined || researchAmplification(s) >= AMDAHL_AT_AR;
 }
 
-/** “自动研究”域的负荷倍数（≥ 1；见文件头）。 */
-export function autoResearchLoadFactor(s: GameState): number {
-  if (!pastResearchAutomation(s)) return 1;
-  const r = researchAmplification(s) / AMDAHL_AT_AR;
+/**
+ * “自动研究”按某一档（默认现在的档）委托时的负荷倍数（≥ 1；见文件头）：max(1, m_deleg / AMDAHL_AT_AR)^AUTORESEARCH_LOAD_EXP，
+ * m_deleg 是这一档拿到的放大倍数（限速之前）。研发自动化之前 m_deleg = m_full ≤ AMDAHL_AT_AR，倍数为 1；没委托（0 档）也是 1。
+ */
+export function autoResearchLoadFactor(s: GameState, autonomy: number = s.oversight.delegations.autoResearch.autonomy): number {
+  const r = autoResearchMultiplier(researchAmplification(s), autonomy, 1) / AMDAHL_AT_AR;
   return r > 1 ? Math.pow(r, AUTORESEARCH_LOAD_EXP) : 1;
+}
+
+/** “自动研究”按某一档委托时占几格（0 档为 0）：基准格数 × 限速 × 这一档的负荷倍数。界面预览和默认策略的选档也用它。 */
+export function autoResearchSlots(s: GameState, autonomy: number): number {
+  if (autonomy <= 0) return 0;
+  return (DELEGATION_SLOTS_BY_AUTONOMY[autonomy] ?? 0) * s.oversight.researchThrottle * autoResearchLoadFactor(s, autonomy);
+}
+
+/** 一个业务域按某一档委托时占几格（0 档为 0）：自动研究见 autoResearchSlots，其余域是基准格数。界面的各档预览也用它。 */
+export function domainSlotsAt(s: GameState, d: DelegationDomain, autonomy: number): number {
+  if (autonomy <= 0) return 0;
+  if (d === 'autoResearch') return autoResearchSlots(s, autonomy);
+  return DELEGATION_SLOTS_BY_AUTONOMY[autonomy] ?? 0;
 }
 
 /** 一个业务域现在占几格监督容量（没委托为 0）。 */
 export function domainSlots(s: GameState, d: DelegationDomain): number {
-  const o = s.oversight;
-  const a = o.delegations[d].autonomy;
-  if (a <= 0) return 0;
-  const base = DELEGATION_SLOTS_BY_AUTONOMY[a] ?? 0;
-  if (d !== 'autoResearch') return base;
-  return base * o.researchThrottle * autoResearchLoadFactor(s);
+  return domainSlotsAt(s, d, s.oversight.delegations[d].autonomy);
 }
 
 /** 当前的监督占用，格（各已委托业务域之和）。 */
@@ -196,20 +247,6 @@ export function oversightUsage(s: GameState): number {
 /** 某个业务域是否已委托（自主程度 > 0）。 */
 export function isDelegated(s: GameState, d: DelegationDomain): boolean {
   return s.oversight.delegations[d].autonomy > 0;
-}
-
-/** 自动研究限速（0–1；1 = 不限速）。 */
-export function researchThrottle(s: GameState): number {
-  return s.oversight.researchThrottle;
-}
-
-/**
- * 限速后的 Grok 研究放大倍数：m 是没限速的倍数（≥ 1），限速 t < 1 时只保留超出 1 的那部分的 t 倍：1 + (m − 1) × t。
- * t = 1 时原样返回 m（逐位不变）。tech / research 给研究速度打折时读它。
- */
-export function throttledResearchMultiplier(s: GameState, m: number): number {
-  const t = s.oversight.researchThrottle;
-  return t < 1 ? 1 + (m - 1) * t : m;
 }
 
 // ============================================================================
@@ -243,14 +280,19 @@ export interface IncidentInfo {
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 const slots = (x: number): string => x.toFixed(1);
 
-/** 事故损失与审计费的基数：SpaceX（合并后含 Tesla）平滑年化营收折成每天，美元/日。 */
-function revenuePerDay(s: GameState): number {
+/** SpaceX（合并后含 Tesla，即受管资金池）的平滑年化营收，美元/年：事故损失、审计费和默认策略的治理预算上限的基数。 */
+export function governedRevenuePerYear(s: GameState): number {
   const r = s.finance.revenue.smoothPerYear;
-  return (r.spacex + (s.finance.merged ? r.tesla : 0)) / DAYS_PER_YEAR;
+  return r.spacex + (s.finance.merged ? r.tesla : 0);
 }
 
-/** 紧急审计的费用，美元。 */
-function auditCostUsd(s: GameState): number {
+/** 事故损失与审计费的基数：governedRevenuePerYear 折成每天，美元/日。 */
+function revenuePerDay(s: GameState): number {
+  return governedRevenuePerYear(s) / DAYS_PER_YEAR;
+}
+
+/** 紧急审计的费用，美元（INCIDENT_AUDIT_REVENUE_DAYS 天的营收）。对齐事故的“紧急审计”选项和默认策略的回答都读它。 */
+export function auditCostUsd(s: GameState): number {
   return INCIDENT_AUDIT_REVENUE_DAYS * revenuePerDay(s);
 }
 
@@ -310,10 +352,12 @@ export function makeAlignmentIncidentDecision(s: GameState, info?: IncidentInfo)
       + (topUp > 0 ? `；治理团队预算每年加 ${formatUsdZh(topUp)}，补上无人看管的 ${slots(unsup)} 格。` : '。'),
   });
   if (canThrottle(s)) {
+    const to = pct(INCIDENT_THROTTLE_TO), riskDrop = pct(INCIDENT_THROTTLE_RISK_DROP);
     options.push({
       id: 'throttle', label: '给自动研究限速',
-      detail: `限速到 ${pct(INCIDENT_THROTTLE_TO)}：Grok 对研究的放大部分和自动研究的占用都按这个比例打折，对齐风险 −${pct(INCIDENT_THROTTLE_RISK_DROP)}。`
-        + '代价是研究变慢，可能被前沿甩开。',
+      detail: pastResearchAutomation(s)
+        ? `限速到 ${to}：自动研究占的监督格，和越过研发自动化以后多拿的提速（按数量级算），都只留 ${to}；对齐风险 −${riskDrop}。代价是研究变慢，可能被前沿甩开。`
+        : `限速到 ${to}：自动研究占的监督格只留 ${to}；对齐风险 −${riskDrop}。还没越过研发自动化，研究速度不受影响。`,
     });
   }
   options.push({ id: 'continue', label: '照旧运行', detail: '不做调整。无人看管的部分照常累积风险，还会再出事。' });
@@ -453,6 +497,8 @@ export function handleOversightAction(s: GameState, a: OversightAction): ActionR
   const o = s.oversight;
   switch (a.type) {
     case 'setDelegation': {
+      const closed = domainUnavailableReason(a.domain);
+      if (a.autonomy > 0 && closed !== null) return { ok: false, code: 'blocked', message: closed };
       if (a.autonomy > 0 && !techUnlocked(s, 'dispatcher')) return { ok: false, code: 'blocked', message: '还没有研究“调度员”，不能把业务交给 Grok' };
       if (a.autonomy > 0 && a.domain === 'autoResearch' && !techUnlocked(s, 'autoResearch')) return { ok: false, code: 'blocked', message: '还没有研究“自动研究”' };
       const dl = o.delegations[a.domain];

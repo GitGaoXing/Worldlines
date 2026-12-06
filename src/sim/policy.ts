@@ -27,15 +27,41 @@
 //   launchOps    发射排程     launchPlan   第 2 项的发射计划
 //   production   生产配置     satellites   第 3 项的质量配比与年产目标；chipOrders 第 5 项的芯片订单与份额
 //   buildout     扩建立项     buildout     第 4 项的立项与资金档
-//   computeAlloc 算力分配     computeAlloc M3 第一波返回空（M2 的策略不调算力三分）；第二波按六个市场的服务边际收入 vs 训练补规则
-//   autoResearch 自动研究     autoResearch M3 第一波返回空；第二波接科技树选题（至多发一个 setResearchQueue）
+//   computeAlloc 算力分配     computeAlloc 返回空（M2 的策略不调算力三分，开局服务 / 训练各半）；所以这个域在 M3 不开放委托
+//                                          （oversight.domainUnavailableReason），按市场边际收入调三分留到 M4
+//   autoResearch 自动研究     autoResearch 按当前瓶颈和阶段门槛排研究队列（至多发一个 setResearchQueue，见下）
 // ROUTINE 按 M2 默认策略原来的顺序列出这几段（发射计划 → 卫星 → 立项 → 芯片 → 算力分配 → 自动研究）。
-// - defaultPolicy = 决策回答 + 按 ROUTINE 顺序拼接各段的结果 + 融资。没有任何委托时与拆分前的 M2 策略逐项相同
-//   （拆分时在一整段阶段一的每个询问点上逐项比对过；tests/dispatcher.test.ts 守着拼接关系，tests/pacing.test.ts 守着节奏）。
-//   已委托的域由调度员在每日步进的第 0 步代做，defaultPolicy 跳过这些域，不重复做。
+// - defaultPolicy = 决策回答 + 按 ROUTINE 顺序拼接各段的结果 + 融资 + 研究支出 + 监督（预算与自动研究的委托）。没有委托时，
+//   M2 的那几段与拆分前逐项相同（拆分时在一整段阶段一的每个询问点上逐项比对过；tests/dispatcher.test.ts 守着拼接关系，
+//   tests/pacing.test.ts 守着节奏）。已委托的域由调度员在每日步进的第 0 步代做，defaultPolicy 跳过这些域，不重复做。
 // - DOMAIN_POLICIES[域](s) = 这个域的各段按 ROUTINE 里的相对顺序拼接（在同一个状态上算）。调度员（dispatcher.ts）用它，
 //   只放行 oversight.DOMAIN_ACTION_TYPES[域] 里的行动类型。调度员和自动玩家用的是同一套规则。
-// 融资（第 6 项）和决策回答（第 1 项）永远归玩家，不是业务域。
+// 决策回答（第 1 项）、融资（第 6 项）、下面两项预算和委托本身（setDelegation）永远归玩家，不是业务域（调度员不能发这些行动）。
+// 用到 defaultPolicy 的只有自动玩家（tools/simulate、测试）：界面里的局和离线推进都不跑它，所以它发的 setDelegation 改不到玩家
+// 自己的委托；调度员只跑 DOMAIN_POLICIES，那里没有委托这一项。
+//
+// 【M3 第二波：跟上新系统】阈值在 balance.ts 的「M3 第二波：默认策略跟上新系统」小节。
+// - 自动研究（autoResearch 域）：候选 = 研究承载、没锁定、所属阶段 ≤ 当前阶段、没做完、前置都已完成或也在候选里的节点。
+//   排序先看“需求”：有无人看管的委托（或对齐风险还没回到 0）→ 安全；正在卡的那一环（发射 / 电力 / 芯片 / 资金）；阶段门槛
+//   在等什么（复飞、加注 → 发射；产线、造星 → 在轨）；然后是固定的兜底顺序（发射、在轨、资金、电力、Grok、芯片、安全）。
+//   每种需求有一张能缓解它的效果键表（RESEARCH_NEED_KEYS，按优先级），节点按“最靠前的需求 → 键在表里的名次 → 每人年的效果
+//   强度”排，前置排在依赖它的节点前面，取前 TECH_QUEUE_MAX 个。例如卡发射时：发射台快速周转 → 可靠度研究 → 太阳翼 / 散热板
+//   （同样的功率少发射质量）。没有效果的路线节点排最后（有空余研究力时才轮到）。做到一半的节点排在最前，做完再换
+//   （瓶颈来回切换时不让研究量散落在几个半成品上）。
+// - 研究支出（玩家的预算）：平时维持开局水平；研发自动化（AR）宣布以后乘 WM_AR_SURGE_MULT（与 AR 决策选“加大训练投入”一致）；
+//   现金少而钱紧时降到 POLICY_RESEARCH_TIGHT_SHARE 倍，钱不紧了再恢复；当前阶段的科技树做完（排不出队列）时降到
+//   POLICY_RESEARCH_IDLE_SHARE 倍的维持水平（同一笔钱还养着 Grok 自己的研究，所以不停掉），下一个阶段开放新节点后恢复。
+// - 监督（玩家的预算与委托，oversight 一段）：
+//   · 自动研究的委托（autoResearchPlan）：解锁“调度员”和“自动研究”、而且越过研发自动化（oversight.pastResearchAutomation）
+//     以后才委托——之前委托拿不到提速，只占格。档位从完全自主往下找，取第一个“占用 × (1 + POLICY_AUTORESEARCH_HEADROOM) 放得进
+//     容量”的档；容量不够时给治理团队补预算（最多到受管资金池平滑年营收的 POLICY_GOVERNANCE_MAX_REVENUE_SHARE），现金少而钱紧时
+//     不补、只在现有容量里选，补不起就降档，一档都放不下就收回。对齐风险已到事故线时不新委托。其余业务域一概不委托、也不收回；
+//     越过研发自动化之前也不碰自动研究的现状。读的都是监督面板上显示的数（各档占几格、是否越过研发自动化、容量构成）。
+//   · 预算：有业务域委托出去（含这次要委托的自动研究）或风险不为 0 时，治理团队与安全研究的年预算补到 POLICY_GOVERNANCE_USD_PER_YEAR /
+//     POLICY_SAFETY_USD_PER_YEAR，治理团队再补到自动研究要的数（只往上补）。没有委托、风险为 0 时不花这笔钱：没有委托，风险不会涨。
+//     安全研究让出过事留下的风险慢慢回到 0。
+// - 新决策：年终预测题用 answerForecast 填概率（forecastProbability：参考世界线的里程碑日期，按时间跨度读数的超前量平移，
+//   只读公开读数和先验中位数，不读世界线参数，不跑信号面板）；监管裁决、世界里程碑、对齐事故的理由写在 answerFor 的各分支里。
 
 import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
@@ -44,9 +70,16 @@ import {
   POLICY_MAX_CONCURRENT_DC, POLICY_MAX_CONCURRENT_PADS, POLICY_ORDER_HYSTERESIS, POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS, POLICY_RELEASE_MIN_STEP_OOM,
   POLICY_RUSH_CRITICAL, POLICY_SAT_PLAN_YEARS, POLICY_SAT_PLAN_YEARS_RICH, POLICY_CASH_RICH_UTIL, POLICY_RICH_EXTRA_CONCURRENT, POLICY_SPLIT_HYSTERESIS, REFUEL_MISSION_FLIGHTS, SAT_BUS_MASS_SHARE,
   SAT_MIN_SHARE, type ProjectTemplateId,
+  ALIGNMENT_INCIDENT_RISK, GROK_RESEARCH_USD_PER_YEAR_START, POLICY_AUTORESEARCH_HEADROOM, POLICY_FORECAST_LOG_SCALE, POLICY_FORECAST_MIN_YEARS,
+  POLICY_FORECAST_P_RANGE, POLICY_FORECAST_READINGS, POLICY_FORECAST_REF_YEARS, POLICY_GOVERNANCE_MAX_REVENUE_SHARE, POLICY_GOVERNANCE_USD_PER_YEAR,
+  POLICY_RESEARCH_IDLE_SHARE, POLICY_RESEARCH_SPEND_HYSTERESIS, POLICY_RESEARCH_TIGHT_SHARE, POLICY_SAFETY_USD_PER_YEAR,
+  TECH_QUEUE_MAX, WM_AR_SURGE_MULT,
 } from '../data/balance';
+import { MEDIAN, STEPS_PER_YEAR, T0, sampleParams, type WorldParams } from '../data/priors';
+import { TECH_NODES, type TechBonusKey, type TechEffectKey, type TechNodeDef } from '../data/tech';
 import type { Action } from './actions';
-import { analyzeBottleneck } from './bottleneck';
+import { analyzeBottleneck, phaseWait, type PhaseWaitKey } from './bottleneck';
+import { dayToYear } from './calendar';
 import { purchaseCapacityWPerYear } from './chips';
 import { leaseRaiseTerms, spotBaseUsdPerWYear } from './compute';
 import {
@@ -58,8 +91,15 @@ import { isMergerReview } from './companies';
 import { padFaaCap, padTurnaroundDays, starshipFlightsPerYearCap } from './launch';
 import { currentSatTech, satSpec, specEffectiveW, type SatDesign } from './orbital';
 import type { Project } from './projects';
+import { createRng } from './rng';
+import type { ForecastQuestion } from './signals';
 import type { GameState } from './state';
-import { isDelegated, type DelegationDomain } from './oversight';
+import { techResearchable, techUnlocked } from './tech';
+import { horizonHours, initWorld, stepWorldInPlace, type MilestoneKey, type MilestoneRecord } from './world';
+import {
+  DELEGATION_DOMAINS, MAX_AUTONOMY, auditCostUsd, autoResearchSlots, capacityWithGovernance, domainSlots, governanceBudgetForCapacity,
+  governedRevenuePerYear, isDelegated, oversightUsage, pastResearchAutomation, type Autonomy, type DelegationDomain,
+} from './oversight';
 
 export type Policy = (s: Readonly<GameState>) => Action[];
 
@@ -186,9 +226,139 @@ function answerFor(v: View, d: Decision): string {
       if (g.releaseDueDay !== null) return pick('release');
       return g.G - g.Grel < POLICY_RELEASE_MIN_STEP_OOM ? pick('trainMore') : pick('release');
     }
+    case 'regulatory':
+      // 监管裁决：合规投入。减速期里它直接让你自己的减速提前约半年结束（研发和扩建都减半，阶段一的项目全在关键路径上），还涨信誉；
+      // 钱不够时按比例付，不会透支。游说是一半把握让减速轻 0.2：减速平均 2 年（先验 1–3 年）时期望收益不如提前半年，失败还掉信誉；
+      // 硬顶的罚款和信誉损失更大。不在减速期（研发自动化之后的审计听证）时，合规是唯一不掉信誉的选项。
+      return pick('comply');
+    case 'worldMilestone': {
+      const quiet = v.cashTight && v.cashLow;
+      switch (d.ref) {
+        case 'AR':
+          // 研发自动化：AI 开始主导 AI 研究，研究投入的回报变大（Grok 追前沿、科技树都更快）→ 加大训练投入；默认策略委托自动研究时
+          // 按容量选档、给治理团队补预算，占用不超容量，对齐风险涨不起来，用不着加大安全研究。现金少而钱紧时照常，钱留给关键路径。
+          // 研究支出的日常规则（researchSpend）在 AR 之后也按同样的倍数走，两边一致：当前阶段的科技树已经做完时那条规则只给维持水平，
+          // 这里也就不加码（否则下一个询问日就被撤回）。
+          return quiet || desiredResearchQueue(v).length === 0 ? pick('steady') : pick('surge');
+        case 'AGI':
+          // AGI 公开发布：信誉 +3，代价是监管减速期间的倍数再降 0.1。监管减速在临近研发自动化时触发（先验），到 AGI 时要么正在减速、
+          // 要么已经过去或不会来；正在减速时低调，否则公开发布（白拿信誉）。
+          return regulationOngoing(s) ? pick('steady') : pick('announce');
+        case 'ROB':
+          // 通用机器人门槛：Optimus 年产百万台是阶段二的门槛，提前布局（30 亿，信誉 +2）走在关键路径上；现金少而钱紧时观望。
+          return quiet ? pick('wait') : pick('early');
+        default:
+          return d.defaultOptionId;
+      }
+    }
+    case 'alignmentIncident':
+      // 对齐事故：出事的域收回人工（风险 −10%，不花钱；默认策略自己只委托自动研究，被收回后等风险回到事故线以下再按容量重新选档）。
+      // 没有可收回的域时，现金够付审计费而且钱不紧就紧急审计（风险 −10%，无人看管的格数由治理团队补上），否则照旧（审计费是一周的营收）。
+      if (has('revoke')) return 'revoke';
+      if (has('expand') && !(v.cashTight && v.cashLow) && v.cash >= auditCostUsd(s)) return 'expand';
+      return pick('continue');
+    case 'forecastQuestion':
+      // 预测题用 answerForecast 回答（answerAction）；找不到题目时才走到这里，选“不作答”。
+      return d.defaultOptionId;
     default:
       return d.defaultOptionId;
   }
+}
+
+/** 监管减速正在进行：减速开始的日志已经出过、结束的日志还没出（events.announced 是给玩家看过的记录）。 */
+function regulationOngoing(s: GameState): boolean {
+  const a = s.events.announced;
+  return a.includes('gov') && !a.includes('govEnd');
+}
+
+/** 待决决策的回答：预测题填概率（answerForecast），其余选一个选项（answerDecision）。 */
+function answerAction(v: View, d: Decision): Action {
+  if (d.kind === 'forecastQuestion') {
+    const q = v.s.signals.questions.find((x) => x.id === d.ref);
+    if (q) return { type: 'answerForecast', decisionId: d.id, probability: forecastProbability(v.s, q) };
+  }
+  return { type: 'answerDecision', decisionId: d.id, optionId: answerFor(v, d) };
+}
+
+// ============================================================================
+// 年终预测题的概率（只读公开读数和先验中位数）
+// ============================================================================
+
+/** 参考世界线（先验中位参数）：每周的前沿时间跨度（log10 小时）和里程碑日期。第一次用到时算一次（纯函数的缓存）。 */
+interface ReferenceTrack {
+  t: number[];
+  log10H: number[];
+  ms: MilestoneRecord;
+  tEnd: number;
+}
+
+let REFERENCE_TRACK: ReferenceTrack | null = null;
+
+function referenceTrack(): ReferenceTrack {
+  if (REFERENCE_TRACK !== null) return REFERENCE_TRACK;
+  // 与 createInitialState 的 'reference' 同一组中位参数（寒冬、监管关着，子参数抽到什么都不影响；写法同 markets.ts 的校准）。
+  const p = sampleParams(createRng(1), MEDIAN as Partial<WorldParams>);
+  const w = initWorld(p);
+  const n = Math.ceil(POLICY_FORECAST_REF_YEARS * STEPS_PER_YEAR);
+  const t: number[] = [], log10H: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const d = stepWorldInPlace(w, p);   // d 是这一周开始时的读数（与游戏里同一时刻的 world.reading 相同）
+    t.push(d.t);
+    log10H.push(Math.log10(horizonHours(p, d.G)));
+  }
+  REFERENCE_TRACK = { t, log10H, ms: { ...w.ms }, tEnd: T0 + POLICY_FORECAST_REF_YEARS };
+  return REFERENCE_TRACK;
+}
+
+/** 参考世界线上时间跨度到达 10^x 小时的时刻，小数年（两端之外按端点的斜率外推）。参考世界线的时间跨度单调增。 */
+function referenceTimeAtLog10H(tr: ReferenceTrack, x: number): number {
+  const h = tr.log10H, t = tr.t, n = h.length;
+  const slope = (i: number, j: number): number => Math.max(1e-9, (h[j] - h[i]) / (t[j] - t[i]));
+  if (x <= h[0]) return t[0] - (h[0] - x) / slope(0, 1);
+  if (x >= h[n - 1]) return t[n - 1] + (x - h[n - 1]) / slope(n - 2, n - 1);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (h[mid] <= x) lo = mid; else hi = mid;
+  }
+  const dh = h[hi] - h[lo];
+  return dh > 0 ? t[lo] + ((t[hi] - t[lo]) * (x - h[lo])) / dh : t[lo];
+}
+
+/**
+ * 世界比参考世界线超前多少年：最近 POLICY_FORECAST_READINGS 组时间跨度读数，每组读数在参考世界线上对应的时刻减去读数的时刻，取平均。
+ * 研发自动化发生在时间跨度到达门槛的那一刻（门槛和起点时间跨度无关），所以时间跨度读数直接量出离里程碑还有多远。没有读数时为 0。
+ */
+function horizonLeadYears(s: GameState): number {
+  const rs = s.signals.readings, tr = referenceTrack();
+  let sum = 0, n = 0;
+  for (let i = rs.length - 1; i >= 0 && n < POLICY_FORECAST_READINGS; i--) {
+    const h = rs[i].values.horizonHours;
+    if (!(h > 0)) continue;
+    sum += referenceTimeAtLog10H(tr, Math.log10(h)) - rs[i].t;
+    n++;
+  }
+  return n > 0 ? sum / n : 0;
+}
+
+/**
+ * 默认策略给一道年终预测题填的概率（0–1，按整百分点）。只用公开信息：先验中位参数组成的参考世界线上这个里程碑的日期、
+ * 季度读数里的前沿时间跨度、题目的截止时刻和今天的日期。不读世界线参数，也不跑信号面板。
+ *   预计剩余时间 τ = max(POLICY_FORECAST_MIN_YEARS, 参考日期 − 超前量 − 今天)；参考世界线到头还没发生的按到头那年算。
+ *   ln(实际剩余时间) ~ 逻辑斯谛(ln τ, POLICY_FORECAST_LOG_SCALE)，概率 = P(剩余时间 ≤ 截止 − 今天)。
+ * 出题时里程碑还没发生（signals 只挑没发生的），所以按“从今天起还要多久”算就是条件概率。
+ */
+export function forecastProbability(s: GameState, q: Readonly<ForecastQuestion>): number {
+  const [pLo, pHi] = POLICY_FORECAST_P_RANGE;
+  const tr = referenceTrack();
+  const now = dayToYear(s.day);
+  const window = q.deadlineT - now;
+  if (!(window > 0)) return pLo;
+  const ref = tr.ms[q.key as MilestoneKey] ?? tr.tEnd;
+  const eta = Math.max(POLICY_FORECAST_MIN_YEARS, ref - horizonLeadYears(s) - now);
+  const z = (Math.log(window) - Math.log(eta)) / POLICY_FORECAST_LOG_SCALE;
+  const p = Math.round(100 / (1 + Math.exp(-z))) / 100;
+  return p < pLo ? pLo : p > pHi ? pHi : p;
 }
 
 // ============================================================================
@@ -328,19 +498,186 @@ function chipOrders(v: View, out: Action[]): void {
 }
 
 /**
- * 算力分配（computeAlloc）：发 setComputeAllocation。M3 第一波什么都不发（M2 的默认策略不调算力三分，开局的服务 / 训练各半），
- * 所以委托这个域眼下只占监督容量。第二波在六个市场接管服务收入之后，按“服务的边际收入 vs 训练”补规则。
+ * 算力分配（computeAlloc）：发 setComputeAllocation。M3 什么都不发（M2 的默认策略不调算力三分，开局的服务 / 训练各半），
+ * 所以这个域在 M3 不开放委托（oversight.domainUnavailableReason；委托了也只是占格）。按“服务的边际收入 vs 训练”调三分的规则
+ * 留到 M4：加了会改阶段一的节奏。
  */
 function computeAlloc(_v: View, _out: Action[]): void {
-  // 第二波实现。
+  // M4 实现。
+}
+
+/** 研究要缓解的需求。 */
+type ResearchNeed = 'launch' | 'orbital' | 'power' | 'chips' | 'cash' | 'grok' | 'safety';
+
+/**
+ * 每种需求能被哪些效果键缓解（按优先级）。发射：发射台周转（多飞）→ 失败率（少停飞）→ 整星比功率（同样的功率少发射质量）；
+ * 在轨：整星比功率 → 卫星平台成本；资金：入轨成本、卫星平台成本、Starlink 容量、Grok 追赶（收入）、芯片能效（每瓦挣得多）；
+ * 安全：监督容量、风险累积速度、安全研究速度、读数噪声。芯片的瓦数没有研究能缓解（要靠 Terafab 项目），只列能效。
+ */
+const RESEARCH_NEED_KEYS: Readonly<Record<ResearchNeed, readonly (TechEffectKey | TechBonusKey)[]>> = {
+  launch: ['padTurnaround', 'launchFailure', 'satPanelWPerKg', 'satRadiatorKgPerM2', 'satComputeWPerKg'],
+  orbital: ['satPanelWPerKg', 'satRadiatorKgPerM2', 'satComputeWPerKg', 'satBusCost'],
+  power: ['selfPowerRate', 'gridQueue'],
+  chips: ['chipEfficiency'],
+  cash: ['flightCost', 'satBusCost', 'starlinkCapacity', 'grokDiffusion', 'chipEfficiency'],
+  grok: ['grokDiffusion', 'chipEfficiency'],
+  safety: ['oversightSlots', 'alignmentRiskRate', 'safetyResearch', 'signalNoise'],
+};
+/** 没有更具体的需求时的顺序：阶段一的门槛（发射、在轨）在前。 */
+const RESEARCH_NEED_FALLBACK: readonly ResearchNeed[] = ['launch', 'orbital', 'cash', 'power', 'grok', 'chips', 'safety'];
+const BINDING_NEED: Readonly<Record<GroupConstraint, ResearchNeed | null>> = {
+  cash: 'cash', chips: 'chips', power: 'power', launch: 'launch', labour: null,
+};
+const WAIT_NEED: Readonly<Record<PhaseWaitKey, ResearchNeed>> = {
+  reflightProject: 'launch', reflightFlights: 'launch', refuelProject: 'launch', refuelDemo: 'launch', satLine: 'orbital', satProduction: 'orbital',
+};
+
+/** 现在的需求，按先后：监督缺口 → 正在卡的一环 → 阶段门槛在等的 → 兜底顺序（去重）。 */
+function researchNeeds(v: View): ResearchNeed[] {
+  const s = v.s, o = s.oversight;
+  const out: ResearchNeed[] = [];
+  const add = (n: ResearchNeed | null): void => { if (n !== null && !out.includes(n)) out.push(n); };
+  if (o.unsupervisedSlots > 0 || o.risk > 0) add('safety');
+  if (v.isBinding) add(BINDING_NEED[v.binding]);
+  const w = phaseWait(s);
+  if (w !== null) add(WAIT_NEED[w.key]);
+  for (const n of RESEARCH_NEED_FALLBACK) add(n);
+  return out;
+}
+
+/** 节点的排序键：最靠前的需求的名次、键在那张表里的名次、每人年的效果强度（|ln 倍数| 或加量 ÷ 工作量）。没有相关效果为 Infinity。 */
+function researchRank(n: TechNodeDef, needs: readonly ResearchNeed[]): { need: number; key: number; strength: number } {
+  let need = Infinity, key = Infinity, strength = 0;
+  for (const e of n.effects) {
+    for (let i = 0; i < needs.length && i <= need; i++) {
+      const k = RESEARCH_NEED_KEYS[needs[i]].indexOf(e.key);
+      if (k < 0) continue;
+      const str = (e.mul !== undefined ? Math.abs(Math.log(e.mul)) : Math.abs(e.add ?? 0)) / Math.max(1, n.workPersonYears);
+      if (i < need || k < key || (k === key && str > strength)) { need = i; key = k; strength = str; }
+      break;
+    }
+  }
+  return { need, key, strength };
+}
+
+/** 正在研究的节点：现行队列里第一个可研究、已经有进度的节点（研究量就落在它身上）；没有为 null。 */
+function researchInProgress(s: GameState): TechNodeDef | null {
+  for (const id of s.tech.queue) {
+    const n = TECH_NODES.find((x) => x.id === id);
+    if (n && techResearchable(s, n)) return (s.tech.progress[id] ?? 0) > 0 ? n : null;
+  }
+  return null;
+}
+
+/** 想要的研究队列（见文件头「自动研究」）。 */
+function desiredResearchQueue(v: View): string[] {
+  const s = v.s, done = s.tech.done;
+  const cand = new Map<string, TechNodeDef>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const n of TECH_NODES) {
+      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current || done.includes(n.id)) continue;
+      if (n.prereqs.every((p) => done.includes(p) || cand.has(p))) { cand.set(n.id, n); grew = true; }
+    }
+  }
+  const needs = researchNeeds(v);
+  const ranked = [...cand.values()].map((n, i) => ({ n, i, r: researchRank(n, needs) }));
+  // 两个 Infinity 相减是 NaN（假值），自然落到下一个比较键
+  ranked.sort((a, b) => a.r.need - b.r.need || a.r.key - b.r.key || b.r.strength - a.r.strength || a.i - b.i);
+  const order: string[] = [];
+  const place = (n: TechNodeDef): void => {
+    if (order.includes(n.id)) return;
+    for (const p of n.prereqs) { const pn = cand.get(p); if (pn) place(pn); }
+    order.push(n.id);
+  };
+  // 做到一半的节点先做完再换（瓶颈来回切换时不让研究量散落在几个半成品上）
+  const cur = researchInProgress(s);
+  if (cur !== null && cand.has(cur.id)) place(cur);
+  for (const x of ranked) place(x.n);
+  return order.slice(0, TECH_QUEUE_MAX);
 }
 
 /**
- * 自动研究（autoResearch）：选研究节点，发至多一个 setResearchQueue（队列与目标一致时不发）。M3 第一波什么都不发；
- * 第二波接科技树的选题规则（读 tech 的公开状态：可研究的节点、当前队列、瓶颈）。
+ * 自动研究（autoResearch）：按当前瓶颈和阶段门槛排研究队列（见文件头），队列与目标不同才发一个 setResearchQueue。
+ * 委托了这个域时由调度员代做（同一套规则）。
  */
-function autoResearch(_v: View, _out: Action[]): void {
-  // 第二波实现。
+function autoResearch(v: View, out: Action[]): void {
+  const want = desiredResearchQueue(v);
+  const cur = v.s.tech.queue;
+  if (want.length !== cur.length || want.some((id, i) => id !== cur[i])) out.push({ type: 'setResearchQueue', queue: want });
+}
+
+/**
+ * 研究支出（玩家的预算，不是业务域）：开局水平，研发自动化宣布以后乘 WM_AR_SURGE_MULT；现金少而钱紧时降到 POLICY_RESEARCH_TIGHT_SHARE 倍，
+ * 已经降过的（现行支出不高于降后的水平）要等钱不紧了才恢复（免得每周来回改）。研发自动化那一刻还在开局水平的，不算降过。
+ * 当前阶段的科技树做完（排不出队列）时降到 POLICY_RESEARCH_IDLE_SHARE 倍的维持水平，不随研发自动化加码，也不等钱紧；
+ * 下一个阶段开放新节点后自动恢复。
+ */
+function researchSpend(v: View, out: Action[]): void {
+  const s = v.s, cur = s.grok.researchUsdPerYear;
+  const full = GROK_RESEARCH_USD_PER_YEAR_START * (s.events.announced.includes('ms:AR') ? WM_AR_SURGE_MULT : 1);
+  const cut = full * POLICY_RESEARCH_TIGHT_SHARE;
+  const wasCut = cur <= cut * (1 + POLICY_RESEARCH_SPEND_HYSTERESIS);
+  let want = v.cashTight && (v.cashLow || wasCut) ? cut : full;
+  const idle = GROK_RESEARCH_USD_PER_YEAR_START * POLICY_RESEARCH_IDLE_SHARE;
+  if (want > idle && desiredResearchQueue(v).length === 0) want = idle;
+  if (Math.abs(cur - want) > POLICY_RESEARCH_SPEND_HYSTERESIS * want) out.push({ type: 'setResearchSpend', usdPerYear: want });
+}
+
+/** 默认策略要的“自动研究”委托：档位，和为它准备的治理团队年预算（美元/年）。 */
+interface AutoResearchPlan {
+  autonomy: Autonomy;
+  governanceUsdPerYear: number;
+}
+
+/**
+ * 自动研究的委托（自动玩家自己的决定，不是业务域；见文件头「监督」）。不该管时返回 null（不碰现状）：没解锁“调度员”或“自动研究”、
+ * 还没越过研发自动化（之前委托拿不到提速，只占格），或者对齐风险已到事故线而现在没委托（有委托就可能出事，不新委托）。
+ * 档位从完全自主往下找：其余委托的占用 + 这一档的占用，乘 (1 + POLICY_AUTORESEARCH_HEADROOM)，放得进现有治理预算（至少补到下限）
+ * 的容量就选它；放不下就算要补多少治理预算（governanceBudgetForCapacity），不超过上限就补，超过就试低一档。上限：现金少而钱紧时
+ * 是现有预算（不补），否则是受管资金池平滑年营收的 POLICY_GOVERNANCE_MAX_REVENUE_SHARE（不低于现有预算）。一档都放不下就收回。
+ */
+function autoResearchPlan(v: View): AutoResearchPlan | null {
+  const s = v.s, o = s.oversight;
+  if (!techUnlocked(s, 'dispatcher') || !techUnlocked(s, 'autoResearch') || !pastResearchAutomation(s)) return null;
+  if (o.delegations.autoResearch.autonomy === 0 && o.risk >= ALIGNMENT_INCIDENT_RISK) return null;
+  const others = oversightUsage(s) - domainSlots(s, 'autoResearch');
+  const govBase = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
+  const capBase = capacityWithGovernance(s, govBase);
+  const govMax = v.cashTight && v.cashLow ? govBase : Math.max(govBase, POLICY_GOVERNANCE_MAX_REVENUE_SHARE * governedRevenuePerYear(s));
+  for (let a = MAX_AUTONOMY; a >= 1; a--) {
+    const need = (others + autoResearchSlots(s, a)) * (1 + POLICY_AUTORESEARCH_HEADROOM);
+    if (need <= capBase) return { autonomy: a as Autonomy, governanceUsdPerYear: govBase };
+    const gov = governanceBudgetForCapacity(s, need);
+    if (gov <= govMax) return { autonomy: a as Autonomy, governanceUsdPerYear: gov > govBase ? gov : govBase };
+  }
+  return { autonomy: 0, governanceUsdPerYear: govBase };
+}
+
+/**
+ * 监督（玩家的预算与自动研究的委托；见文件头「监督」）：自动研究按 autoResearchPlan 委托或改档，其余业务域一概不碰；
+ * 有业务域委托出去（含这次要委托的自动研究）或风险不为 0 时，治理团队与安全研究的年预算补到下限，治理团队再补到自动研究要的数，
+ * 只往上补；没有委托、风险为 0 时不花这笔钱。先发预算再发委托（当天的监督步进先花治理预算再算容量，委托第一天就有人看着）。
+ */
+function oversight(v: View, out: Action[]): void {
+  const s = v.s, o = s.oversight;
+  const plan = autoResearchPlan(v);
+  let delegated = plan !== null ? plan.autonomy > 0 : isDelegated(s, 'autoResearch');
+  for (let i = 0; i < DELEGATION_DOMAINS.length && !delegated; i++) {
+    const d = DELEGATION_DOMAINS[i];
+    if (d !== 'autoResearch' && isDelegated(s, d)) delegated = true;
+  }
+  if (delegated || o.risk > 0) {
+    let gov = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
+    if (plan !== null && plan.governanceUsdPerYear > gov) gov = plan.governanceUsdPerYear;
+    const safety = Math.max(o.safetyUsdPerYear, POLICY_SAFETY_USD_PER_YEAR);
+    if (gov !== o.governanceUsdPerYear || safety !== o.safetyUsdPerYear) {
+      out.push({ type: 'setOversightBudget', governanceUsdPerYear: gov, safetyUsdPerYear: safety });
+    }
+  }
+  if (plan !== null && plan.autonomy !== o.delegations.autoResearch.autonomy) {
+    out.push({ type: 'setDelegation', domain: 'autoResearch', autonomy: plan.autonomy });
+  }
 }
 
 function finance(v: View, out: Action[]): void {
@@ -394,18 +731,20 @@ const ROUTINE: readonly RoutinePart[] = [
   { domain: 'autoResearch', run: autoResearch },
 ];
 
-/** 默认策略（“合理的普通玩家”）：决策回答 + 没委托出去的各段日常操作（ROUTINE 顺序）+ 融资。 */
+/** 默认策略（“合理的普通玩家”）：决策回答 + 没委托出去的各段日常操作（ROUTINE 顺序）+ 融资 + 研究支出 + 监督（预算与自动研究的委托）。 */
 export const defaultPolicy: Policy = (s0) => {
   const s = s0 as GameState;
   const v = makeView(s);
   const out: Action[] = [];
   const d = s.events.pending;
-  if (d !== null) out.push({ type: 'answerDecision', decisionId: d.id, optionId: answerFor(v, d) });
+  if (d !== null) out.push(answerAction(v, d));
   for (let i = 0; i < ROUTINE.length; i++) {
     const r = ROUTINE[i];
     if (!isDelegated(s, r.domain)) r.run(v, out);
   }
   finance(v, out);
+  researchSpend(v, out);
+  oversight(v, out);
   return out;
 };
 

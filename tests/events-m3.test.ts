@@ -5,7 +5,7 @@ import { createInitialState, cloneState, type GameState } from '../src/sim/state
 import { advance, stepDayInPlace } from '../src/sim/tick';
 import { applyAction } from '../src/sim/actions';
 import {
-  makeRegulatoryDecision, makeWorldMilestoneDecision, openDecision, paradigmWallActive, regulatorySlowdownFactor, type DecisionKind,
+  makeRegulatoryDecision, makeWorldMilestoneDecision, openDecision, regulatorySlowdownFactor, type DecisionKind,
 } from '../src/sim/events';
 import { answerDefaultsPolicy } from '../src/sim/policy';
 import { totalCash } from '../src/sim/economy';
@@ -145,25 +145,15 @@ describe('监管减速事件：日志与监管裁决', () => {
 });
 
 describe('范式撞墙', () => {
-  it('stall > 1 且前沿到达没撞墙时的门槛：开始记日志；研发自动化发生后结束', () => {
+  it('不记日志：前沿越过“没撞墙时的门槛”G_AR / stall 的那一刻不能告诉玩家（否则泄露 stall 与 G_AR）', () => {
     const s = started(9, { stall: 2 });
-    expect(paradigmWallActive(s)).toBe(false);
     s.world.reading.G = s.world.params.G_AR / 2 + 0.01;
-    expect(paradigmWallActive(s)).toBe(true);
-    stepDayInPlace(s);
-    expect(s.events.announced).toContain('wall');
-    expect(s.events.log.some((e) => e.text.includes('范式撞墙'))).toBe(true);
-    while (s.events.pending) answer(s, s.events.pending.defaultOptionId);
-    s.world.state.ms.AR = s.world.reading.t;
-    expect(paradigmWallActive(s)).toBe(false);
-    stepDayInPlace(s);
-    expect(s.events.announced).toContain('wallEnd');
-  });
-
-  it('没有撞墙情景的世界线永远是 false', () => {
-    const s = started(10, { stall: 1 });
-    s.world.reading.G = 99;
-    expect(paradigmWallActive(s)).toBe(false);
+    for (let i = 0; i < 14; i++) {
+      while (s.events.pending) answer(s, s.events.pending.defaultOptionId);
+      stepDayInPlace(s);
+    }
+    expect(s.events.announced.some((k) => k.startsWith('wall'))).toBe(false);
+    expect(s.events.log.some((e) => e.text.includes('撞墙'))).toBe(false);
   });
 });
 

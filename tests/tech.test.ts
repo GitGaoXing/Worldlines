@@ -150,7 +150,8 @@ describe('确定性', () => {
   it('同一个种子、同一个队列，两次运行逐位相同；克隆后继续也相同', () => {
     const go = (): GameState => {
       const s = started(7);
-      applyAction(s, { type: 'setResearchQueue', queue: ['rosaFlex', 'heatPipePanel', 'pvManufacturing'] });
+      // 三个阶段一的节点（heatPipePanel 已挪到阶段二，排进来在阶段一不会推进）
+      applyAction(s, { type: 'setResearchQueue', queue: ['rosaFlex', 'v3Laser', 'pvManufacturing'] });
       run(s, 600);
       return s;
     };

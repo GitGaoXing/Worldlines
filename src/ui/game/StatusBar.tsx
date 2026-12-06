@@ -3,19 +3,27 @@
 
 import { SegmentedControl } from '../components/Segmented';
 import { ProgressBar } from '../components/Basics';
-import { selectPhase, selectStatusBar } from '../../sim/selectors';
+import { selectOversightBadge, selectPhase, selectStatusBar } from '../../sim/selectors';
 import { phaseName } from '../../sim/phases';
-import { formatKardashev, formatPower, formatFlops, formatUsd } from '../format';
+import { formatKardashev, formatPower, formatFlops, formatPct, formatUsd } from '../format';
 import { formatCredibility, formatDaysLeft, formatGrokGap, formatProgressPair } from './units';
 import { gameStore, useGame, useGameMeta } from './session';
 import type { Speed } from './store';
+import { OfflineReportSheet } from './OfflineReport';
 
 const SPEED_OPTIONS: { value: string; label: string }[] = [
   { value: '0', label: '暂停' }, { value: '1', label: '×1' }, { value: '4', label: '×4' }, { value: '16', label: '×16' },
 ];
 
+/** 监督格数：整数不带小数，半格写 0.5。 */
+export function formatSlots(x: number): string {
+  const r = Math.round(x * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
 export function StatusBar({ onMenu }: { onMenu: () => void }) {
   const bar = useGame(selectStatusBar);
+  const ov = useGame(selectOversightBadge);
   const meta = useGameMeta();
   if (!bar) return null;
   const blocked = bar.blockedByDecision;
@@ -23,6 +31,7 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
   const sub = blocked ? '等你拍板 · 时间已停' : meta.speed === 0 ? `${phaseName(bar.phase)} · ${bar.phaseLabel} · 已暂停` : `${phaseName(bar.phase)} · ${bar.phaseLabel}`;
 
   return (
+    <>
     <div class="hud">
       <div class="hud__row">
         <div class="hud__date">
@@ -64,7 +73,18 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
           <dd>{bar.bottleneck.isBinding || !bar.bottleneck.waitingLabel ? bar.bottleneck.label : bar.bottleneck.waitingLabel}</dd>
         </div>
       </dl>
+      {/* 监督占用：解锁调度员、有委托或有对齐风险时才出现；风险到事故阈值标红，占用超出容量或有无人看管的占用标黄 */}
+      {ov && (
+        <dl class="hud__metrics hud__metrics--1">
+          <div class={`hud__metric hud__metric--inline hud__oversight is-${ov.level}`}>
+            <dt>监督占用</dt>
+            <dd class="num">{formatSlots(ov.used)} / {formatSlots(ov.capacity)} 格{ov.risk > 0 && <span> · 对齐风险 {formatPct(ov.risk)}</span>}</dd>
+          </div>
+        </dl>
+      )}
     </div>
+    <OfflineReportSheet />
+    </>
   );
 }
 
