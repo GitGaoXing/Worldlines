@@ -60,7 +60,7 @@ import {
 } from '../data/balance';
 
 // M3 第二波：研究页签、世界页签（只在这里追加；已在上面引入的名字不再重复引入）
-import { researchLaborFromSpend, techResearchable, techResearchSpeed } from './tech';
+import { researchLaborFromSpend, techLevel, techNodeWork, techPreResearchable, techResearchable, techResearchSpeed } from './tech';
 import { TECH_BRANCHES, TECH_BRANCH_LABELS, TECH_NODES, type TechBranch, type TechFlag, type TechNodeDef } from '../data/tech';
 import { CATS, type EvidenceTier } from '../data/priors';
 import { computeGapOOM, releasedBehindOOM, softwareGapOOM } from './research';
@@ -69,7 +69,7 @@ import { regulatorySlowdownFactor } from './events';
 import { phaseName } from './phases';
 import { SIGNAL_KINDS, SIGNAL_LABELS, signalNoiseMultiplier, type SignalKind, type SignalReading } from './signals';
 import {
-  ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, GROK_RESEARCH_USD_PER_YEAR_START, MARKET_PHYS_CHANNELS, TECH_QUEUE_MAX,
+  ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, GROK_RESEARCH_USD_PER_YEAR_START, MARKET_PHYS_CHANNELS, TECH_QUEUE_MAX, TECH_REPEAT_WORK_GROWTH,
 } from '../data/balance';
 
 // M4-C：Optimus 搬进 optimus 切片后的读取路径（只换路径、不改行为）
@@ -1455,6 +1455,14 @@ export interface TechNodeView {
   queueBlocked: string | null;
   /** 完成的游戏日；没完成为 null。 */
   doneDay: number | null;
+  /** （M4-G）下一阶段的节点、现在就能投研究量（预研：做完到所属阶段才生效）。status 仍按当前阶段的规则给。 */
+  preResearchable: boolean;
+  /** （M4-G）预研做完、所属阶段还没到（效果还没生效）。 */
+  preResearched: boolean;
+  /** （M4-G）做完的级数（不可重复的节点 0 或 1）；可重复节点的等级上限与下一级工作量（人年），不可重复或做满了为 null。 */
+  level: number;
+  maxLevel: number | null;
+  nextLevelWorkPersonYears: number | null;
 }
 
 export interface TechBranchView {
@@ -1483,6 +1491,8 @@ export interface ResearchQueueItemView {
   active: boolean;
   /** 排不上的原因；排得上为 null。 */
   blockedReason: string | null;
+  /** （M4-G）下一阶段的节点（预研：做完到所属阶段才生效）。 */
+  preResearch: boolean;
 }
 
 /** 玩家 Grok 相对前沿的位置（研究页签和世界页签共用）。 */
@@ -1536,46 +1546,62 @@ export interface ResearchTabView {
   grok: GrokPositionView;
 }
 
+/** 当前这一级还剩的工作量，人年（可重复节点按下一级的工作量 tech.techNodeWork）。 */
 function remainingWork(s: GameState, n: TechNodeDef): number {
-  const left = n.workPersonYears - (s.tech.progress[n.id] ?? 0);
+  const left = techNodeWork(s, n) - (s.tech.progress[n.id] ?? 0);
   return left > 0 ? left : 0;
+}
+
+/** 可重复节点留在队列里接着做到上限：当前这一级之后各级的工作量之和，人年（没有上限的只算当前这一级）。 */
+function laterLevelsWork(s: GameState, n: TechNodeDef): number {
+  if (!n.repeatable || n.maxLevel === undefined) return 0;
+  let w = techNodeWork(s, n), sum = 0;
+  for (let lv = techLevel(s, n) + 1; lv < n.maxLevel; lv++) { w *= TECH_REPEAT_WORK_GROWTH; sum += w; }
+  return sum;
 }
 
 function techLabel(id: string): string {
   return TECH_BY_ID.get(id)?.label ?? id;
 }
 
-/** 与 tech.techResearchable 同一条规则，只是“已完成”换成给定的集合（排队模拟用）。 */
-function researchableGiven(s: GameState, n: TechNodeDef, done: ReadonlySet<string>): boolean {
-  if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current || done.has(n.id)) return false;
-  return n.prereqs.every((p) => done.has(p));
+/**
+ * 与 tech.techPreResearchable 同一条规则（M4-G：含预研下一阶段、可重复节点的下一级），只是“已完成”换成给定的集合
+ * （已完成 + 已预研 + 排队模拟里排过的），scheduled 是模拟里排过的节点（不再排第二次）。
+ */
+function researchableGiven(s: GameState, n: TechNodeDef, finished: ReadonlySet<string>, scheduled: ReadonlySet<string>): boolean {
+  if (scheduled.has(n.id)) return false;
+  if (s.tech.done.includes(n.id) || s.tech.preResearched.includes(n.id)) return techPreResearchable(s, n);
+  if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current + 1) return false;
+  return n.prereqs.every((p) => finished.has(p));
 }
 
 /** 现在的研发人力，人年/年：按研究线实际花到的钱折算（与 tech.stepTech 同式）；开局第一天之前还没花过钱，按目标支出折算。 */
 function researchLaborNow(s: GameState): number {
-  return researchLaborFromSpend(s.day > 0 ? s.grok.researchFundedPerYear : s.grok.researchUsdPerYear);
+  return researchLaborFromSpend(s.day > 0 ? s.grok.researchFundedPerYear : s.grok.researchUsdPerYear, s);
 }
 
-/** 排队模拟：各队列节点开工前要先做完的工作量（人年），和第一个开工的节点。 */
+/** 排队模拟：各队列节点开工前要先做完的工作量（人年），和第一个开工的节点。可重复节点排到时按做到上限算（它留在队列里）。 */
 function queueSchedule(s: GameState): { ahead: Map<string, number | null>; firstId: string | null } {
   const t = s.tech;
   const ahead = new Map<string, number | null>();
   for (const id of t.queue) ahead.set(id, null);
-  const done = new Set(t.done);
+  const finished = new Set([...t.done, ...t.preResearched]);
+  const scheduled = new Set<string>();
   const left = t.queue.slice();
   let work = 0;
   let firstId: string | null = null;
   for (let guard = 0; guard < t.queue.length; guard++) {
     const i = left.findIndex((id) => {
       const n = TECH_BY_ID.get(id);
-      return n !== undefined && researchableGiven(s, n, done);
+      return n !== undefined && researchableGiven(s, n, finished, scheduled);
     });
     if (i < 0) break;
     const n = TECH_BY_ID.get(left[i])!;
     if (firstId === null) firstId = n.id;
     ahead.set(n.id, work);
-    work += remainingWork(s, n);
-    done.add(n.id);
+    work += remainingWork(s, n) + laterLevelsWork(s, n);
+    finished.add(n.id);
+    scheduled.add(n.id);
     left.splice(i, 1);
   }
   return { ahead, firstId };
@@ -1583,13 +1609,13 @@ function queueSchedule(s: GameState): { ahead: Map<string, number | null>; first
 
 /**
  * 队列里排不上的节点为什么排不上。ahead 是排队模拟的结果（queueSchedule）：在队列里、而且排得上的前置不算原因
- * （它会先做完）；在队列里却也排不上的前置才写“前置还排不上”。
+ * （它会先做完）；在队列里却也排不上的前置才写“前置还排不上”。下一阶段的节点可以预研，阶段不算原因（M4-G）。
  */
 function queueWaitReason(s: GameState, n: TechNodeDef, ahead: ReadonlyMap<string, number | null>): string {
   const t = s.tech;
   const parts: string[] = [];
-  if (n.phase > s.phase.current) parts.push(`要到${phaseName(n.phase)}`);
-  const missing = n.prereqs.filter((p) => !t.done.includes(p));
+  if (n.phase > s.phase.current + 1) parts.push(`要到${phaseName(n.phase)}`);
+  const missing = n.prereqs.filter((p) => !t.done.includes(p) && !t.preResearched.includes(p));
   const notQueued = missing.filter((p) => !t.queue.includes(p));
   const proj = notQueued.filter((p) => TECH_BY_ID.get(p)?.carrier.kind === 'project');
   const res = notQueued.filter((p) => !proj.includes(p));
@@ -1615,15 +1641,19 @@ function carrierProjectStatus(s: GameState, template: ProjectTemplateId): 'none'
 function techWait(s: GameState, n: TechNodeDef): { status: TechNodeStatus; reason: string } {
   // 「这部分玩法还没做完」是状态栏已有的说法：界面文字里不写版本号（M4 之类只写在注释里）
   if (n.locked) return { status: 'locked', reason: `锁定：${phaseName(n.phase)}的节点，这部分玩法还没做完` };
-  const missing = n.prereqs.filter((p) => !s.tech.done.includes(p)).map(techLabel);
+  const t = s.tech;
+  // M4-G：预研做完的节点等所属阶段；下一阶段的节点可以预研；再往后的要等
+  if (t.preResearched.includes(n.id)) return { status: 'blocked', reason: `预研完成，到${phaseName(n.phase)}生效` };
+  const missing = n.prereqs.filter((p) => !t.done.includes(p) && !t.preResearched.includes(p)).map(techLabel);
   if (n.carrier.kind === 'project') {
     const tpl = PROJECT_TEMPLATES[n.carrier.template].label;
     const ps = carrierProjectStatus(s, n.carrier.template);
     const why = ps === 'done' ? `项目已完工，等前置完成：${missing.join('、')}` : ps === 'active' ? '项目在建，完工即完成' : '还没立项（到公司页签立项）';
     return { status: 'project', reason: `由项目「${tpl}」承载：${why}` };
   }
+  if (n.phase > s.phase.current + 1) return { status: 'blocked', reason: `要到${phaseName(n.phase)}才能研究（${phaseName(n.phase - 1)}起可以预研）` };
   const parts: string[] = [];
-  if (n.phase > s.phase.current) parts.push(`要到${phaseName(n.phase)}才能研究`);
+  if (n.phase > s.phase.current) parts.push(`${phaseName(n.phase)}的节点：现在可以预研，做完到${phaseName(n.phase)}生效`);
   if (missing.length > 0) parts.push(`前置没完成：${missing.join('、')}`);
   return { status: 'blocked', reason: `${parts.join('；')}（可以先排进队列等着）` };
 }
@@ -1637,8 +1667,10 @@ function queueChain(s: GameState, n: TechNodeDef): { adds: string[]; blocked: st
   const visit = (m: TechNodeDef): void => {
     if (seen.has(m.id)) return;
     seen.add(m.id);
-    if (t.done.includes(m.id) || t.queue.includes(m.id)) return;
+    if (t.done.includes(m.id) || t.preResearched.includes(m.id) || t.queue.includes(m.id)) return;
     if (m.locked) { if (blocked === null) blocked = `前置“${m.label}”还锁着`; return; }
+    // M4-G：最多预研下一个阶段（研究行动同样校验）
+    if (m.phase > s.phase.current + 1) { if (blocked === null) blocked = `“${m.label}”要到${phaseName(m.phase - 1)}才能预研`; return; }
     if (m.carrier.kind !== 'research') return;          // 由项目承载：等项目完工，不进队列
     for (const p of m.prereqs) { const pn = TECH_BY_ID.get(p); if (pn) visit(pn); }
     adds.push(m.id);
@@ -1650,14 +1682,21 @@ function queueChain(s: GameState, n: TechNodeDef): { adds: string[]; blocked: st
 function techNodeView(s: GameState, n: TechNodeDef): TechNodeView {
   const t = s.tech;
   const done = t.done.includes(n.id);
+  const pre = t.preResearched.includes(n.id);
   const researchable = !done && techResearchable(s, n);
   const wait = done || researchable ? null : techWait(s, n);
   const qi = t.queue.indexOf(n.id);
+  const level = techLevel(s, n);
+  const more = n.repeatable === true && (n.maxLevel === undefined || level < n.maxLevel);   // 可重复节点还能再做一级
   let queueAdds: string[] = [];
   let queueBlocked: string | null = null;
-  if (done) queueBlocked = '已完成';
-  else if (qi >= 0) queueBlocked = `已在队列第 ${qi + 1} 位`;
-  else if (n.carrier.kind !== 'research') queueBlocked = '由项目承载，不用排队';
+  if (qi >= 0) queueBlocked = `已在队列第 ${qi + 1} 位`;   // 做完的节点不在队列里（可重复节点做下一级时除外）
+  else if (pre) queueBlocked = `已预研完成，到${phaseName(n.phase)}生效`;
+  else if (done && !more) queueBlocked = n.repeatable ? `已做到最高的第 ${level} 级` : '已完成';
+  else if (done) {
+    if (t.queue.length >= TECH_QUEUE_MAX) queueBlocked = `队列最多 ${TECH_QUEUE_MAX} 项，已经排满`;
+    else queueAdds = [n.id];                        // 可重复节点：接着做下一级
+  } else if (n.carrier.kind !== 'research') queueBlocked = '由项目承载，不用排队';
   else if (n.locked) queueBlocked = '还锁着';
   else {
     const c = queueChain(s, n);
@@ -1670,9 +1709,13 @@ function techNodeView(s: GameState, n: TechNodeDef): TechNodeView {
     id: n.id, branch: n.branch, label: n.label, detail: n.detail, evidence: n.evidence, phase: n.phase,
     status: wait === null ? (done ? 'done' : 'researchable') : wait.status,
     reason: wait === null ? null : wait.reason,
-    workPersonYears: n.workPersonYears, progressPersonYears: done ? n.workPersonYears : (t.progress[n.id] ?? 0),
+    workPersonYears: n.workPersonYears,
+    progressPersonYears: (done && !more) || pre ? n.workPersonYears : (t.progress[n.id] ?? 0),
     prereqs: n.prereqs.map((p) => ({ id: p, label: techLabel(p), done: t.done.includes(p) })),
     unlocks: n.unlocks, queueIndex: qi >= 0 ? qi : null, queueAdds, queueBlocked, doneDay: t.doneDay[n.id] ?? null,
+    preResearchable: n.phase > s.phase.current && techPreResearchable(s, n), preResearched: pre,
+    level, maxLevel: n.repeatable && n.maxLevel !== undefined ? n.maxLevel : null,
+    nextLevelWorkPersonYears: more ? techNodeWork(s, n) : null,
   };
 }
 
@@ -1695,9 +1738,10 @@ export function selectResearchTab(s: GameState): ResearchTabView {
     if (!n) continue;
     const w = ahead.get(id) ?? null;
     queue.push({
-      id, label: n.label, branchLabel: TECH_BRANCH_LABELS[n.branch], workPersonYears: n.workPersonYears,
+      id, label: n.label, branchLabel: TECH_BRANCH_LABELS[n.branch], workPersonYears: techNodeWork(s, n),
       progressPersonYears: t.progress[id] ?? 0, remainingPersonYears: remainingWork(s, n), workAheadPersonYears: w,
       active: id === firstId, blockedReason: w === null ? queueWaitReason(s, n, ahead) : null,
+      preResearch: n.phase > s.phase.current,
     });
   }
   const branches: TechBranchView[] = TECH_BRANCHES.map((b) => {
@@ -1717,7 +1761,7 @@ export function selectResearchTab(s: GameState): ResearchTabView {
     spendTargetUsdPerYear: g.researchUsdPerYear, spendFundedUsdPerYear: funded, spendStartUsdPerYear: GROK_RESEARCH_USD_PER_YEAR_START,
     underfunded: s.day > 0 && g.researchUsdPerYear > 0 && funded < g.researchUsdPerYear * RESEARCH_UNDERFUNDED_RATIO,
     laborPersonYearsPerYear: researchLaborNow(s), speedPerYear: techResearchSpeed(s, researchLaborNow(s)),
-    speedAtTargetPerYear: techResearchSpeed(s, researchLaborFromSpend(g.researchUsdPerYear)),
+    speedAtTargetPerYear: techResearchSpeed(s, researchLaborFromSpend(g.researchUsdPerYear, s)),
     regulatoryFactor: regulatorySlowdownFactor(s),
     autoResearchUnlocked: techUnlocked(s, 'autoResearch'), autoResearchDelegated: s.oversight.delegations.autoResearch.autonomy > 0,
     pastResearchAutomation: pastResearchAutomation(s),
@@ -1735,7 +1779,7 @@ export interface ResearchSpendPreview {
 
 /** 研究支出改到某目标之后的研发人力与研究速度（与 tech.techResearchSpeed 同一条式子；实际花到多少还看资本计划的研究线与现金）。 */
 export function previewResearchSpend(s: GameState, usdPerYear: number): ResearchSpendPreview {
-  const labor = researchLaborFromSpend(usdPerYear > 0 ? usdPerYear : 0);
+  const labor = researchLaborFromSpend(usdPerYear > 0 ? usdPerYear : 0, s);
   const speed = techResearchSpeed(s, labor);
   const now = techResearchSpeed(s, researchLaborNow(s));
   return { laborPersonYearsPerYear: labor, speedPerYear: speed, speedRatio: now > 0 ? speed / now : null };

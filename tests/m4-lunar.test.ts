@@ -39,6 +39,8 @@ function phase3(seed = 1): GameState {
   s.phase.current = 3;
   s.phase.enteredDay[2] = 0;
   s.phase.enteredDay[3] = 0;
+  // M4-G：质量投射器、月面掩体要先研究对应节点才能立项（unlocksProject，拦截与放行见 m4-tech.test.ts）；这里只测月面机制，直接记成已完成
+  s.tech.done.push('lunarMassDriver', 'lunarShelter');
   return s;
 }
 

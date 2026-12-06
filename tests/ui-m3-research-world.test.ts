@@ -156,7 +156,8 @@ describe('研究页签：科技树', () => {
     expect(v.queue[2].blockedReason!.length).toBeGreaterThan(0);
   });
 
-  it('排得上的前置不算原因：调度员排在前面时，自动研究只因阶段不够排不上', () => {
+  // M4-G：下一阶段的节点可以预研（原为“自动研究只因阶段不够排不上”：workAhead 为 null、原因“要到阶段二”）
+  it('排得上的前置不算原因：调度员排在前面时，下一阶段的自动研究可以预研，排在调度员之后', () => {
     const s = run(0);
     const dispatcher = techNode('grokDispatcher')!, auto = techNode('autoResearch')!;
     expect(dispatcher.phase).toBe(1);
@@ -165,8 +166,9 @@ describe('研究页签：科技树', () => {
     queue(s, ['grokDispatcher', 'autoResearch']);
     const v = selectResearchTab(s);
     expect(v.queue[0].active).toBe(true);
-    expect(v.queue[1].workAheadPersonYears).toBeNull();
-    expect(v.queue[1].blockedReason).toBe('要到阶段二');
+    expect(v.queue[1].workAheadPersonYears).toBeCloseTo(v.queue[0].remainingPersonYears, 12);
+    expect(v.queue[1].blockedReason).toBeNull();
+    expect(v.queue[1].preResearch).toBe(true);
   });
 
   it('队列里全是排不上的节点时 queueIdle 为真', () => {
@@ -178,7 +180,7 @@ describe('研究页签：科技树', () => {
     expect(v.queue[0].active).toBe(false);
   });
 
-  it('当前阶段能研究的节点都做完时 phaseTreeDone 为真，差一个就为假；下一阶段的节点排进来也开不了工', () => {
+  it('当前阶段能研究的节点都做完时 phaseTreeDone 为真，差一个就为假；下一阶段的节点排进来可以预研', () => {
     const s = run(0);
     expect(selectResearchTab(s).phaseTreeDone).toBe(false);
     const missing = TECH_NODES
@@ -192,8 +194,11 @@ describe('研究页签：科技树', () => {
     queue(s, ['autoResearch']);
     const v = selectResearchTab(s);
     expect(v.phaseTreeDone).toBe(true);
-    expect(v.queueIdle).toBe(true);
-    expect(v.queue[0].blockedReason).toBe('要到阶段二');
+    // M4-G：可以预研（原为 queueIdle 为真、原因“要到阶段二”）
+    expect(v.queueIdle).toBe(false);
+    expect(v.queue[0].active).toBe(true);
+    expect(v.queue[0].preResearch).toBe(true);
+    expect(v.queue[0].blockedReason).toBeNull();
   });
 });
 

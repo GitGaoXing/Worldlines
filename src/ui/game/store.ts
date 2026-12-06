@@ -3,7 +3,8 @@
 // 纯 TypeScript，不碰 DOM，不读墙钟（墙钟只在 loop.ts）。可以在 Node 里测。
 // - 改状态只有三条路：dispatch（走 sim/actions.applyAction）、advanceByRealMs / advanceDays（走 sim/tick.stepDayInPlace）、
 //   newGame / loadState / clear（换局）。界面、调试入口、测试都用同一套方法。
-// - 流速：把现实毫秒换成游戏日 = 毫秒 / 60,000 × BASE_DAYS_PER_MINUTE × 倍速 × PHASE_SPEED_FACTOR[阶段 − 1]。
+// - 流速：把现实毫秒换成游戏日 = 毫秒 / 60,000 × sim/pacing.daysPerMinute(阶段, 倍速)
+//   （= BASE_DAYS_PER_MINUTE × 倍速 × PHASE_SPEED_FACTOR[阶段 − 1]，与离线推进同一个函数）。
 //   不足一天的部分累进到下一次调用，不丢。
 // - 有待决决策时时间不走：advance 直接返回 0，期间的现实时间不累进（回答后不会一下子补跑一大段）。
 //   流速设置保持不变，决策回答后按原来的流速继续。
@@ -13,7 +14,8 @@
 import { applyAction, type Action, type ActionErrorCode, type ActionLogEntry, type ActionResult } from '../../sim/actions';
 import { stepDayInPlace, DEFAULT_STEP_CONTEXT, type StepContext } from '../../sim/tick';
 import { createInitialState, type GameState, type NewGameOptions } from '../../sim/state';
-import { BASE_DAYS_PER_MINUTE, PHASE_SPEED_FACTOR, SPEED_MULTIPLIERS } from '../../data/balance';
+import { SPEED_MULTIPLIERS } from '../../data/balance';
+import { daysPerMinute } from '../../sim/pacing';
 
 /** 流速：0 = 暂停，其余是 SPEED_MULTIPLIERS 里的倍速。 */
 export type Speed = 0 | (typeof SPEED_MULTIPLIERS)[number];
@@ -174,8 +176,7 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
 
     daysPerMs() {
       if (!state || speed === 0) return 0;
-      const phaseFactor = PHASE_SPEED_FACTOR[state.phase.current - 1] ?? PHASE_SPEED_FACTOR[PHASE_SPEED_FACTOR.length - 1];
-      return (BASE_DAYS_PER_MINUTE * speed * phaseFactor) / MS_PER_MINUTE;
+      return daysPerMinute(state.phase.current, speed) / MS_PER_MINUTE;
     },
 
     advanceByRealMs(ms) {

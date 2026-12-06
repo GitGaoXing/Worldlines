@@ -144,7 +144,8 @@ describe('5.1 整星比功率 σ_eff', () => {
     const ha = satSpec(a.orbital.design, currentSatTech(a)).heatW, hb = satSpec(b.orbital.design, currentSatTech(b)).heatW;
     expect(Math.abs(ha / hb - 1)).toBeLessThan(1e-12);
     expect(satSpec(b.orbital.design, currentSatTech(b)).radiatorTempK).toBe(T0 + dT);
-    expect(Math.abs(nodeMul('spaceChip', 'satRadiatorKgPerM2') / ((T0 / (T0 + dT)) ** 4) - 1)).toBeLessThan(1e-15);
+    // M4-G：spaceChip 节点改成直接给板温加成（设计 8.3），不再给面密度倍数
+    expect(techNode('spaceChip')!.effects).toEqual([{ key: 'satRadiatorTempGainK', add: dT }]);
   });
 
   it('整星比功率读数 = 有效功率 / 在轨质量；默认壳层的发电与改造前逐位相同（sunGain = 1）', () => {

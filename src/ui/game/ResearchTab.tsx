@@ -145,8 +145,8 @@ function QueueRow({ v, it, i, locked }: { v: ResearchTabView; it: ResearchQueueI
   );
 }
 
-/** 当前阶段的树做完以后，研究支出只剩 Grok 自己的研究在用（research.ts）：照实说取舍，不替玩家下结论。 */
-const TREE_DONE_SPEND = '在那之前，研究支出只养着 Grok 自己的研究：调低能省下现金，Grok 追前沿会慢一些。';
+/** 当前阶段的树做完、又没有预研时，研究支出只剩 Grok 自己的研究在用（research.ts）：照实说取舍，不替玩家下结论。 */
+const TREE_DONE_SPEND = '不预研的话，研究支出只养着 Grok 自己的研究：调低能省下现金，Grok 追前沿会慢一些。';
 
 function QueueCard({ v }: { v: ResearchTabView }) {
   const locked = v.autoResearchDelegated;
@@ -156,7 +156,7 @@ function QueueCard({ v }: { v: ResearchTabView }) {
       {locked && <Hint tone="info">“自动研究”已委托给 Grok：队列由它排，手动改会被它改回去。要自己排就到监督面板把自动研究收回来。</Hint>}
       {v.queue.length === 0 ? (
         <p class="fineprint">{v.phaseTreeDone
-          ? `这个阶段能研究的节点都做完了，下一批要到下一个阶段才开放；可以先把它们排进队列，到时自动开工。${TREE_DONE_SPEND}`
+          ? `这个阶段能研究的节点都做完了，可以预研下一阶段：把下一阶段的节点排进队列，进度照常累积，到那个阶段一起生效。${TREE_DONE_SPEND}`
           : '队列是空的：研究量没处可去。到下面的科技树里挑节点加进来。'}</p>
       ) : (
         <ul class="rq-list">
@@ -164,7 +164,7 @@ function QueueCard({ v }: { v: ResearchTabView }) {
         </ul>
       )}
       {v.queueIdle && v.queue.length > 0 && <Hint>{v.phaseTreeDone
-        ? `这个阶段能研究的节点都做完了：队列里的节点要到下一个阶段才能开工，研究量先空转着。${TREE_DONE_SPEND}`
+        ? `这个阶段能研究的节点都做完了，可以预研下一阶段；队列里的节点现在都开不了工（前置没完成，或者不止晚一个阶段），研究量先空转着。${TREE_DONE_SPEND}`
         : '队列里现在没有能做的节点（阶段不够或前置没完成）：研究量空转。把能做的节点排上来。'}</Hint>}
       <p class="fineprint">预计用时按现在的研究速度估：Grok 变强会更快，支出、限速或监管变化也会改变它。</p>
     </Card>

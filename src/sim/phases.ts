@@ -11,6 +11,7 @@ import {
 } from '../data/balance';
 import { logEvent } from './events';
 import { moonMassShare, playerSpacePowerW } from './lunar';
+import { activatePreResearch } from './tech';
 import type { GameState, InitContext } from './state';
 
 export const PHASE_LABELS = ['', '地球', '近地轨道', '地月空间', '小行星带', '水星与戴森群', '套娃脑'] as const;
@@ -94,6 +95,7 @@ export function stepPhases(s: GameState): void {
   s.phase.current = next;
   s.phase.enteredDay[next] = s.day + 1;
   logEvent(s, 'phase', `进入${phaseName(next)}：${PHASE_LABELS[next]}`, 'good');
+  activatePreResearch(s);   // M4-G：预研的节点到了所属阶段，生效并重算一次科技缓存（调度方 R-8 C）
 }
 
 /** 某阶段的用时，天；未结束返回 null。 */

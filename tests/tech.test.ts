@@ -41,11 +41,11 @@ describe('节点表', () => {
     for (const id of ids) visit(id);
   });
 
-  it('前置不晚于自己的阶段；D 级只在阶段四以后；阶段三以后一律锁定；研究承载的节点有正工作量', () => {
+  it('前置不晚于自己的阶段；D 级只在阶段四以后；阶段四以后一律锁定；研究承载的节点有正工作量', () => {
     for (const n of TECH_NODES) {
       for (const p of n.prereqs) expect(node(p).phase, `${n.id} ← ${p}`).toBeLessThanOrEqual(n.phase);
       if (n.evidence === 'D') expect(n.phase, n.id).toBeGreaterThanOrEqual(4);
-      expect(n.locked, n.id).toBe(n.phase >= 3);
+      expect(n.locked, n.id).toBe(n.phase >= 4);   // M4-G：阶段三解锁（原为 phase >= 3）
       if (n.carrier.kind === 'research') expect(n.workPersonYears, n.id).toBeGreaterThan(0);
       else expect(n.workPersonYears).toBe(0);
     }
@@ -136,13 +136,15 @@ describe('队列与效果', () => {
     expect(applyAction(s, { type: 'setResearchQueue', queue: many }).ok).toBe(false);
   });
 
-  it('阶段不够的节点（phase 2）在阶段一不被研究，进度为 0', () => {
+  // M4-G：下一阶段的节点可以预研（原为“phase 2 在阶段一不被研究，进度为 0”）；效果到所属阶段才生效，见 m4-tech.test.ts
+  it('下一阶段的节点（phase 2）在阶段一可以预研：进度累积，效果不生效', () => {
     const s = started();
     applyAction(s, { type: 'setResearchQueue', queue: ['autoResearch'] });
     s.tech.done.push('grokDispatcher'); recomputeTechEffects(s);
     run(s, 30);
     expect(s.phase.current).toBe(1);
-    expect(s.tech.progress.autoResearch).toBeUndefined();
+    expect(s.tech.progress.autoResearch).toBeGreaterThan(0);
+    expect(techUnlocked(s, 'autoResearch')).toBe(false);
   });
 });
 

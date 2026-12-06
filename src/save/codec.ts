@@ -13,7 +13,7 @@ import {
 } from '../data/balance';
 import { Y0_USD, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
-import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS } from '../data/tech';
+import { techCacheFor } from '../sim/tech';
 import { observeWorld, type WorldState } from '../sim/world';
 import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
@@ -214,7 +214,9 @@ function migrate3to4(o: Json): Json {
  *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
  *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
  *   companies.boring.lunarTunnelMPerWeek = 0；oversight.jobsToGrok = { 0, -1 }；markets.phys 两类全为 0。
- * - tech：补新增的效果键（1）、加成键（0）、解锁标志（false）；已有的缓存值不动（新键还没有节点给效果，所以不用重算）。
+ * - tech（M4-G 改）：补 preResearched = []（预研完成、还没生效的节点）、levels = {}（可重复节点的级数）；效果、加成、标志的缓存
+ *   按当前节点表从 done 重算（sim/tech.techCacheFor，与新开局同一份代码；M4-G 改了一些节点的效果，旧缓存会过时。阶段一节点
+ *   新加的效果——factoryDuty、cybercabMass、dexterousHand——在阶段一没有读点，所以阶段一照样逐位相同）。
  * 注意：和 M3 的 3 → 4 一样，这里调的是当前代码的 initOptimus / initLunar 和当前的键表，一波实现包改了这两个切片的初值或加了键，
  * 迁移自动跟上；到第 6 版若再改形状，要像上面的 3 → 4 一样把这里改成写死第 5 版的形状。
  */
@@ -303,12 +305,10 @@ function migrate4to5(o: Json): Json {
     cislunarMultiplier: LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
   };
 
-  // ---- 科技：补新键（中性值）
+  // ---- 科技：补 M4-G 的两个字段（第 4 版没有预研、没有可重复节点），缓存按当前节点表从 done 重算（键与新开局相同：全部当前键）
   const tech = o.tech as Json;
-  const effects = { ...(tech.effects as Json) }, bonuses = { ...(tech.bonuses as Json) }, flags = { ...(tech.flags as Json) };
-  for (const k of TECH_EFFECT_KEYS) if (typeof effects[k] !== 'number') effects[k] = 1;
-  for (const k of TECH_BONUS_KEYS) if (typeof bonuses[k] !== 'number') bonuses[k] = 0;
-  for (const k of TECH_FLAGS) if (typeof flags[k] !== 'boolean') flags[k] = false;
+  const levels: Record<string, number> = {};
+  const { effects, bonuses, flags } = techCacheFor(tech.done as string[], levels);
 
   const zeroPhys = (): Json => ({ capUsdPerYear: 0, salesUsdPerYear: 0, revenueUsdPerYear: 0 });
   return {
@@ -320,7 +320,7 @@ function migrate4to5(o: Json): Json {
     orbital: orbitalV5,
     compute: { ...(o.compute as Json), backhaulLimited: false, soldFlops: 0 },
     markets: { ...(o.markets as Json), phys: { physStructured: zeroPhys(), physUnstructured: zeroPhys() } },
-    tech: { ...tech, effects, bonuses, flags },
+    tech: { ...tech, effects, bonuses, flags, preResearched: [], levels },
     oversight: { ...(o.oversight as Json), jobsToGrok: { share: 0, appliedDay: -1 } },
     optimus,
     lunar,

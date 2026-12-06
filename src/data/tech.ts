@@ -6,10 +6,16 @@
 // - 节点 id 用小驼峰英文，全表唯一；prereqs 只能引用表里已有的 id，不能成环（tests 里由实现包 C 补校验）。
 // - workPersonYears：工作量，人年（研究速度的单位是“有效人年/年”，见 sim/tech.ts）。由项目承载的节点填 0，不吃研究人力。
 // - evidence：证据等级（PLAN「证据分级」）。D 级节点只在阶段四以后出现（phase ≥ 4）。
-// - phase：最早可以研究的阶段。phase ≥ 3 的节点在 M3 一律 locked: true（M4 起按阶段解锁）。
+// - phase：最早可以研究的阶段。phase ≥ 4 的节点一律 locked: true（M3 锁 phase ≥ 3；M4 解锁阶段三，阶段四以后 M5 处理）。
+//   M4 起可以预研下一个阶段的节点（调度方 R-8 C，sim/tech.techPreResearchable）：进度照常累积，做完先记“已预研”，
+//   效果、标志和 unlocksProject 都到节点所属阶段才生效。
 // - effects：完成后生效的效果。mul 是乘到效果键上的倍数（同一键的多个节点连乘）；add 是加到加成键上的量（同一键累加）。
-//   一个节点的效果数值是游戏性常数，就写在这张表里（PLAN 目录结构指定 data/tech.ts 放科技节点定义），不再到 balance.ts 重复。
+//   一个节点的效果数值是游戏性常数，就写在这张表里（PLAN 目录结构指定 data/tech.ts 放科技节点定义），不再到 balance.ts 重复；
+//   没有现实锚点的分档取 balance 的 TECH_SET（M3）与 TECH_SET_M4（M4）。
 // - unlocks：完成后置为 true 的解锁标志。
+// - unlocksProject（M4）：完成后才允许立项的项目模板（projects.handleProjectAction 的 startProject 校验，sim/tech.techProjectLock）。
+// - repeatable / maxLevel（M4，R-8 D）：可重复的工程迭代节点。第一级做完进 done，sim/tech 的 levels 记做完几级；效果每级乘一次；
+//   第 k 级（k 从 1 起）的工作量 = workPersonYears × TECH_REPEAT_WORK_GROWTH^(k−1)；maxLevel 由 START 的物理极限推出（见表末）。
 // - carrier：'research' = 花研究人力推进；{ project } = 由已有的长周期项目承载（例如飞船复飞、在轨加注、Terafab），
 //   项目完工即节点完成，节点本身不吃研究人力。这样 M2 的项目不用改成研究节点，科技树里照样能看到它们。
 //
@@ -17,7 +23,10 @@
 // 加成键（加法，默认 0）：只通过 techBonus(s, key) 读。解锁标志：只通过 techUnlocked(s, flag) 读。
 
 import type { EvidenceTier } from './priors';
-import { PAD_TURNAROUND_DAYS_REUSE, TECH_SET, TECH_WORK_PY, type ProjectTemplateId } from './balance';
+import {
+  FLEET_PHYS_SHARE_GAIN, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE, STARSHIP_MAX_FLIGHTS,
+  TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
+} from './balance';
 import { START } from './start2027';
 
 /** 九个分支（顺序即界面上的顺序）。 */
@@ -48,7 +57,8 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - alignmentRiskRate  无人看管时对齐风险累积速度的倍数（越小越好）。oversight（实现包 D 读）
  * - safetyResearch     安全研究每周降低风险的速度的倍数。oversight（实现包 D 读）
  *
- * M4 地基新增（还没有节点给它们效果、也还没有读取点，恒为 1；读者由 M4 实现包接上，括号里是设计第 5、6、8 节的出处）：
+ * M4 地基新增（节点效果由 M4 实现包 G 填；括号里是读点所在的包和设计第 5、6、8 节的出处。satRadHardening 没有节点给效果，
+ * 见 radHard 的说明；physSaleableShare 和下面调度方补的四个键在 C 包合入之前没有读点）：
  * - satRadHardening     卫星年辐射剂量的除数（越大越好：spec.radiationRadPerYear = 壳层年剂量 / 它）。orbital（A，5.1）
  * - shellCapacity       每个轨道壳层容量的倍数。orbital（A，5.2）
  * - kesslerRisk         碰撞级联风险的倍数（越小越好）。orbital（A，5.2）
@@ -59,7 +69,7 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - researcherCost      研究人力单价的倍数（越小越好：同样的钱买更多人年）。tech.researchLaborFromSpend（G，8.2）
  * - terafabRamp         Terafab 良率爬坡天数的倍数（越小越好）。chips（B，5.4）
  *
- * M4 一波开工前由调度方补上（设计 8.3 表里要的读点，地基漏了；同样恒为 1、还没有节点给效果）：
+ * M4 一波开工前由调度方补上（设计 8.3 表里要的读点，地基漏了；节点效果由 G 包填）：
  * - optimusLineCap      单条 Optimus 产线年产上限的倍数（millionLine）。optimus（C，5.5 / 8.3）
  * - optimusRecallRate   Optimus 召回概率的倍数（越小越好；optimusReliability）。optimus（C，5.5 / 8.3）
  * - optimusLabor        每台工厂 Optimus 提供的人年数的倍数（factoryDuty；阶段一节点，读点处只在阶段 ≥ 2 生效）。optimus（C，8.3）
@@ -80,7 +90,7 @@ export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
 /**
  * 加成键（加法，默认 0）：
  * - oversightSlots        监督容量的加成，格（评测、可解释性、自动研究审计）。oversight.capacity（实现包 D 读）
- * - satRadiatorTempGainK  （M4 地基新增，恒为 0）散热板温度的加量，K：板温 = START 的 AI1 板温 + 它（芯片耐温；设计 5.1，A 包读）。
+ * - satRadiatorTempGainK  （M4 地基新增）散热板温度的加量，K：板温 = START 的 AI1 板温 + 它（芯片耐温；设计 5.1，A 包读；spaceChip 给）。
  */
 export const TECH_BONUS_KEYS = ['oversightSlots', 'satRadiatorTempGainK'] as const;
 export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
@@ -92,7 +102,7 @@ export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
  * - neuralinkL2    Neuralink 2 级（感知写入）：监督容量 +2 格、信号噪声减半。oversight.neuralinkLevel
  * - neuralinkL3    Neuralink 3 级（高带宽双向接口）：监督容量 ×10。阶段四以后（M3 锁定）
  * - neuralinkL4    Neuralink 4 级（全脑接口）：人机共生结局的前提。阶段四以后（M3 锁定）
- * M4 一波开工前由调度方补上（设计 8.3；还没有节点解锁它们）：
+ * M4 一波开工前由调度方补上（设计 8.3；G 包接到节点上）：
  * - physUnstructuredMarket  可以把 Optimus 卖进非结构化体力市场（dexterousHand；阶段一节点，读点处只在阶段 ≥ 2 生效）。markets（C，5.6）
  * - padCapMultiDaily        发射台年上限的“一天多次”档（multiDailyLaunch；还要环评扩容项目，调度方 R-2 的双解锁）。launch（E，5.9）
  * - spaceGradeChips         Terafab 可以产空间级（耐辐射）芯片（radHard）。chips（B，5.4）
@@ -126,35 +136,36 @@ export interface TechNodeDef {
   evidence: EvidenceTier;
   /** 最早可研究的阶段，1–6。 */
   phase: number;
-  /** M3 里锁定（阶段三以后的节点）；锁定的节点看得见、不能研究。 */
+  /** 锁定（阶段四以后的节点；M3 时是阶段三以后）；锁定的节点看得见、不能研究。 */
   locked: boolean;
   carrier: TechCarrier;
   effects: readonly TechEffect[];
   unlocks: readonly TechFlag[];
-  // ---- M4 地基新增的可选字段（只定类型；现有节点都不填，M4 实现包 G 接上）----
+  // ---- M4 地基新增的可选字段（地基定类型，M4 实现包 G 接上）----
   /** 完成后允许立项的项目模板（projects.handleProjectAction 的 startProject 校验它；设计 8.2）。 */
   unlocksProject?: readonly ProjectTemplateId[];
-  /** 可重复的工程迭代节点（调度方 R-8 方案 D）：做完一级还能再做下一级，每级工作量按倍数上涨、效果固定。 */
+  /** 可重复的工程迭代节点（调度方 R-8 方案 D）：做完一级还能再做下一级，每级工作量按倍数上涨、效果固定（见文件头）。 */
   repeatable?: boolean;
-  /** 可重复节点的等级上限（由 START 的物理极限封住；不填 = 不可重复或没有上限，由 G 包定）。 */
+  /** 可重复节点的等级上限（由 START 的物理极限封住；repeatable 而不填 = 没有上限，现在的表里没有这种节点）。 */
   maxLevel?: number;
 }
 
 // ============================================================================
-// 节点表（M3 实现包 C）。九个分支，阶段二为止的节点可研究，阶段三以后的是锁定占位（M4 起解锁）。
-// 工作量按档位取 balance.TECH_WORK_PY（设定值）；有现实锚点的效果数值由 START 的数字推出（注释写出处），
-// 没有锚点的取 balance.TECH_SET（设定值）。D 级节点只出现在阶段四以后，且都锁定。
+// 节点表（M3 实现包 C；M4 实现包 G 解锁阶段三、填真效果、加可重复节点）。九个分支，阶段三为止的节点可研究，
+// 阶段四以后的是锁定占位（M5 处理）。工作量按档位取 balance.TECH_WORK_PY（设定值）；有现实锚点的效果数值由 START 的数字推出
+// （注释写出处），没有锚点的取 balance.TECH_SET / TECH_SET_M4（设定值）。D 级节点只出现在阶段四以后，且都锁定。
 // ============================================================================
 
 const E = START.engineering;
 const W = TECH_WORK_PY;
 const T = TECH_SET;
+const G4 = TECH_SET_M4;
 /** 缺省为研究承载、不解锁任何标志。 */
 function node(
   id: string, branch: TechBranch, label: string, detail: string, work: number, prereqs: readonly string[],
   evidence: EvidenceTier, phase: number, effects: readonly TechEffect[] = [], unlocks: readonly TechFlag[] = [],
 ): TechNodeDef {
-  return { id, branch, label, detail, workPersonYears: work, prereqs, evidence, phase, locked: phase >= 3, carrier: { kind: 'research' }, effects, unlocks };
+  return { id, branch, label, detail, workPersonYears: work, prereqs, evidence, phase, locked: phase >= 4, carrier: { kind: 'research' }, effects, unlocks };
 }
 function projectNode(
   id: string, branch: TechBranch, label: string, detail: string, template: ProjectTemplateId, prereqs: readonly string[], evidence: EvidenceTier,
@@ -170,12 +181,13 @@ const rosaMul = E.solarArrayRosaArchitectureForecast.value / E.solarArrayLiterat
 const megaflexMul = E.solarArrayMegaFlexForecast.value / E.solarArrayRosaArchitectureForecast.value;
 const heatPipeMul = E.radiatorArealDensityHiPeR.value / E.radiatorArealDensityHeatPipe.value;                               // 5 → 3.5 kg/m²
 const filmRadMul = E.radiatorArealDensityPotential.value / E.radiatorArealDensityHiPeR.value;                               // 3.5 → 2 kg/m²
-const spaceChipRadMul = Math.pow(E.radiatorTempAi1.value / (E.radiatorTempAi1.value + T.spaceChipTempGainK), 4);            // 面积 ∝ 1/T⁴
 const pvBusMul = 1 - E.learningRatePvItrpv2026.value;                                                                       // 累计产量翻一倍，成本降 26%
 const storageSelfPowerMul = 1 / (1 - E.learningRateLithium.value);                                                          // 电池成本降 20% → 同样的钱多接 25%
+// 一天多次发射：把周转从现有基准（复用后 21 天 × 快速周转的倍数 = 12 天；padRapid 是它的前置）压到 1.8 天，倍数 = 1.8 / 12 = 0.15
+const padMultiDailyMul = PAD_TURNAROUND_DAYS_MULTIDAILY / (PAD_REUSE_DAYS * padRapidMul);
 const placeholder = T.lockedPlaceholderMul;
 
-export const TECH_NODES: readonly TechNodeDef[] = [
+const TABLE: readonly TechNodeDef[] = [
   // ---- SpaceX 发射 ----
   projectNode('shipReflight', 'launch', '飞船复飞', '由“飞船复飞”项目承载：项目完工即节点完成。之后的发射节点以它为前置。', 'starshipReflight', [], 'A'),
   projectNode('orbitalRefuelNode', 'launch', '在轨加注', '由“在轨加注”项目承载：项目完工即节点完成。深空任务和一天多次发射都要它。', 'orbitalRefueling', ['shipReflight'], 'B'),
@@ -189,57 +201,71 @@ export const TECH_NODES: readonly TechNodeDef[] = [
     W.S, ['shipReflight'], 'B', 1, [{ key: 'launchFailure', mul: T.launchFailureMul }]),
   node('fullReuseCost', 'launch', '完全复用降本', '加注解决运力后，再翻一倍累计飞行，入轨成本再降 21%。',
     W.L, ['catchRefurb', 'orbitalRefuelNode'], 'B', 2, [{ key: 'flightCost', mul: reuseCostMul }]),
-  node('multiDailyLaunch', 'launch', '一天多次发射', '发射台周转压到天的量级（设定值，现实里 Starship 还没有这个数）。',
-    W.L, ['padRapid', 'orbitalRefuelNode'], 'C', 2, [{ key: 'padTurnaround', mul: T.padMultiDailyMul }]),
-  node('lunarMassDriver', 'launch', '月面质量投射器', '把月面物料送上轨道。',
-    W.XL, ['shipReflight'], 'C', 3, [{ key: 'flightCost', mul: T.massDriverFlightCostMul }]),
-  node('deepSpaceTug', 'launch', '深空拖船', '在地月与小行星带之间运货。',
-    W.XXL, ['orbitalRefuelNode', 'lunarMassDriver'], 'C', 3, [{ key: 'flightCost', mul: placeholder }]),
+  node('multiDailyLaunch', 'launch', '一天多次发射', `发射台周转压到约 ${PAD_TURNAROUND_DAYS_MULTIDAILY} 天（设定值，现实里 Starship 还没有这个数），并开放发射台年上限的“一天多次”档（做过环评扩容的台才升档）。`,
+    W.L, ['padRapid', 'orbitalRefuelNode'], 'C', 2, [{ key: 'padTurnaround', mul: padMultiDailyMul }], ['padCapMultiDaily']),
+  { ...node('lunarMassDriver', 'launch', '月面质量投射器', '把月面物料送上轨道：完成后才能立项“质量投射器”。',
+    W.XL, ['shipReflight'], 'C', 3), unlocksProject: ['massDriver'] },
+  node('deepSpaceTug', 'launch', '深空拖船', '在地月之间运货：一次送到月面要的 Starship 架次减半（设定值）。',
+    W.XXL, ['orbitalRefuelNode', 'lunarMassDriver'], 'C', 3, [{ key: 'cislunarMultiplier', mul: G4.cislunarMul }]),
 
   // ---- Starlink 网络 ----
   node('v3Laser', 'starlink', 'V3 激光链路', '星间激光链路让网络容量更高；V3 到 2026-12 还没有在轨运行。倍数是设定值。',
     W.S, [], 'B', 1, [{ key: 'starlinkCapacity', mul: T.starlinkLaserMul }]),
   node('meshRouting', 'starlink', '网状路由', '激光链路成网后的路由优化（设定值）。', W.S, ['v3Laser'], 'B', 1, [{ key: 'starlinkCapacity', mul: T.starlinkMeshMul }]),
   node('phasedArrayV4', 'starlink', '新一代相控阵', '终端与卫星天线升级，网络容量再提高（设定值）。', W.M, ['v3Laser'], 'B', 2, [{ key: 'starlinkCapacity', mul: T.starlinkPhasedArrayMul }]),
-  node('orbitalBackhaul', 'starlink', '在轨算力回传', '在轨算力经 Starlink 回传结果，卫星平台可以直接复用 Starlink 的产线。', W.M, ['v3Laser'], 'B', 2, [{ key: 'satBusCost', mul: T.backhaulBusCostMul }]),
-  node('lunarRelay', 'starlink', '地月中继', '地月之间的通信中继。', W.XL, ['orbitalBackhaul'], 'C', 3, [{ key: 'starlinkCapacity', mul: 1 / placeholder }]),
+  node('orbitalBackhaul', 'starlink', '在轨算力回传', '在轨算力经 Starlink 激光网回传结果：网络容量翻倍（设定值）。在轨算力想卖出去，先要有回传带宽。', W.M, ['v3Laser'], 'B', 2, [{ key: 'starlinkCapacity', mul: T.backhaulCapacityMul }]),
+  node('lunarRelay', 'starlink', '地月中继', `地月之间的通信中继：月面遥操作效率 ×${LUNAR_RELAY_GAIN}，网络容量 ×${G4.relayStarlinkMul}（设定值）。`, W.XL, ['orbitalBackhaul'], 'C', 3,
+    [{ key: 'teleopProductivity', mul: LUNAR_RELAY_GAIN }, { key: 'starlinkCapacity', mul: G4.relayStarlinkMul }]),
   node('solarBackbone', 'starlink', '太阳系骨干网', '阶段四以后（D 级，没有现实对应）。', W.XXL, ['lunarRelay'], 'D', 4, [{ key: 'starlinkCapacity', mul: 1 / placeholder }]),
 
   // ---- Tesla 车队与储能 ----
   node('unsupervisedExpansion', 'tesla', '无人监督扩城', 'Robotaxi 去掉安全员后扩到更多城市；收入由 Tesla 的经营模型决定，这里只是路线节点。', W.M, [], 'B', 1),
-  node('cybercabMass', 'tesla', 'Cybercab 量产', '专用无人车型的量产爬坡。', W.L, ['unsupervisedExpansion'], 'B', 1),
+  node('cybercabMass', 'tesla', 'Cybercab 量产', `专用无人车型的量产爬坡：Cybercab 单线年产上限 ×${G4.cybercabLineCapMul}（设定值，阶段二起生效）。`, W.L, ['unsupervisedExpansion'], 'B', 1,
+    [{ key: 'cybercabLineCap', mul: G4.cybercabLineCapMul }]),
   node('storageSelfPower', 'tesla', '储能配自建电源', '电池储能配燃气轮机，缩短并网排队、加快自建电源接通。锂电学习率 20%：同样的钱多接 25%；排队缩短是设定值。',
     W.M, [], 'A', 1, [{ key: 'selfPowerRate', mul: storageSelfPowerMul }, { key: 'gridQueue', mul: T.storageQueueMul }]),
   node('gridStorage', 'tesla', '并网储能调峰', '储能做电网调峰，换取更快的并网（设定值）。', W.M, ['storageSelfPower'], 'B', 2, [{ key: 'gridQueue', mul: T.gridStorageQueueMul }]),
   node('fleetDataBackhaul', 'tesla', '车队数据回传', '车队数据回传给 Grok，加快落后时的追赶（设定值）。', W.M, ['unsupervisedExpansion'], 'C', 2, [{ key: 'grokDiffusion', mul: T.fleetDataDiffusionMul }]),
-  node('fleetPhysicalAI', 'tesla', '体力类 Grok', '车队数据训出的体力类能力。', W.XL, ['fleetDataBackhaul'], 'C', 3, [{ key: 'grokDiffusion', mul: 1 / placeholder }]),
+  node('fleetPhysicalAI', 'tesla', '体力类 Grok', `车队数据训出的体力类能力：落后时追赶更快，体力市场的可卖份额 +${FLEET_PHYS_SHARE_GAIN * 100}%（设定值）。`, W.XL, ['fleetDataBackhaul'], 'C', 3,
+    [{ key: 'grokDiffusion', mul: 1 / placeholder }, { key: 'physSaleableShare', mul: 1 + FLEET_PHYS_SHARE_GAIN }]),
 
   // ---- Terafab 芯片 ----
   node('testChip', 'terafab', '测试芯片', 'Terafab 的第一批试产。', W.S, [], 'B', 1),
   node('volumeProduction', 'terafab', '量产', '产线爬坡后的能效改进（设定值）。', W.M, ['testChip'], 'B', 1, [{ key: 'chipEfficiency', mul: T.chipVolumeMul }]),
-  node('yieldRamp', 'terafab', '良率爬坡', '工艺成熟后每瓦算力提高（设定值）。', W.M, ['volumeProduction'], 'B', 2, [{ key: 'chipEfficiency', mul: T.chipYieldMul }]),
-  node('leadingEdgeNode', 'terafab', '先进制程', '追上最先进的制程节点（设定值）。', W.L, ['yieldRamp'], 'C', 2, [{ key: 'chipEfficiency', mul: T.chipLeadingMul }]),
-  node('spaceChip', 'terafab', '太空芯片（耐温更高）', `芯片能在更高温下工作，散热板面积 ∝ 1/T⁴。评论文章称需要 ${E.chipJunctionNeededForSmallRadiator.value} °C 以上（二手）；这里按板温提高 ${T.spaceChipTempGainK} K 折算。`,
-    W.L, ['volumeProduction'], 'C', 2, [{ key: 'satRadiatorKgPerM2', mul: spaceChipRadMul }]),
-  node('radHard', 'terafab', '抗辐射', `Trillium TPU 质子束试验 ${E.trilliumTidTolerance.value / 1e3} krad(Si) 无硬失效，太阳同步轨道年剂量约 ${E.leoDosePerYearSso.value} rad：芯片本身余量充足，省下屏蔽质量（效果为设定值）。`,
-    W.M, ['volumeProduction'], 'B', 2, [{ key: 'satComputeWPerKg', mul: T.radHardComputeMul }]),
-  node('insituFab', 'terafab', '就地制造', '在月面或轨道上造芯片。', W.XL, ['spaceChip', 'radHard'], 'C', 3, [{ key: 'chipEfficiency', mul: 1 / placeholder }]),
+  node('yieldRamp', 'terafab', '良率爬坡', `工艺成熟后每瓦算力提高；新建 Terafab 模块的良率爬坡时间 ×${G4.terafabRampMul}（设定值）。`, W.M, ['volumeProduction'], 'B', 2,
+    [{ key: 'chipEfficiency', mul: T.chipYieldMul }, { key: 'terafabRamp', mul: G4.terafabRampMul }]),
+  node('leadingEdgeNode', 'terafab', '先进制程', `追上最先进的制程节点；良率爬坡时间再 ×${G4.terafabRampMul}（设定值）。`, W.L, ['yieldRamp'], 'C', 2,
+    [{ key: 'chipEfficiency', mul: T.chipLeadingMul }, { key: 'terafabRamp', mul: G4.terafabRampMul }]),
+  // 芯片耐温：效果从“散热板面密度 × (330/355)⁴”改成“板温 +25 K”（设计 5.1、8.3）。单星散热 F = 2εσT⁴A，两种写法给出同样的单星散热能力，
+  // 但温度成了一等量，阶段三以后的节点可以继续叠（tests/m4-tech.test.ts 核对两种写法的单星散热相同）。
+  node('spaceChip', 'terafab', '太空芯片（耐温更高）', `芯片能在更高温下工作，散热板板温提高 ${T.spaceChipTempGainK} K，同样的散热板多排约 ${Math.round((Math.pow((E.radiatorTempAi1.value + T.spaceChipTempGainK) / E.radiatorTempAi1.value, 4) - 1) * 100)}% 的热（∝ T⁴）。评论文章称需要 ${E.chipJunctionNeededForSmallRadiator.value} °C 以上（二手）。`,
+    W.L, ['volumeProduction'], 'C', 2, [{ key: 'satRadiatorTempGainK', add: T.spaceChipTempGainK }]),
+  // 抗辐射：不另给 satRadHardening（年剂量的除数）。芯片本身的耐辐射已经经 spaceGradeChips → 空间级芯片份额 → A 包的剂量敏感度
+  // （CHIP_SPACE_GRADE_DOSE_FACTOR）计入，省下的屏蔽质量计入 satComputeWPerKg ×1.1；再除剂量就把同一件事算了三遍。
+  node('radHard', 'terafab', '抗辐射', `Trillium TPU 质子束试验 ${E.trilliumTidTolerance.value / 1e3} krad(Si) 无硬失效，太阳同步轨道年剂量约 ${E.leoDosePerYearSso.value} rad：芯片本身余量充足，省下屏蔽质量（效果为设定值）。完成后 Terafab 可以产空间级芯片。`,
+    W.M, ['volumeProduction'], 'B', 2, [{ key: 'satComputeWPerKg', mul: T.radHardComputeMul }], ['spaceGradeChips']),
+  node('insituFab', 'terafab', '就地制造', `在轨封装芯片：计算载荷比功率 ×${G4.insituComputeMul}，卫星平台成本 ×${G4.insituBusCostMul}（设定值）。`, W.XL, ['spaceChip', 'radHard'], 'C', 3,
+    [{ key: 'satComputeWPerKg', mul: G4.insituComputeMul }, { key: 'satBusCost', mul: G4.insituBusCostMul }]),
   node('reversibleCompute', 'terafab', '可逆计算', '阶段五以后（D 级，没有现实对应）。', W.XXL, ['insituFab'], 'D', 5, [{ key: 'chipEfficiency', mul: T.reversibleComputeMul }]),
 
   // ---- Optimus 制造 ----
-  node('dexterousHand', 'optimus', '灵巧手', '手部执行器与触觉。', W.M, [], 'B', 1),
-  node('factoryDuty', 'optimus', '工厂上岗', '在 Tesla 工厂里做重复工位。', W.M, ['dexterousHand'], 'B', 1),
-  node('optimusReliability', 'optimus', '可靠性研究', '降低召回概率。召回事件这部分玩法还没做完，暂时没有效果。', W.M, ['factoryDuty'], 'B', 2),
-  node('millionLine', 'optimus', '百万台产线', '机器人造机器人的产线，卫星平台成本随之降低（设定值）。', W.L, ['factoryDuty'], 'C', 2, [{ key: 'satBusCost', mul: T.millionLineBusCostMul }]),
-  node('lunarOps', 'optimus', '月面作业', '机器人在月面施工。', W.XL, ['millionLine'], 'C', 3, [{ key: 'satBusCost', mul: placeholder }]),
+  node('dexterousHand', 'optimus', '灵巧手', '手部执行器与触觉：Optimus 可以卖进非结构化体力市场（阶段二起生效）。', W.M, [], 'B', 1, [], ['physUnstructuredMarket']),
+  node('factoryDuty', 'optimus', '工厂上岗', `在 Tesla 工厂里做重复工位：每台工厂 Optimus 顶的人年 ×${G4.optimusLaborMul}（设定值，阶段二起生效）。`, W.M, ['dexterousHand'], 'B', 1,
+    [{ key: 'optimusLabor', mul: G4.optimusLaborMul }]),
+  node('optimusReliability', 'optimus', '可靠性研究', `降低召回概率：召回概率 ×${G4.optimusRecallMul}（设定值）。`, W.M, ['factoryDuty'], 'B', 2, [{ key: 'optimusRecallRate', mul: G4.optimusRecallMul }]),
+  node('millionLine', 'optimus', '百万台产线', `机器人造机器人的产线：单条 Optimus 产线年产上限 ×${G4.optimusLineCapMul}，卫星平台成本也随之降低（设定值）。`, W.L, ['factoryDuty'], 'C', 2,
+    [{ key: 'optimusLineCap', mul: G4.optimusLineCapMul }, { key: 'satBusCost', mul: T.millionLineBusCostMul }]),
+  node('lunarOps', 'optimus', '月面作业', `机器人在月面施工：月面 Optimus 产出 ×${LUNAR_OPS_GAIN}（设定值）。`, W.XL, ['millionLine'], 'C', 3, [{ key: 'lunarProductivity', mul: LUNAR_OPS_GAIN }]),
   node('swarmAssembly', 'optimus', '集群装配', '大批机器人协同装配大型在轨设施。', W.XXL, ['lunarOps'], 'C', 4, [{ key: 'satBusCost', mul: placeholder }]),
   node('selfReplication', 'optimus', '自复制', '阶段五以后（D 级）。', W.XXL, ['swarmAssembly'], 'D', 5),
 
   // ---- Boring 挖掘 ----
   node('continuousBoring', 'boring', '连续掘进', '连续掘进缩短管线与电缆施工，间接缩短并网排队（设定值）。', W.M, [], 'B', 1, [{ key: 'gridQueue', mul: T.tunnelQueueMul }]),
   node('utilityTunnels', 'boring', '电缆与物流隧道', '地下电缆通道加快并网（设定值）。', W.M, ['continuousBoring'], 'B', 1, [{ key: 'gridQueue', mul: T.utilityTunnelQueueMul }]),
-  node('deepFoundation', 'boring', '深基坑与场地平整', '大型机房与发射场的场地施工。', W.M, ['continuousBoring'], 'B', 2),
-  node('lunarShelter', 'boring', '月面掩体', '在月面挖掘掩体，挡辐射和温差。', W.XL, ['deepFoundation'], 'C', 3),
+  { ...node('deepFoundation', 'boring', '深基坑与场地平整', '大型机房与发射场的场地施工：完成后才能立项“发射场环评扩容”。', W.M, ['continuousBoring'], 'B', 2),
+    unlocksProject: ['launchSiteExpansion'] },
+  { ...node('lunarShelter', 'boring', '月面掩体', '在月面挖掘掩体，挡辐射和温差：完成后才能立项“月面掩体”。', W.XL, ['deepFoundation'], 'C', 3),
+    unlocksProject: ['lunarShelterTunnel'] },
   node('regolithShield', 'boring', '月壤屏蔽', '用月壤降低屏蔽质量。', W.XL, ['lunarShelter'], 'C', 4),
   node('planetaryMining', 'boring', '行星级采掘', '阶段五以后（D 级）。', W.XXL, ['regolithShield'], 'D', 5),
 
@@ -248,8 +274,10 @@ export const TECH_NODES: readonly TechNodeDef[] = [
   node('synthData', 'grok', '合成数据管线', '自产训练数据，追赶更快（设定值）。', W.M, [], 'B', 1, [{ key: 'grokDiffusion', mul: T.synthDataDiffusionMul }]),
   node('grokDispatcher', 'grok', '调度员', '把发射排程、生产配置等日常业务交给 Grok 代管；每个委托的业务域占用监督容量。', W.M, [], 'B', 1, [], ['dispatcher']),
   node('autoResearch', 'grok', '自动研究', '把研究交给 Grok：它自己排研究队列。越过研发自动化以后，超出的那部分提速要委托它才拿得到，自主程度越高拿得越多；占用监督容量，可限速。', W.L, ['grokDispatcher'], 'C', 2, [], ['autoResearch']),
-  node('researchAgentFleet', 'grok', '研究员智能体群', '成批的研究员智能体并行做研究。', W.XL, ['autoResearch'], 'C', 3, [{ key: 'grokDiffusion', mul: 1 / placeholder }]),
-  node('swarmCoordination', 'grok', '群体轨道协调', '协调大量在轨算力。', W.XL, ['autoResearch'], 'C', 3),
+  node('researchAgentFleet', 'grok', '研究员智能体群', `成批的研究员智能体并行做研究：研究人力单价 ×${G4.researcherCostMul}，同样的研究支出买两倍人年（设定值）。`, W.XL, ['autoResearch'], 'C', 3,
+    [{ key: 'researcherCost', mul: G4.researcherCostMul }]),
+  node('swarmCoordination', 'grok', '群体轨道协调', `协调大量在轨卫星：每个轨道壳层的容量 ×${G4.swarmShellCapacityMul}，碰撞级联风险 ×${G4.swarmKesslerMul}（设定值）。`, W.XL, ['autoResearch'], 'C', 3,
+    [{ key: 'shellCapacity', mul: G4.swarmShellCapacityMul }, { key: 'kesslerRisk', mul: G4.swarmKesslerMul }]),
   node('recursiveImprovement', 'grok', '递归自我改进', '阶段五以后（D 级）。', W.XXL, ['researchAgentFleet'], 'D', 5),
 
   // ---- 安全与监督 ----
@@ -262,7 +290,8 @@ export const TECH_NODES: readonly TechNodeDef[] = [
     [{ key: 'oversightSlots', add: T.auditSlots }, { key: 'safetyResearch', mul: T.auditSafetyMul }]),
   node('neuralinkL2', 'safety', 'Neuralink 2 级（感知写入）', '官方 2026-01 页面：21 名参与者；信息传输纪录约 11 bit/s（2026-10）。2 级：监督 +2 格、噪声减半（由监督模块读标志）。',
     W.L, ['evals'], 'C', 2, [], ['neuralinkL2']),
-  node('scalableOversight', 'safety', '可扩展监督', '用 AI 协助人监督更强的 AI。', W.XL, ['autoResearchAudit'], 'C', 3, [{ key: 'alignmentRiskRate', mul: placeholder }]),
+  node('scalableOversight', 'safety', '可扩展监督', `用 AI 协助人监督更强的 AI：无人看管时风险累积更慢，监督容量 +${G4.scalableOversightSlots} 格（设定值）。`, W.XL, ['autoResearchAudit'], 'C', 3,
+    [{ key: 'alignmentRiskRate', mul: placeholder }, { key: 'oversightSlots', add: G4.scalableOversightSlots }]),
   node('neuralinkL3', 'safety', 'Neuralink 3 级（高带宽双向接口）', '阶段四以后（D 级）：监督容量 ×10。', W.XXL, ['neuralinkL2'], 'D', 4, [], ['neuralinkL3']),
   node('neuralinkL4', 'safety', 'Neuralink 4 级（全脑接口）', '阶段五以后（D 级）：人机共生结局的前提。', W.XXL, ['neuralinkL3'], 'D', 5, [], ['neuralinkL4']),
 
@@ -278,8 +307,54 @@ export const TECH_NODES: readonly TechNodeDef[] = [
     W.L, ['rosaFlex'], 'C', 2, [{ key: 'satPanelWPerKg', mul: megaflexMul }]),
   node('filmRadiator', 'energy', '超轻散热膜', `向 2 kg/m² 的潜力值（NASA 1987）靠拢；相对 HiPeR 的 ${E.radiatorArealDensityHiPeR.value} kg/m²。`,
     W.L, ['heatPipePanel'], 'C', 2, [{ key: 'satRadiatorKgPerM2', mul: filmRadMul }]),
-  node('perovskiteTandem', 'energy', '钙钛矿叠层', '裸电池 2–3 万 W/kg，阵列级目标另算。', W.XL, ['thinFilmArray'], 'C', 3, [{ key: 'satPanelWPerKg', mul: 1 / placeholder }]),
+  // 设计 8.2 写“×(250/218)，锚 solarArrayMegaFlexForecast / solarArrayDoe2035Target”；START 里 DOE 目标是 200，218 是 ROSA 架构预测，
+  // 这里按写明的数 250/218 取（MegaFlex 预测 ÷ ROSA 架构预测，与轻量薄膜阵列同一步长）。
+  node('perovskiteTandem', 'energy', '钙钛矿叠层', `裸电池 2–3 万 W/kg，阵列级目标另算：阵列比功率再 ×${E.solarArrayMegaFlexForecast.value}/${E.solarArrayRosaArchitectureForecast.value}（与轻量薄膜阵列同一步长，设定值）。`,
+    W.XL, ['thinFilmArray'], 'C', 3, [{ key: 'satPanelWPerKg', mul: megaflexMul }]),
   node('dropletRadiator', 'energy', '液滴散热', `阶段四以后（D 级）：1987 年分析的比质量估计，没有在轨实测（约 ${E.radiatorDropletEstimate.value} kg/kW）。`,
     W.XXL, ['filmRadiator'], 'D', 4, [{ key: 'satRadiatorKgPerM2', mul: placeholder }]),
   node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'satPanelWPerKg', mul: 1 / placeholder }]),
 ];
+
+// ============================================================================
+// 可重复的工程迭代节点（M4 实现包 G，调度方 R-8 方案 D；阶段二起）。等级上限由 START 的物理极限推出：每级乘一次，乘到再乘一级就越过
+// 极限为止，其余节点按“表里没锁定的都做完”算。设计 8.4 列了三条分支，START 里三项都在，只有发射这一条还有余量：
+// - 太阳翼比功率不超过 solarArrayDoe2035Target（200 W/kg）：AI1 起点约 169 W/kg（orbital.ai1Breakdown），柔性卷展太阳翼一个节点之后
+//   就约 223 W/kg，已经越过，不做；
+// - 散热板面密度不低于 radiatorArealDensityPotential（2 kg/m²）：热管板 5 kg/m² × 薄膜热管 × 超轻散热膜正好到 2 kg/m²，不做。
+// ============================================================================
+
+/** 表里没锁定的节点给某个效果键的倍数连乘。 */
+function unlockedMulProduct(nodes: readonly TechNodeDef[], key: TechEffectKey): number {
+  let p = 1;
+  for (const n of nodes) if (!n.locked) for (const e of n.effects) if (e.key === key && e.mul !== undefined) p *= e.mul;
+  return p;
+}
+
+/** 每级乘 mul（< 1）、其余节点的连乘是 others 时，总倍数不低于 floor 的最高等级（逐级乘，与 sim/tech 重算缓存的乘法一致）。 */
+function levelsAboveFloor(floor: number, others: number, mul: number): number {
+  if (!(mul > 0 && mul < 1)) return 0;
+  let n = 0;
+  for (let x = others * mul; x >= floor; x *= mul) n++;
+  return n;
+}
+
+// 发射降本迭代的上限（设计 8.4：flightCost 不低于 推进剂成本下限 / 当前成本）。每次飞行的成本 = 飞船造价 V / 复用次数 + 翻修 + 推进剂
+// + 发射台固定成本的摊销（launch.currentCostPerKg）。最便宜的情形是复用到设计上限 STARSHIP_MAX_FLIGHTS 次、固定成本摊到 0：
+// V/100 + 1% V + 推进剂 = 0.9 + 0.9 + 1.6 = 3.4 百万美元，其中推进剂（START 推进剂成本下限 8 美元/kg × 200 吨）占 1.6 / 3.4 ≈ 0.47。
+// 总的 flightCost 倍数不低于这个数，任何状态下每次飞行都不比推进剂便宜（与运力无关：两边都按每次飞行算）。
+const STARSHIP_V = START.spacex.starshipVehicleCost.value;
+const PROPELLANT_PER_FLIGHT = E.launchCostPropellantFloor.value * START.spacex.starshipPayloadTarget.value;
+const FLIGHT_COST_FLOOR_MUL = PROPELLANT_PER_FLIGHT / (STARSHIP_V / STARSHIP_MAX_FLIGHTS + E.launchRefurbishFraction.value * STARSHIP_V + PROPELLANT_PER_FLIGHT);
+const launchIterMax = levelsAboveFloor(FLIGHT_COST_FLOOR_MUL, unlockedMulProduct(TABLE, 'flightCost'), TECH_REPEAT_FLIGHT_COST_MUL);
+
+const REPEATABLE: readonly TechNodeDef[] = [
+  {
+    ...node('launchCostIteration', 'launch', '发射降本迭代',
+      `可重复：每级入轨成本再降 ${Math.round((1 - TECH_REPEAT_FLIGHT_COST_MUL) * 100)}%，下一级工作量 ×${TECH_REPEAT_WORK_GROWTH}（设定值）。最多 ${launchIterMax} 级：再往下，每次飞行就比推进剂还便宜（START 推进剂成本下限 ${E.launchCostPropellantFloor.value} 美元/kg）。`,
+      W.M, ['fullReuseCost'], 'C', 2, [{ key: 'flightCost', mul: TECH_REPEAT_FLIGHT_COST_MUL }]),
+    repeatable: true, maxLevel: launchIterMax,
+  },
+];
+
+export const TECH_NODES: readonly TechNodeDef[] = [...TABLE, ...REPEATABLE];

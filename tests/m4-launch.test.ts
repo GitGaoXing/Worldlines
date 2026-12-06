@@ -56,6 +56,7 @@ describe('M4-E 发射台年上限', () => {
     const s = newState();
     expect(applyAction(s, { type: 'startProject', template: 'launchSiteExpansion', size: 1, powerSource: null }).ok).toBe(false);
     s.phase.current = 2;
+    s.tech.done.push('deepFoundation');   // M4-G：环评扩容要先研究「深基坑与场地平整」（unlocksProject，拦截与放行见 m4-tech.test.ts）
     expect(applyAction(s, { type: 'startProject', template: 'launchSiteExpansion', size: 1, powerSource: null }).ok).toBe(true);
     expect(applyAction(s, { type: 'startProject', template: 'launchSiteExpansion', size: 1, powerSource: null }).ok).toBe(true);
     const st = s.launch.starship; st.pads = 2; st.padAnnualCap = [25, 44];

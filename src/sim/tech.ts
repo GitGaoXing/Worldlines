@@ -30,8 +30,18 @@
 //
 // 【行动】setResearchQueue（actions.ts 形状校验；本文件 handleTechAction 做业务校验：节点存在、没锁定、没完成、不重复、不超过 TECH_QUEUE_MAX）。
 // 【不许碰】别的切片；花钱（研究支出归 research.ts）；data/tech.ts 的类型（可以加节点，改类型要先和调度方商量）。
+//
+// 【M4 实现包 G】（调度方 R-8 的 C + D；设计 8.4）
+// - 预研：stepTech 和研究行动改用 techPreResearchable——可以研究下一个阶段的节点（前置可以是已完成或已预研的）。预研做完的节点进
+//   preResearched（不进 done），效果、标志、unlocksProject 都不生效；进入新阶段时 activatePreResearch（phases.stepPhases 调，
+//   stepTech 开头再兜一次）把所属阶段已到的节点按完成顺序并进 done，重算一次缓存。techResearchable（当前阶段的规则）行为不变，
+//   默认策略仍只排当前阶段的节点（策略采用预研归二波 I），所以默认策略下 preResearched 永远是空的，阶段一逐位不变。
+// - 可重复节点（repeatable）：第一级做完进 done，levels 记做完几级，效果每级乘一次；没到 maxLevel 时留在队列里接着做下一级，
+//   第 k 级的工作量 = workPersonYears × TECH_REPEAT_WORK_GROWTH^(k−1)（techNodeWork）。预研只能做第一级。
+// - unlocksProject：techProjectLock 给出立项前要先完成（并已生效）的节点，projects.handleProjectAction 的 startProject 校验它。
+// - 研究人力单价读 techEffect('researcherCost')（researchLaborFromSpend 的第二个参数；起点归一用的 L0 不变）。
 
-import { DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX } from '../data/balance';
+import { DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX, TECH_REPEAT_WORK_GROWTH, type ProjectTemplateId } from '../data/balance';
 import { START } from '../data/start2027';
 import {
   TECH_BONUS_KEYS, TECH_BRANCH_LABELS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES,
@@ -39,6 +49,7 @@ import {
 } from '../data/tech';
 import type { ActionResult, TechAction } from './actions';
 import { logEvent, regulatorySlowdownFactor } from './events';
+import { phaseName } from './phases';
 import { hasCompleted } from './projects';
 import { effectiveResearchMultiplier } from './research';
 import type { GameState, InitContext } from './state';
@@ -62,6 +73,10 @@ export interface TechState {
   bonuses: Record<TechBonusKey, number>;
   /** 【缓存】解锁标志。 */
   flags: Record<TechFlag, boolean>;
+  /** （M4）预研做完、所属阶段还没到的节点 id，按完成顺序；效果还没生效。完成日照样记在 doneDay。 */
+  preResearched: string[];
+  /** （M4）可重复节点 id → 做完的级数（≥ 1）；只记可重复节点。 */
+  levels: Record<string, number>;
 }
 
 function neutralEffects(): Record<TechEffectKey, number> {
@@ -87,6 +102,7 @@ export function initTech(_ctx: InitContext): TechState {
     queue: [], progress: {}, done: [], doneDay: {},
     laborPersonYearsPerYear: 0, speedPerYear: 0,
     effects: neutralEffects(), bonuses: neutralBonuses(), flags: neutralFlags(),
+    preResearched: [], levels: {},
   };
 }
 
@@ -114,29 +130,97 @@ export function techNode(id: string): TechNodeDef | undefined {
   return TECH_NODES.find((n) => n.id === id);
 }
 
-/** 研发人力（人年/年）由研究支出（美元/年）折算。 */
-export function researchLaborFromSpend(usdPerYear: number): number {
-  return usdPerYear / START.engineering.researcherCostPerYear.value;
+/**
+ * 研发人力（人年/年）由研究支出（美元/年）折算：钱 ÷ (START 人均成本 × 科技的单价倍数 researcherCost)。给了状态才乘单价倍数
+ * （研究员智能体群节点让它变小）；不给时按 START 的人均成本（起点归一、只看钱的估算）。倍数为 1 时与 M3 逐位相同。
+ */
+export function researchLaborFromSpend(usdPerYear: number, s?: GameState): number {
+  const cost = START.engineering.researcherCostPerYear.value * (s === undefined ? 1 : techEffect(s, 'researcherCost'));
+  return usdPerYear / cost;
+}
+
+/** 节点做完的级数：可重复节点读 levels；其余节点做完（含已预研）为 1，没做完为 0。 */
+export function techLevel(s: GameState, n: TechNodeDef): number {
+  const t = s.tech;
+  const lv = n.repeatable ? t.levels[n.id] : undefined;
+  if (lv !== undefined) return lv;
+  return t.done.includes(n.id) || t.preResearched.includes(n.id) ? 1 : 0;
+}
+
+/** 下一级（不可重复的节点就是它本身）的工作量，人年：可重复节点每做完一级乘 TECH_REPEAT_WORK_GROWTH。 */
+export function techNodeWork(s: GameState, n: TechNodeDef): number {
+  if (!n.repeatable) return n.workPersonYears;
+  let w = n.workPersonYears;
+  for (let k = techLevel(s, n); k > 0; k--) w *= TECH_REPEAT_WORK_GROWTH;
+  return w;
+}
+
+/** 可重复节点还能不能再做一级（没有上限或没到上限）。 */
+function belowMaxLevel(s: GameState, n: TechNodeDef): boolean {
+  return n.maxLevel === undefined || techLevel(s, n) < n.maxLevel;
+}
+
+/**
+ * 立项前要先完成的节点：模板被某个节点的 unlocksProject 列出、那个节点还没生效（不在 done；预研完成而所属阶段没到的不算）。
+ * 不需要节点时为 null。projects.handleProjectAction 的 startProject 校验它；界面可以拿它写锁定原因。
+ */
+export function techProjectLock(s: GameState, template: ProjectTemplateId): TechNodeDef | null {
+  for (const n of TECH_NODES) if (n.unlocksProject?.includes(template) && !s.tech.done.includes(n.id)) return n;
+  return null;
 }
 
 // ============================================================================
 // 改写（只在本文件里用）
 // ============================================================================
 
-/** 按已完成的节点重算效果、加成、标志的缓存。节点完成时调用（地基里没有节点会完成）。 */
-export function recomputeTechEffects(s: GameState): void {
-  const t = s.tech;
+/**
+ * 由已完成（已生效）的节点算出效果、加成、标志的缓存（纯函数；recomputeTechEffects 和存档迁移共用一份）。done 里按顺序连乘 / 累加；
+ * 可重复节点的效果按做完的级数（levels，缺省 1）乘几次。
+ */
+export function techCacheFor(
+  done: readonly string[], levels: Readonly<Record<string, number>>,
+): { effects: Record<TechEffectKey, number>; bonuses: Record<TechBonusKey, number>; flags: Record<TechFlag, boolean> } {
   const eff = neutralEffects(), bon = neutralBonuses(), fl = neutralFlags();
-  for (const id of t.done) {
+  for (const id of done) {
     const n = techNode(id);
     if (!n) continue;
+    const times = n.repeatable ? (levels[id] ?? 1) : 1;
     for (const e of n.effects) {
-      if (e.mul !== undefined && (TECH_EFFECT_KEYS as readonly string[]).includes(e.key)) eff[e.key as TechEffectKey] *= e.mul;
-      if (e.add !== undefined && (TECH_BONUS_KEYS as readonly string[]).includes(e.key)) bon[e.key as TechBonusKey] += e.add;
+      for (let k = 0; k < times; k++) {
+        if (e.mul !== undefined && (TECH_EFFECT_KEYS as readonly string[]).includes(e.key)) eff[e.key as TechEffectKey] *= e.mul;
+        if (e.add !== undefined && (TECH_BONUS_KEYS as readonly string[]).includes(e.key)) bon[e.key as TechBonusKey] += e.add;
+      }
     }
     for (const f of n.unlocks) fl[f] = true;
   }
-  t.effects = eff; t.bonuses = bon; t.flags = fl;
+  return { effects: eff, bonuses: bon, flags: fl };
+}
+
+/** 按已完成的节点重算效果、加成、标志的缓存。节点完成、预研生效时调用。只算 done 里的节点（已预研的不算）。 */
+export function recomputeTechEffects(s: GameState): void {
+  const t = s.tech;
+  const c = techCacheFor(t.done, t.levels);
+  t.effects = c.effects; t.bonuses = c.bonuses; t.flags = c.flags;
+}
+
+/**
+ * 进入新阶段时：所属阶段已到的预研节点按完成顺序并进 done，重算一次缓存，记一条日志。没有这样的节点时什么都不做。
+ * phases.stepPhases 在阶段切换的那一刻调用；stepTech 开头再兜一次（测试直接改阶段时也成立）。
+ */
+export function activatePreResearch(s: GameState): void {
+  const t = s.tech;
+  if (t.preResearched.length === 0) return;
+  const ready: TechNodeDef[] = [];
+  const rest: string[] = [];
+  for (const id of t.preResearched) {
+    const n = techNode(id);
+    if (n !== undefined && n.phase <= s.phase.current) ready.push(n); else rest.push(id);
+  }
+  if (ready.length === 0) return;
+  t.preResearched = rest;
+  for (const n of ready) t.done.push(n.id);
+  recomputeTechEffects(s);
+  logEvent(s, 'tech', `${phaseName(s.phase.current)}：预研的节点生效——${ready.map((n) => `「${n.label}」`).join('、')}`, 'good');
 }
 
 // ============================================================================
@@ -161,27 +245,59 @@ export function techResearchSpeed(s: GameState, laborPerYear: number): number {
   return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);
 }
 
-/** 节点现在能不能研究（前置都完成、没锁定、研究承载、阶段够、没做完）。 */
+/**
+ * 节点现在能不能研究（前置都完成、没锁定、研究承载、阶段够、没做完）——当前阶段的规则（M3 起的语义，默认策略读它）。
+ * 研究量实际落在哪个节点上由 techPreResearchable 定（含预研和可重复节点的下一级）。
+ */
 export function techResearchable(s: GameState, n: TechNodeDef): boolean {
   if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current) return false;
   if (s.tech.done.includes(n.id)) return false;
   return n.prereqs.every((p) => s.tech.done.includes(p));
 }
 
+/**
+ * 节点现在能不能投研究量（stepTech 与研究行动用；调度方 R-8 的 C + D）：
+ * - 所属阶段不高于“当前阶段 + 1”（下一阶段的节点可以预研），没锁定、研究承载、没做完也没预研完；
+ * - 前置都已完成或已预研；
+ * - 已完成的可重复节点：所属阶段已到、没到等级上限时可以接着做下一级（预研只做第一级）。
+ * 没有预研、没有可重复节点时与 techResearchable 对当前阶段节点的判断相同。
+ */
+export function techPreResearchable(s: GameState, n: TechNodeDef): boolean {
+  if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current + 1) return false;
+  const t = s.tech;
+  if (t.preResearched.includes(n.id)) return false;
+  if (t.done.includes(n.id)) return n.repeatable === true && n.phase <= s.phase.current && belowMaxLevel(s, n);
+  return n.prereqs.every((p) => t.done.includes(p) || t.preResearched.includes(p));
+}
+
 function completeNode(s: GameState, n: TechNodeDef, silent: boolean): void {
   const t = s.tech;
-  t.done.push(n.id);
-  t.doneDay[n.id] = s.day;
+  const early = n.phase > s.phase.current;            // 预研：到所属阶段才生效
+  const first = !t.done.includes(n.id);              // 可重复节点做下一级时已经在 done 里
+  if (n.repeatable) t.levels[n.id] = (t.levels[n.id] ?? 0) + 1;
+  if (first) {
+    if (early) t.preResearched.push(n.id); else t.done.push(n.id);
+    t.doneDay[n.id] = s.day;
+  }
   delete t.progress[n.id];
   const q = t.queue.indexOf(n.id);
-  if (q >= 0) t.queue.splice(q, 1);
-  recomputeTechEffects(s);
-  if (!silent) logEvent(s, 'tech', `科技完成：${TECH_BRANCH_LABELS[n.branch]}「${n.label}」`, 'good');
+  // 可重复节点没到上限、所属阶段已到时留在队列里接着做下一级
+  if (q >= 0 && !(n.repeatable && !early && belowMaxLevel(s, n))) t.queue.splice(q, 1);
+  if (!early) recomputeTechEffects(s);
+  if (silent) return;
+  const name = `${TECH_BRANCH_LABELS[n.branch]}「${n.label}」`;
+  if (early) logEvent(s, 'tech', `预研完成：${name}，到${phaseName(n.phase)}生效`, 'good');
+  else if (n.repeatable) logEvent(s, 'tech', `科技完成：${name}第 ${techLevel(s, n)} 级`, 'good');
+  else logEvent(s, 'tech', `科技完成：${name}`, 'good');
 }
+
+/** 一天之内最多完成几次（节点或可重复节点的一级）：队列长度 + 1，再加可重复节点的级数（防死循环的护栏，不是游戏性常数）。 */
+const MAX_COMPLETIONS_PER_DAY = TECH_QUEUE_MAX + 1 + TECH_NODES.reduce((a, n) => a + (n.repeatable && n.maxLevel !== undefined ? n.maxLevel : 0), 0);
 
 /** 每日科技树（tick 顺序 9b）。 */
 export function stepTech(s: GameState): void {
   const t = s.tech;
+  if (t.preResearched.length > 0) activatePreResearch(s);
   // 由项目承载的节点：项目完工即完成，静默登记（项目完工和解锁效果在项目模块里已经各记了一条日志，这里不再重复）
   for (const n of TECH_NODES) {
     if (n.carrier.kind !== 'project' || t.done.includes(n.id)) continue;
@@ -189,38 +305,47 @@ export function stepTech(s: GameState): void {
     if (hasCompleted(s, n.carrier.template)) completeNode(s, n, true);
   }
 
-  t.laborPersonYearsPerYear = researchLaborFromSpend(s.grok.researchFundedPerYear);
+  t.laborPersonYearsPerYear = researchLaborFromSpend(s.grok.researchFundedPerYear, s);
   t.speedPerYear = techResearchSpeed(s, t.laborPersonYearsPerYear);
 
-  // 把今天的研究量分给队列里第一个可研究的节点；做完有余量就接着给下一个
+  // 把今天的研究量分给队列里第一个能投研究量的节点（含预研、可重复节点的下一级）；做完有余量就接着给下一个
   let budget = t.speedPerYear / DAYS_PER_YEAR;
   if (!(budget > 0)) return;
-  for (let guard = 0; guard < TECH_QUEUE_MAX + 1 && budget > 0; guard++) {
+  for (let guard = 0; guard < MAX_COMPLETIONS_PER_DAY && budget > 0; guard++) {
     let target: TechNodeDef | undefined;
     for (const id of t.queue) {
       const n = techNode(id);
-      if (n && techResearchable(s, n)) { target = n; break; }
+      if (n && techPreResearchable(s, n)) { target = n; break; }
     }
     if (!target) return;
     const have = t.progress[target.id] ?? 0;
-    const need = target.workPersonYears - have;
+    const need = techNodeWork(s, target) - have;
     if (budget >= need) { budget -= need; completeNode(s, target, false); }
     else { t.progress[target.id] = have + budget; return; }
   }
 }
 
-/** setResearchQueue：业务校验后替换队列。 */
+/**
+ * setResearchQueue：业务校验后替换队列。可以排下一阶段的节点（预研）和没到上限的可重复节点；再往后阶段的节点、
+ * 已完成或已预研完的节点不能排。前置没完成的节点可以排（排在前置后面，等前置做完）。
+ */
 export function handleTechAction(s: GameState, a: TechAction): ActionResult {
+  const t = s.tech;
   const seen = new Set<string>();
   for (const id of a.queue) {
     const n = techNode(id);
     if (!n) return { ok: false, code: 'notFound', message: `没有这个研究节点：${id}` };
     if (n.locked) return { ok: false, code: 'blocked', message: `“${n.label}”还没有解锁` };
     if (n.carrier.kind !== 'research') return { ok: false, code: 'blocked', message: `“${n.label}”由项目承载，不用排进研究队列` };
-    if (s.tech.done.includes(id)) return { ok: false, code: 'blocked', message: `“${n.label}”已经完成` };
+    if (n.phase > s.phase.current + 1) return { ok: false, code: 'blocked', message: `“${n.label}”要到${phaseName(n.phase)}才能研究（最多预研下一个阶段）` };
+    if (t.preResearched.includes(id)) return { ok: false, code: 'blocked', message: `“${n.label}”已经预研完成，到${phaseName(n.phase)}生效` };
+    if (t.done.includes(id)) {
+      if (!n.repeatable) return { ok: false, code: 'blocked', message: `“${n.label}”已经完成` };
+      if (!belowMaxLevel(s, n)) return { ok: false, code: 'blocked', message: `“${n.label}”已经做到最高的第 ${techLevel(s, n)} 级` };
+    }
     if (seen.has(id)) return { ok: false, code: 'invalid', message: `“${n.label}”重复了` };
     seen.add(id);
   }
-  s.tech.queue = a.queue.slice();
+  t.queue = a.queue.slice();
   return { ok: true };
 }

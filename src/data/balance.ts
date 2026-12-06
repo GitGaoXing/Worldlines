@@ -723,6 +723,7 @@ export const TECH_SET = {
   lockedPlaceholderMul: 0.8,     // 阶段三以后的占位节点：先给一个温和的数，M4 起按阶段再定
   massDriverFlightCostMul: 0.5,  // 月面质量投射器（锁定占位，M4 再定）
   reversibleComputeMul: 2,       // 可逆计算（锁定占位，D 级，M5 再定）
+  backhaulCapacityMul: 2,        // （M4-G，设计 5.3 的名字，按调度方要求放在这张表里）在轨算力回传：Starlink 激光网容量 ×2，取代上面的 backhaulBusCostMul
 } as const;
 
 // ---- M3-D：监督容量、对齐风险与调度员（oversight.ts、dispatcher.ts）----
@@ -1194,3 +1195,46 @@ export const LUNAR_CARGO_FLIGHTS_PER_DELIVERY = 6;
 // 归实现包 G（科技树 phase ≥ 4 才锁定、阶段三节点的真效果、预研与可重复的工程迭代节点（调度方 R-8 的 C + D）、离线按阶段流速（R-12））。
 // 放：可重复节点的工作量倍数与等级上限、预研相关的常数等。流速本身仍是上面「日历与流速」小节的 BASE_DAYS_PER_MINUTE 与
 // 「阶段门槛」小节的 PHASE_SPEED_FACTOR，sim/pacing.ts 读它们。
+// 实现时的说明：预研（R-8 C）没有新常数——能预研的范围固定是“下一个阶段”。可重复节点的等级上限不是常数，由 data/tech.ts 用
+// START 的物理极限推出（发射降本迭代：总的入轨成本倍数不能把每次飞行压到推进剂成本以下）。M3-C 的 TECH_SET 里
+// padMultiDailyMul、backhaulBusCostMul、massDriverFlightCostMul 三项从此不再被节点表读（被下面的数取代），按规则只追加不删。
+// 例外：在轨算力回传的 backhaulCapacityMul 按设计 5.3 的名字和调度方的要求加在 M3-C 的 TECH_SET 末尾（本节以外唯一的一处改动）。
+
+/**
+ * 一天多次发射节点把发射台最短周转压到的天数（E 包交接：否则每台受周转限制到不了一天多次档的 PAD_ANNUAL_CAP_MULTIDAILY = 200 次/年；
+ * 364 / 1.8 ≈ 202 次/年，年上限 200 成为约束）。设定值：现实里 Starship 没有这个数；Falcon 9 同一发射台最短约 45 小时 ≈ 1.9 天（二手）。
+ * data/tech.ts 用它和现有周转基准（复用后 PAD_TURNAROUND_DAYS_REUSE × 快速周转节点的倍数 = 12 天）反推节点的倍数。
+ */
+export const PAD_TURNAROUND_DAYS_MULTIDAILY = 1.8;
+/** 地月中继节点给月面遥操作效率（techEffect 'teleopProductivity'）乘的倍数（设计 8.2）。设定值。 */
+export const LUNAR_RELAY_GAIN = 1.5;
+/** 月面作业节点给月面 Optimus 产出（techEffect 'lunarProductivity'）乘的倍数（设计 8.2）。设定值。 */
+export const LUNAR_OPS_GAIN = 1.5;
+/**
+ * 体力类 Grok 节点给体力市场可卖份额加的比例（设计 8.2 写作“+FLEET_PHYS_SHARE_GAIN”）。physSaleableShare 是倍数键，
+ * 按 ×(1 + 这个值) 写进节点表；份额不超过 1 由读点（C 包 markets）保证。设定值。
+ */
+export const FLEET_PHYS_SHARE_GAIN = 0.25;
+/**
+ * M4 起节点效果的分档（设定值，没有现实数字；有现实锚点的倍数由 data/tech.ts 用 START 推出）。M3-C 的 TECH_SET 在上面的小节里，
+ * 本包只能在这一节追加，所以另起一张表。mul 乘到效果键上（越小越好的键用小于 1 的数），slots 加到加成键上。
+ */
+export const TECH_SET_M4 = {
+  optimusLineCapMul: 2,          // 百万台产线：单条 Optimus 产线年产上限 ×2（调度方补）
+  optimusRecallMul: 0.5,         // Optimus 可靠性研究：召回概率减半（设计 8.3）
+  optimusLaborMul: 1.5,          // 工厂上岗：每台工厂 Optimus 的人年 ×1.5（设计 8.3；阶段一节点，读点处只在阶段 ≥ 2 生效）
+  cybercabLineCapMul: 2,         // Cybercab 量产：单线年产上限 ×2（设计 8.3；同上）
+  terafabRampMul: 0.7,           // 良率爬坡、先进制程：Terafab 良率爬坡天数各 ×0.7（设计 5.4 / 8.3）
+  cislunarMul: 0.5,              // 深空拖船：地月货运每次要的架次 ×0.5（设计 8.2）
+  relayStarlinkMul: 1.25,        // 地月中继：Starlink 网络容量 ×1.25（设计 8.2，保留 M3 占位的量级）
+  insituComputeMul: 1.25,        // 就地制造（在轨封装）：计算载荷比功率 ×1.25（设计 8.2）
+  insituBusCostMul: 0.9,         // 就地制造：卫星平台成本 ×0.9（设计 8.2）
+  researcherCostMul: 0.5,        // 研究员智能体群：研究人力单价减半，同样的钱买两倍人年（设计 8.2）
+  swarmShellCapacityMul: 2,      // 群体轨道协调：每个壳层的容量 ×2（设计 8.2）
+  swarmKesslerMul: 0.5,          // 群体轨道协调：碰撞级联风险减半（设计 8.2）
+  scalableOversightSlots: 4,     // 可扩展监督：监督容量 +4 格（设计 8.2）
+} as const;
+/** 可重复的工程迭代节点（R-8 D）：每做完一级，下一级的工作量乘这个数（设计 8.4：每次 ×2）。设定值。 */
+export const TECH_REPEAT_WORK_GROWTH = 2;
+/** 发射降本迭代每级给入轨成本（techEffect 'flightCost'）乘的倍数（设计 8.4 的例子：每级 −5%）。设定值；等级上限见 data/tech.ts。 */
+export const TECH_REPEAT_FLIGHT_COST_MUL = 0.95;

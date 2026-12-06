@@ -52,6 +52,7 @@ import { START } from '../data/start2027';
 import { UNIT_ENTITY, type EntityId, type UnitId } from './ids';
 import { logEvent, openDecision, regulatorySlowdownFactor } from './events';
 import { phaseName } from './phases';
+import { techProjectLock } from './tech';
 import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
 import { teslaCostRate } from './companies';
 import { labourFactor, optimusLineBlockedReason } from './optimus';
@@ -651,6 +652,9 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
     case 'startProject': {
       const tb = PROJECT_TEMPLATES[a.template];
       if (tb.minPhase !== undefined && s.phase.current < tb.minPhase) return fail('blocked', `「${tb.label}」要到${phaseName(tb.minPhase)}才能立项`);
+      // M4-G：被科技节点的 unlocksProject 列出的模板，要那个节点已完成（并已生效）才能立项
+      const techLock = techProjectLock(s, a.template);
+      if (techLock !== null) return fail('blocked', `要先研究「${techLock.label}」`);
       if (!tb.repeatable) {
         for (const p of s.projects.list) {
           if (p.template === a.template && p.status !== 'cancelled') {
