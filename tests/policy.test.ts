@@ -135,7 +135,8 @@ describe('日常操作', () => {
     expect(s.orbital.lineCapacityPerYear).toBeGreaterThan(0);
     expect(s.launch.manifest.orbitalCompute).toBe(1);
     expect(s.chips.split.orbital).toBeGreaterThan(0);
-    expect(s.launch.starship.pads).toBeGreaterThan(1);
+    const padsPlanned = s.launch.starship.pads + s.projects.list.filter((p) => p.template === 'launchPad' && p.status === 'active').length;
+    expect(padsPlanned).toBeGreaterThan(1);
   });
   it('策略发出的行动（除决策回答外）在一整段阶段一里都不被拒绝', () => {
     const s = fresh();

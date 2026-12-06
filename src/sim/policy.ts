@@ -16,6 +16,9 @@
 //     发射台按“产线年产量需要多少次飞行”加；地面机房在钱、电、芯片都不卡时扩（自建电源）；芯片卡住时立 Terafab。
 //  5. 芯片：订单 = 配额（芯片卡、钱不紧时加到超配额上限）；地面与在轨的份额按各自的需求分；电力卡住时地面不再要芯片。
 //  6. 资金：份额按各线需求重设；现金少而钱紧时先发债、借不到再增发。董事会的松紧档见 answerFor。
+//  钱富余（资金利用率 < POLICY_CASH_RICH_UTIL 且现金超过 POLICY_CASH_RICH_DAYS 天的日预算）时，把钱花在关键路径上：
+//  产线计划期缩到 POLICY_SAT_PLAN_YEARS_RICH，机房和发射台各多开 POLICY_RICH_EXTRA_CONCURRENT 个并行项目。
+//  “钱紧”看的是资金压力的利用率（各投资线想花的 / 日预算，economy.ts），不是 想花 / 花到。
 //
 // 【不做的事】不做公开承诺（项目节点只在关键项目上选“加急”）；不调算力三分（开局的服务 / 训练各半）；
 // 不设经营单元目标；不做关联交易（合并前两家各花各的）。
@@ -25,7 +28,7 @@ import {
   POLICY_CASH_LOW_DAYS, POLICY_CASH_RICH_DAYS, POLICY_CASH_TIGHT_RATIO, POLICY_DC_SIZE_W, POLICY_DEBT_DRAW_SHARE,
   POLICY_DEBT_MAX_RATE, POLICY_DESIGN_MIN_GAIN, POLICY_EQUITY_DRAW_SHARE, POLICY_LAUNCH_HEADROOM, POLICY_LINE_MIN_STEP,
   POLICY_MAX_CONCURRENT_DC, POLICY_MAX_CONCURRENT_PADS, POLICY_ORDER_HYSTERESIS, POLICY_RELEASE_MIN_STEP_OOM,
-  POLICY_RUSH_CRITICAL, POLICY_SAT_PLAN_YEARS, POLICY_SPLIT_HYSTERESIS, REFUEL_MISSION_FLIGHTS, SAT_BUS_MASS_SHARE,
+  POLICY_RUSH_CRITICAL, POLICY_SAT_PLAN_YEARS, POLICY_SAT_PLAN_YEARS_RICH, POLICY_CASH_RICH_UTIL, POLICY_RICH_EXTRA_CONCURRENT, POLICY_SPLIT_HYSTERESIS, REFUEL_MISSION_FLIGHTS, SAT_BUS_MASS_SHARE,
   SAT_MIN_SHARE, type ProjectTemplateId,
 } from '../data/balance';
 import type { Action } from './actions';
@@ -69,6 +72,8 @@ interface View {
   cashRatio: number;
   cashTight: boolean;
   cashLow: boolean;
+  /** 钱富余：预算的利用率低于 POLICY_CASH_RICH_UTIL，且现金超过 POLICY_CASH_RICH_DAYS 天的日预算。富余时把钱花在关键路径上。 */
+  cashRich: boolean;
   /** 各集团约束是否在卡（利用率 ≥ 阈值）且是最紧的那一环之一。 */
   binding: GroupConstraint;
   isBinding: boolean;
@@ -89,6 +94,7 @@ function makeView(s: GameState): View {
     s, cash, budgetDaily, cashRatio,
     cashTight: cashRatio > POLICY_CASH_TIGHT_RATIO,
     cashLow: cash < POLICY_CASH_LOW_DAYS * budgetDaily,
+    cashRich: cashRatio < POLICY_CASH_RICH_UTIL && cash > POLICY_CASH_RICH_DAYS * budgetDaily,
     binding: b.group.binding, isBinding: b.group.isBinding, util,
     active: s.projects.list.filter((p) => p.status === 'active'),
   };
@@ -219,14 +225,14 @@ function launchAndSatellites(v: View, out: Action[]): void {
 }
 
 /** 产线规划：门槛还差多少颗 ÷ 计划期 = 年产目标，颗/年。 */
-function satTargetPerYear(s: GameState): number {
+function satTargetPerYear(s: GameState, rich: boolean): number {
   const per = satEffW(s);
   if (!(per > 0)) return 0;
   const missing = Math.max(0, PHASE1_ORBITAL_COMPUTE_W - s.orbital.metrics.effectiveW);
   let queued = 0;
   for (const m of s.orbital.manifest) queued += m.count * specEffectiveW(m.spec);
   const needSats = Math.max(0, missing - queued) / per;
-  return needSats / POLICY_SAT_PLAN_YEARS;
+  return needSats / (rich ? POLICY_SAT_PLAN_YEARS_RICH : POLICY_SAT_PLAN_YEARS);
 }
 
 function projects(v: View, out: Action[]): void {
@@ -243,7 +249,8 @@ function projects(v: View, out: Action[]): void {
   // 卫星产线（阶段一里；之后照样按缺口扩）
   const lines = activeOf(v, 'satelliteLine');
   const plannedLine = o.lineCapacityPerYear + lines.reduce((a, p) => a + p.size, 0);
-  const target = satTargetPerYear(s);
+  const target = satTargetPerYear(s, v.cashRich);
+  const extra = v.cashRich ? POLICY_RICH_EXTRA_CONCURRENT : 0;
   if (lines.length === 0 && s.phase.current === 1 && target > plannedLine && !(v.cashTight && v.cashLow)) {
     const step = Math.max(POLICY_LINE_MIN_STEP, Math.round((target - plannedLine) / POLICY_LINE_MIN_STEP) * POLICY_LINE_MIN_STEP);
     out.push({ type: 'startProject', template: 'satelliteLine', size: step, powerSource: null });
@@ -256,12 +263,12 @@ function projects(v: View, out: Action[]): void {
   let capPlanned = starshipFlightsPerYearCap(s);
   const nPads = s.launch.starship.pads;
   for (let i = 0; i < pads.length; i++) capPlanned += padCap(s, nPads + i);
-  if (s.phase.current === 1 && pads.length < POLICY_MAX_CONCURRENT_PADS && capPlanned < flightsNeeded && !(v.cashTight && v.cashLow)) {
+  if (s.phase.current === 1 && pads.length < POLICY_MAX_CONCURRENT_PADS + extra && capPlanned < flightsNeeded && !(v.cashTight && v.cashLow)) {
     out.push({ type: 'startProject', template: 'launchPad', size: 1, powerSource: null });
   }
   // 地面机房：钱、电、芯片都不卡时扩（自建电源，不排并网队）
   const dcs = activeOf(v, 'groundDataCenter');
-  if (dcs.length < POLICY_MAX_CONCURRENT_DC && !v.cashTight && !v.cashLow && !tight(v, 'power') && !tight(v, 'chips')) {
+  if (dcs.length < POLICY_MAX_CONCURRENT_DC + extra && !v.cashTight && !v.cashLow && !tight(v, 'power') && !tight(v, 'chips')) {
     out.push({ type: 'startProject', template: 'groundDataCenter', size: POLICY_DC_SIZE_W, powerSource: 'self' });
   }
   // Terafab：芯片卡住、钱不紧

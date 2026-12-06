@@ -185,7 +185,7 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
   starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'projects', plannedDays: 91, costUsd: 4e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
   orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'projects', plannedDays: 61, costUsd: 2e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
-  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 150, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
+  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 260, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
   satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2e6, repeatable: true, unit: 'starlink', expensed: false },
   terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'projects', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab', expensed: false },
 };
@@ -524,12 +524,12 @@ export const GROK_EXTRA_TRAIN_BONUS_OOM: readonly [number, number] = [0, 0.2];
 // 默认策略（policy.ts）的阈值。它们描述的是“合理的普通玩家”怎样读界面上的数，不是世界的参数；
 // 改它们会改自动玩家的行为，从而改节奏测试的结果（tests/pacing.test.ts）。
 
-/** 资金“紧”：资金压力的 想花 / 花到 超过这个比值（这个比值本身总 ≥ 1；1 表示每一笔都付到了）。 */
-export const POLICY_CASH_TIGHT_RATIO = 1.05;
+/** 资金“紧”：资金压力的利用率（各投资线想花的 / 预算能给的，见 economy.ts）超过这个值。 */
+export const POLICY_CASH_TIGHT_RATIO = 1.0;
 /** 现金“少”：受管资金池的现金不到这么多天的日预算。少且紧时才融资。 */
 export const POLICY_CASH_LOW_DAYS = 182;
 /** 现金“多”：超过这么多天的日预算，而钱又紧（额度不够花）时，董事会改用激进档动用储备。 */
-export const POLICY_CASH_RICH_DAYS = 728;
+export const POLICY_CASH_RICH_DAYS = 365;
 /** 现金“告急”：不到这么多天的日预算时，董事会改用保守档。 */
 export const POLICY_CASH_CRITICAL_DAYS = 91;
 /** 每次发债借走剩余额度的这个比例；利率高于 POLICY_DEBT_MAX_RATE 时不借。 */
@@ -544,7 +544,13 @@ export const POLICY_ALLOCATION_HYSTERESIS = 0.1;
  * 卫星产线的规划：按“在轨算力离阶段一门槛还差多少颗卫星 ÷ 这么多年”定年产目标（玩家给自己定的公开计划期）。
  * 产线每次扩产至少 POLICY_LINE_MIN_STEP 颗/年；同时最多一个扩产项目在建。
  */
-export const POLICY_SAT_PLAN_YEARS = 2.5;
+export const POLICY_SAT_PLAN_YEARS = 1.5;
+/** 钱富余时的计划期（更激进地扩产）。 */
+export const POLICY_SAT_PLAN_YEARS_RICH = 1.0;
+/** 钱富余：资金利用率低于这个值（且现金超过 POLICY_CASH_RICH_DAYS 天的日预算）。 */
+export const POLICY_CASH_RICH_UTIL = 0.8;
+/** 钱富余时，机房和发射台的同时在建上限各多几个。 */
+export const POLICY_RICH_EXTRA_CONCURRENT = 1;
 export const POLICY_LINE_MIN_STEP = 200;
 /** 发射台：年发射能力要能装下产线年产量的这个倍数（另加加注演示的飞行）。同时在建的发射台项目上限。 */
 export const POLICY_LAUNCH_HEADROOM = 1.15;

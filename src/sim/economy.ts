@@ -196,7 +196,15 @@ export interface FinanceState {
     /** 本年度是否已经越过额度（越线一次记一次诉讼）。 */
     crossedThisYear: boolean;
   };
-  /** 资金压力：demand = 平滑想花，supply = 平滑花到（美元/日）。 */
+  /**
+   * 资金压力（美元/日），只看受管资金池的六条投资线（经营成本、利息、罚款不受预算管）：
+   *   demand = 各线想花的钱 Σ demandSmooth_i（trySpend 的请求额与 trySpendExact 没付成的整笔摊成的日额，平滑）；
+   *   supply = 预算能给的钱 = 日预算 B（平滑经营现金流 + 现金 × 松紧档的动用比例 / 364，见 dailyBudgetFor）。
+   * 利用率 < 1：预算有余量，不是瓶颈。利用率 > 1：想花的超过预算每天能给的，各线在吃额度桶里攒下的余量，
+   * 桶吃空以后就按份额注水、有的线拿不到钱 —— 这就是“钱紧”。额度桶只是几十天的缓冲，不算进供给（否则刚攒满时会把
+   * 一次性的存量读成持续的能力）。
+   * （M2 第一版是 想花 / 花到，按构造 ≥ 1，什么都不卡时也读成资金瓶颈；第二轮改成现在这样。）
+   */
   pressure: Pressure;
 }
 
@@ -756,8 +764,10 @@ export function stepEconomy(s: GameState): void {
   grantBudget(s);
   f.funding.requestedSmooth += (f.funding.requestedToday - f.funding.requestedSmooth) * a;
   f.funding.fundedSmooth += (f.funding.fundedToday - f.funding.fundedSmooth) * a;
-  f.pressure.demand = f.funding.requestedSmooth;
-  f.pressure.supply = f.funding.fundedSmooth;
+  let want = 0;
+  for (let i = 0; i < CAPEX_LINES.length; i++) want += bg.demandSmooth[CAPEX_LINES[i]];
+  f.pressure.demand = want;
+  f.pressure.supply = bg.dailyUsd;
   // 季度末：清零增发额度（raiseEquity 另按 raisedQuarter 惰性判断，两者一致）。
   if (isQuarterStart(s.day + 1)) {
     for (let i = 0; i < ENTITY_IDS.length; i++) { const ef = f.entities[ENTITY_IDS[i]]; ef.raisedThisQuarterUsd = 0; ef.raisedQuarter = quarterIndex(s.day + 1); }

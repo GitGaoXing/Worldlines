@@ -12,12 +12,12 @@
 
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, POLICY_CASH_TIGHT_RATIO } from '../src/data/balance';
+import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { advance, type StepContext } from '../src/sim/tick';
 import { defaultPolicy, type Policy } from '../src/sim/policy';
 import { isoGameDate } from '../src/sim/calendar';
-import { analyzeBottleneck } from '../src/sim/bottleneck';
+import { analyzeBottleneck, PHASE_WAIT_LABELS } from '../src/sim/bottleneck';
 import { playerComputeFlops, playerComputeW, playerKardashev, totalCash } from '../src/sim/derived';
 import { ocfPerYear } from '../src/sim/economy';
 import { gapOOM } from '../src/sim/research';
@@ -53,9 +53,10 @@ export interface Phase1Run {
   bottleneckDays: Record<BottleneckKey, number>;
   /** 每种瓶颈第一次出现的游戏日。 */
   bottleneckFirstDay: Record<BottleneckKey, number | null>;
-  /** 阶段一里资金“真紧”（资金压力 想花 / 花到 > POLICY_CASH_TIGHT_RATIO）的天数。资金的利用率按定义总 ≥ 1，所以瓶颈读数里的“资金”
-   *  有很多天只是“别的都不卡”；这个数看的是钱真的不够花的日子。 */
-  cashTightDays: number;
+  /** 阶段一里资金“超支”（各线想花的 > 预算能给的，资金利用率 > 1）的天数。 */
+  cashOverDays: number;
+  /** 阶段一里没有资源在卡的日子，按门槛在等什么（bottleneck.phaseWait）分的天数。 */
+  waitDays: Record<string, number>;
   /** 阶段一里回答的决策数。 */
   decisions: number;
   /** 决策平均间隔，现实分钟。 */
@@ -98,7 +99,8 @@ export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
   let flightsAtYearStart = 0;
   let stoppedBy = 'days';
   let decisionsAtPhaseEnd: number | null = null;
-  let cashTightDays = 0;
+  let cashOverDays = 0;
+  const waitDays: Record<string, number> = {};
 
   const csvRow = (b: BottleneckKey): void => {
     const pd = s.phase.enteredDay[2] >= 0 ? s.phase.enteredDay[2] - s.phase.enteredDay[1] : '';
@@ -119,7 +121,8 @@ export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
       bDays[b]++;
       if (bFirst[b] === null) bFirst[b] = s.day;
       const fp = s.finance.pressure;
-      if (fp.supply > 0 && fp.demand / fp.supply > POLICY_CASH_TIGHT_RATIO) cashTightDays++;
+      if (fp.supply > 0 && fp.demand / fp.supply > 1) cashOverDays++;
+      if (!a.isBinding) { const k = a.waiting ? a.waiting.key : 'other'; waitDays[k] = (waitDays[k] ?? 0) + 1; }
     }
     if (!opts.lean) {
       yearCounts[b]++;
@@ -148,7 +151,7 @@ export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
   const decisions = decisionsAtPhaseEnd ?? s.stats.decisionsAnswered;
   const spanDays = phaseDays ?? s.day;
   return {
-    seed, line, reached, phaseDays, minutes, thresholdDay: th, bottleneckDays: bDays, bottleneckFirstDay: bFirst, cashTightDays,
+    seed, line, reached, phaseDays, minutes, thresholdDay: th, bottleneckDays: bDays, bottleneckFirstDay: bFirst, cashOverDays, waitDays,
     decisions, minutesPerDecision: decisions > 0 ? spanDays / BASE_DAYS_PER_MINUTE / decisions : null,
     daysStepped: s.day, stoppedBy, yearly, csv, final: s,
   };
@@ -242,8 +245,12 @@ function main(): void {
   }
   if (dens.length > 0) console.log(`  决策密度：平均每 ${(dens.reduce((a, b) => a + b, 0) / dens.length).toFixed(2)} 分钟一个（范围 ${Math.min(...dens).toFixed(2)}–${Math.max(...dens).toFixed(2)}）`);
   console.log(`  瓶颈类型数（阶段内出现过的）：最少 ${Math.min(...types)}，最多 ${Math.max(...types)}；资金先于电力出现：${cashFirst}/${runs.length}，资金之后出现电力：${cashThenPower}/${runs.length}`);
-  const tightDays = runs.reduce((a, r) => a + r.cashTightDays, 0);
-  console.log(`  资金“真紧”（想花/花到 > ${POLICY_CASH_TIGHT_RATIO}）占阶段内时间：${pct(tightDays / allDays)}（瓶颈读数里的“资金”包括“别的都不卡”的日子）`);
+  const overDays = runs.reduce((a, r) => a + r.cashOverDays, 0);
+  console.log(`  资金超支（想花的 > 预算能给的）占阶段内时间：${pct(overDays / allDays)}`);
+  const wd: Record<string, number> = {};
+  for (const r of runs) for (const [k, d] of Object.entries(r.waitDays)) wd[k] = (wd[k] ?? 0) + d;
+  const WL: Record<string, string> = { ...PHASE_WAIT_LABELS, other: '其他' };
+  console.log(`  没有资源在卡时门槛在等：${Object.entries(wd).sort((x, y) => y[1] - x[1]).map(([k, d]) => `${WL[k] ?? k} ${pct(d / allDays)}`).join('，') || '—'}`);
   console.log(`  瓶颈占时合计：${BOTTLENECK_KEYS.filter((k) => totalDays[k] > 0).map((k) => `${LABEL[k]} ${pct(totalDays[k] / allDays)}`).join('，')}`);
 
   const yr = runs.find((r) => r.seed === yearlySeed) ?? runs[0];

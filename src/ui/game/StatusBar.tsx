@@ -62,8 +62,8 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
           <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : '没有'}</dd>
         </div>
         <div class={`hud__metric${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
-          <dt>{bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : '最紧一环'}</dt>
-          <dd>{bar.bottleneck.label}</dd>
+          <dt>{bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : bar.bottleneck.waitingLabel ? '没有资源在卡 · 门槛在等' : '最紧一环'}</dt>
+          <dd>{bar.bottleneck.isBinding || !bar.bottleneck.waitingLabel ? bar.bottleneck.label : bar.bottleneck.waitingLabel}</dd>
         </div>
       </dl>
     </div>

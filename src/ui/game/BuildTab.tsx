@@ -11,7 +11,7 @@ import { formatGameDate } from '../../sim/calendar';
 import { formatFlops, formatNumber, formatPct, formatPower, formatUsd } from '../format';
 import { gameStore, useGame } from './session';
 import { DraftSlider, Hint, ShareSliders } from './controls';
-import { formatGrokGap, formatMetric } from './units';
+import { formatDays, formatGrokGap, formatMetric } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
 /** 年产滑杆：产线能力的这么多倍为上限（可以先定高于现有产线的目标），至少到这么多颗，步长。 */
@@ -182,6 +182,9 @@ function BottleneckCard({ v }: { v: BuildTabView }) {
   const g = v.bottleneck.group;
   return (
     <Card title="集团瓶颈" subtitle="利用率 = 需求 / 供给；从紧到松排列。最紧且利用率很高的那一环正在卡住扩张。" level={3}>
+      {!g.isBinding && g.waiting && (
+        <p class="fineprint">现在没有哪种资源在卡；阶段门槛在等：{g.waiting.label}（按公开信息粗估还要约 {formatDays(g.waiting.daysLeft)}）。</p>
+      )}
       <ul class="bn-list">
         {g.readings.map((r) => {
           const on = r.key === g.binding && g.isBinding;

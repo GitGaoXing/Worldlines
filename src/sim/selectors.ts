@@ -73,7 +73,8 @@ export interface StatusBarView {
   kardashev: number;
   /** 最近到期的承诺。 */
   nearestCommitment: { projectId: string; label: string; dueDay: number; daysLeft: number } | null;
-  bottleneck: { key: string; label: string; isBinding: boolean };
+  /** waitingLabel：没有资源在卡时，阶段门槛实际在等什么（bottleneck.phaseWait）；在卡或没有门槛时为 null。 */
+  bottleneck: { key: string; label: string; isBinding: boolean; waitingLabel: string | null };
   /** 有待决事件（时间停住）。 */
   blockedByDecision: boolean;
 }
@@ -96,7 +97,7 @@ export function selectStatusBar(s: GameState): StatusBarView {
     grokGapMonths: gapMonths(s),
     kardashev: playerKardashev(s),
     nearestCommitment: nc ? { projectId: nc.project.id, label: nc.project.label, dueDay: nc.commitment.dueDay, daysLeft: nc.commitment.dueDay - s.day } : null,
-    bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding },
+    bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding, waitingLabel: b.waiting ? b.waiting.label : null },
     blockedByDecision: s.events.pending !== null,
   };
 }
