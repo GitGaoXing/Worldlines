@@ -27,26 +27,44 @@
 // - 压力 pressure（W/年）：demand = 地面机房（已建与在建）空着的机位 ÷ CHIP_DEMAND_HORIZON_YEARS − 库存折算
 //   + 卫星产线想要的芯片（单星芯片功率 × min(年产目标, 产线能力)）；supply = 到货能力（配额 × (1 + 超配额份额) + Terafab 当前产能）。
 //
-// 【M4 地基新增的字段】（M4 实现包 B 接上；现在不维护，阶段一逐位不变）
-// - modules：Terafab 模块化产能（片/月、W/年、上线日、良率）。旧的单体 terafab 字段保留；从第 4 版存档迁移时，已投产的一期记成第 0 号模块。
-// - grade：库存按等级分（标准 / 空间级，W）。新开局与迁移时全部算标准级。
-// - 决策 'terafabYield' 只有桩（不会出现）。
+// 【M4-B：Terafab 模块化、空间级芯片、绕过配额】
+// - 一期（项目 'terafab'）的行为一字不改，仍由 c.terafab 单体字段推进。它同时被镜像成第 0 号模块 tf0（片/月记 0，只当标记；
+//   投产那天由 stepChips 写入，之后每天把 c.terafab 的产能和良率抄进去）。新开局和第 4 版存档迁移（codec.migrate4to5）都是这个形状。
+//   产出 = 一期（单体字段）+ 其余模块（id ≠ 'tf0'）各自 产能 × 良率；tf0 不重复计。
+// - 模块（项目 'terafabModule'，size = 片/月；一期完工后才允许立项，见 projects.handleProjectAction）完工当天上线：
+//     满良率产能 = 片/月 × 12 × CHIP_W_PER_WAFER（W/年；moduleCapacityWPerYear），实际产出再乘当前良率。
+//     CHIP_W_PER_WAFER 与每片/月造价的推导见 balance.ts：模块与一期同每瓦造价（每 W/年 21.28 美元），所以一期的 0.79 GW/年不变。
+//     参照：START 的 CoWoS 月产能 13 万 → 20 万 → 26 万片，是“一个先进封装厂”的量级。
+// - 良率爬坡：每个模块独立，rampProgress 0→1 每天加 1 / (TERAFAB_RAMP_DAYS × techEffect('terafabRamp'))（科技越强越快；
+//   用进度累加而不是按上线天数算，所以科技效果中途变化也不会让良率倒退），良率 = TERAFAB_YIELD_START + (1 − TERAFAB_YIELD_START) × 进度。
+//   进度到 TERAFAB_YIELD_DECISION_AT（一半）时确定性地开一次 'terafabYield' 决策（不用随机数）：
+//   「加钱提速」（花模块建设费用的 TERAFAB_YIELD_BOOST_COST_SHARE，之后爬坡速度 ×TERAFAB_YIELD_BOOST_SPEEDUP，即剩余时间减半）或「等」。
+//   默认选项是「等」；“有钱时加钱提速”是默认策略（二波包 I）的事。一期（tf0）不开这个决策（它的行为要和 M3 逐位相同）。
+// - 空间级：科技解锁 spaceGradeChips（radHard 节点）之后，Terafab 产出（含一期）的 min(CHIP_SPACE_GRADE_SHARE_MAX, 在轨份额 split.orbital)
+//   是空间级，那部分单位成本 ×CHIP_SPACE_GRADE_PREMIUM。在轨份额为 0 就不产空间级（没人要，不付溢价）。
+//   grade.standard / grade.space 是同一批库存的另一种划分：grade.standard + grade.space = inventoryW（不变量 M4-B）。
+//   【与实现包 A 的接口】takeChips(s, 'orbital', w) 先扣 grade.space 再扣标准级；其他去处先扣标准级、不够再扣空间级。
+//   包 A 在领芯片前读 grade.space 推算这批卫星的空间级份额，所以这个顺序不能改。预留（reserved / split）规则不动。
+// - 绕过配额：quotaWPerYear 和超配额溢价只管外购；Terafab 的产出走 addToInventory，不经过配额、不占外购订单，
+//   这就是“逃出配额”的唯一出口。配额照旧 × CHIP_QUOTA_GROWTH_PER_YEAR 每年增长，超配额最多 CHIP_OVER_QUOTA_MAX_SHARE、溢价 CHIP_OVER_QUOTA_PREMIUM。
 
 import {
   CHIP_DEMAND_HORIZON_YEARS, CHIP_INVENTORY_MAX_DAYS, CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, CHIP_QUOTA_GROWTH_PER_YEAR,
-  CHIP_RESERVE_HOLD_DAYS, CHIP_SPLIT_START, DAYS_PER_YEAR, SAT_BUS_MASS_SHARE, TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR, TERAFAB_RAMP_DAYS,
-  TERAFAB_TESLA_SHARE, TERAFAB_UNIT_COST_SHARE, TERAFAB_YIELD_START,
+  CHIP_RESERVE_HOLD_DAYS, CHIP_SPACE_GRADE_PREMIUM, CHIP_SPACE_GRADE_SHARE_MAX, CHIP_SPLIT_START, CHIP_W_PER_WAFER, DAYS_PER_YEAR,
+  SAT_BUS_MASS_SHARE, TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR, TERAFAB_RAMP_DAYS,
+  TERAFAB_TESLA_SHARE, TERAFAB_UNIT_COST_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE, TERAFAB_YIELD_BOOST_SPEEDUP, TERAFAB_YIELD_DECISION_AT,
+  TERAFAB_YIELD_START,
 } from '../data/balance';
 import { START } from '../data/start2027';
 import { creditRelatedSupply, spendable, trySpend } from './economy';
-import { logEvent } from './events';
-import { techEffect } from './tech';
+import { logEvent, openDecision } from './events';
+import { techEffect, techUnlocked } from './tech';
 import { makePressure, type Pressure } from './ids';
 import type { ActionResult, ChipsAction } from './actions';
 import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
 
-/** （M4）Terafab 的一个模块。 */
+/** （M4）Terafab 的一个模块。id 'tf0' 是一期的镜像（片/月 = 0，只当标记）；其余模块的 id 就是项目 id。 */
 export interface TerafabModule {
   id: string;
   /** 晶圆产能，片/月。 */
@@ -57,6 +75,12 @@ export interface TerafabModule {
   onlineDay: number;
   /** 当前良率，0–1。 */
   yieldFactor: number;
+  /** （M4-B）爬坡进度 0–1：良率 = TERAFAB_YIELD_START + (1 − TERAFAB_YIELD_START) × 进度。 */
+  rampProgress: number;
+  /** （M4-B）已经花钱提速（爬坡速度 ×TERAFAB_YIELD_BOOST_SPEEDUP）。 */
+  boosted: boolean;
+  /** （M4-B）'terafabYield' 决策已经开过（一个模块只开一次；一期镜像记 true）。 */
+  asked: boolean;
 }
 
 export interface ChipsState {
@@ -157,9 +181,29 @@ export function purchaseCapacityWPerYear(c: ChipsState): number {
   return c.quotaWPerYear * (1 + CHIP_OVER_QUOTA_MAX_SHARE);
 }
 
-/** Terafab 当前年产出（产能 × 良率），W/年。 */
+/** （M4-B）模块的产能，W/年 = 片/月 × 12 × CHIP_W_PER_WAFER × 良率（yieldFactor = 1 即满良率产能）。 */
+export function moduleCapacityWPerYear(wafersPerMonth: number, yieldFactor = 1): number {
+  return wafersPerMonth * 12 * CHIP_W_PER_WAFER * yieldFactor;
+}
+
+/** （M4-B）模块的建设费用，美元（「加钱提速」按它的比例收费）。 */
+export function terafabModuleCostUsd(wafersPerMonth: number): number {
+  return wafersPerMonth * TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH;
+}
+
+/** Terafab 当前年产出（一期 产能 × 良率，加其余模块各自 产能 × 良率），W/年。tf0 是一期的镜像，不重复计。 */
 export function terafabOutputWPerYear(c: ChipsState): number {
-  return c.terafab.built ? c.terafab.capacityWPerYear * c.terafab.yieldFactor : 0;
+  const base = c.terafab.built ? c.terafab.capacityWPerYear * c.terafab.yieldFactor : 0;
+  const ms = c.modules;
+  let extra = 0;
+  for (let i = 0; i < ms.length; i++) if (ms[i].id !== 'tf0') extra += ms[i].capacityWPerYear * ms[i].yieldFactor;
+  return extra > 0 ? base + extra : base;
+}
+
+/** 第 0 号模块 = 一期的镜像。 */
+function phaseOneModule(c: ChipsState): TerafabModule | null {
+  const m = c.modules.length > 0 ? c.modules[0] : null;
+  return m !== null && m.id === 'tf0' ? m : null;
 }
 
 /** 公共库存（没有预留给任何目的地），W。 */
@@ -201,19 +245,39 @@ export function takeChips(s: GameState, dest: 'ground' | 'orbital', w: number): 
   c.inventoryW -= got;
   if (c.inventoryW < 0) c.inventoryW = 0;
   c.cumInstalledW += got;
+  takeGrade(c, dest, got);
   return got;
+}
+
+/**
+ * （M4-B）领走 got 瓦之后维护等级库存：去在轨的先扣空间级，其他去处先扣标准级（不够再扣另一级）。
+ * 总量一律以 inventoryW 为准（另一级 = inventoryW − 这一级），保证 standard + space = inventoryW 不积累浮点误差。
+ */
+function takeGrade(c: ChipsState, dest: 'ground' | 'orbital', got: number): void {
+  const g = c.grade, inv = c.inventoryW;
+  if (dest === 'orbital') {
+    g.space -= got < g.space ? got : g.space;
+    if (g.space > inv) g.space = inv;
+    g.standard = inv - g.space;
+  } else {
+    g.standard -= got < g.standard ? got : g.standard;
+    if (g.standard > inv) g.standard = inv;
+    g.space = inv - g.standard;
+  }
 }
 
 // ============================================================================
 // 每日步进与行动
 // ============================================================================
 
-/** 把 w 瓦、能效 fpj 的新芯片放进库存，按 split 记预留。 */
-function addToInventory(c: ChipsState, w: number, fpj: number): void {
+/** 把 w 瓦（其中 spaceW 瓦是空间级）、能效 fpj 的新芯片放进库存，按 split 记预留。 */
+function addToInventory(c: ChipsState, w: number, fpj: number, spaceW = 0): void {
   if (!(w > 0)) return;
   const tot = c.inventoryW + w;
   c.inventoryFlopsPerJ = (c.inventoryW * c.inventoryFlopsPerJ + w * fpj) / tot;
   c.inventoryW = tot;
+  if (spaceW > 0) c.grade.space += spaceW > w ? w : spaceW;
+  c.grade.standard = tot - c.grade.space;
   c.reserved.ground += w * c.split.ground;
   c.reserved.orbital += w * c.split.orbital;
   c.deliveredTodayW += w;
@@ -239,6 +303,73 @@ function satChipW(s: GameState): number {
   return d.massKg * (1 - SAT_BUS_MASS_SHARE) * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
+/** （M4-B）把一期单体字段抄进第 0 号模块 tf0（没有就新建）。一期的爬坡是按天数算的，进度由良率反推。 */
+function syncPhaseOneModule(c: ChipsState): void {
+  const tf = c.terafab;
+  let m = phaseOneModule(c);
+  if (m === null) {
+    m = { id: 'tf0', wafersPerMonth: 0, capacityWPerYear: 0, onlineDay: tf.onlineDay ?? 0, yieldFactor: 0, rampProgress: 0, boosted: false, asked: true };
+    c.modules.unshift(m);
+  }
+  m.capacityWPerYear = tf.capacityWPerYear;
+  m.yieldFactor = tf.yieldFactor;
+  m.rampProgress = (tf.yieldFactor - TERAFAB_YIELD_START) / (1 - TERAFAB_YIELD_START);
+}
+
+/**
+ * （M4-B）模块的每日步进：先推进已有模块的良率爬坡（到一半开一次 'terafabYield' 决策），再让今天完工的 terafabModule 项目上线。
+ * 先爬坡再上线，所以上线当天良率 = TERAFAB_YIELD_START（与一期同）。不分配内存（决策只在触发那天创建）。
+ */
+function stepModules(s: GameState): void {
+  const c = s.chips;
+  const ms = c.modules;
+  if (ms.length > 0) {
+    const perDay = 1 / (TERAFAB_RAMP_DAYS * techEffect(s, 'terafabRamp'));
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      if (m.id === 'tf0' || m.rampProgress >= 1) continue;
+      const p = m.rampProgress + (m.boosted ? perDay * TERAFAB_YIELD_BOOST_SPEEDUP : perDay);
+      m.rampProgress = p < 1 ? p : 1;
+      m.yieldFactor = TERAFAB_YIELD_START + (1 - TERAFAB_YIELD_START) * m.rampProgress;
+      if (!m.asked && m.rampProgress >= TERAFAB_YIELD_DECISION_AT && m.rampProgress < 1) {
+        m.asked = true;
+        openYieldDecision(s, m);
+      }
+    }
+  }
+  const done = s.projects.completedToday;
+  for (let i = 0; i < done.length; i++) {
+    const list = s.projects.list;
+    for (let j = 0; j < list.length; j++) {
+      const p = list[j];
+      if (p.id !== done[i] || p.template !== 'terafabModule') continue;
+      const m: TerafabModule = {
+        id: p.id, wafersPerMonth: p.size, capacityWPerYear: moduleCapacityWPerYear(p.size), onlineDay: s.day,
+        yieldFactor: TERAFAB_YIELD_START, rampProgress: 0, boosted: false, asked: false,
+      };
+      ms.push(m);
+      logEvent(s, 'chips', `Terafab 模块「${p.label}」投产：满良率约 ${(m.capacityWPerYear / 1e9).toFixed(2)} GW/年，良率从 ${Math.round(TERAFAB_YIELD_START * 100)}% 起爬坡`, 'good');
+    }
+  }
+}
+
+/** 'terafabYield' 决策：爬坡过半，加钱提速还是等。费用 = 模块建设费用 × TERAFAB_YIELD_BOOST_COST_SHARE（合资双方按出资比例分摊）。 */
+function openYieldDecision(s: GameState, m: TerafabModule): void {
+  const cost = terafabModuleCostUsd(m.wafersPerMonth) * TERAFAB_YIELD_BOOST_COST_SHARE;
+  const remain = Math.round(((1 - m.rampProgress) * TERAFAB_RAMP_DAYS * techEffect(s, 'terafabRamp')));
+  openDecision(s, {
+    kind: 'terafabYield',
+    title: 'Terafab 模块良率：要不要加钱提速？',
+    body: `模块 ${m.id}（${Math.round(m.wafersPerMonth / 1000)} 千片/月）良率已爬到 ${Math.round(m.yieldFactor * 100)}%，按现在的速度还要约 ${remain} 天到满良率。可以请工程师驻厂、加开夜班、加购检测设备来加快爬坡。`,
+    options: [
+      { id: 'boost', label: '加钱提速', detail: `花约 ${(cost / 1e9).toFixed(1)} 十亿美元（模块建设费用的 ${Math.round(TERAFAB_YIELD_BOOST_COST_SHARE * 100)}%，Tesla 与 SpaceX 各半），剩余爬坡时间减半` },
+      { id: 'wait', label: '等', detail: '不花钱，按原速度爬坡' },
+    ],
+    defaultOptionId: 'wait',
+    ref: m.id,
+  });
+}
+
 /** 每日芯片到货与 Terafab 产出（tick 顺序 4）。 */
 export function stepChips(s: GameState): void {
   const c = s.chips;
@@ -258,7 +389,9 @@ export function stepChips(s: GameState): void {
   if (tf.built && tf.onlineDay !== null) {
     if (tf.capacityWPerYear === 0) { tf.capacityWPerYear = terafabCapacityWPerYear(); tf.unitCostUsdPerW = c.priceUsdPerW * TERAFAB_UNIT_COST_SHARE; }
     tf.yieldFactor = terafabYield(s.day - tf.onlineDay);
+    syncPhaseOneModule(c);
   }
+  stepModules(s);
 
   const supplyPerYear = purchaseCapacityWPerYear(c) + terafabOutputWPerYear(c);
   const order = c.orderWPerYear > 0 ? c.orderWPerYear : 0;
@@ -281,7 +414,9 @@ export function stepChips(s: GameState): void {
     // ---- Terafab 产出（不占配额）
     const outW = terafabOutputWPerYear(c) / DAYS_PER_YEAR;
     if (outW > 0) {
-      const cost = outW * tf.unitCostUsdPerW;
+      // 空间级（M4-B）：科技解锁后，产出里 min(份额上限, 在轨份额) 是空间级，那部分成本 ×溢价；没解锁时 spaceShare = 0，式子与 M3 逐位相同。
+      const spaceShare = techUnlocked(s, 'spaceGradeChips') ? (c.split.orbital < CHIP_SPACE_GRADE_SHARE_MAX ? c.split.orbital : CHIP_SPACE_GRADE_SHARE_MAX) : 0;
+      const cost = spaceShare > 0 ? outW * tf.unitCostUsdPerW * (1 + spaceShare * (CHIP_SPACE_GRADE_PREMIUM - 1)) : outW * tf.unitCostUsdPerW;
       const tShare = TERAFAB_TESLA_SHARE;
       // SpaceX：自己那份生产成本 + 按成本价买下 Tesla 那份产出 = 全部成本；Tesla：自己那份生产成本（买断款再记回收入）。
       // 合并后同一个池子：只付一次全部成本（needT + needX = cost）。
@@ -295,7 +430,8 @@ export function stepChips(s: GameState): void {
         const paidX = trySpend(s, 'spacex', needX * f, 'chips');
         if (!s.finance.merged) creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
         const fx = needX > 0 ? paidX / needX : 0;
-        addToInventory(c, outW * (fx < f ? fx : f), c.flopsPerJ);
+        const gotW = outW * (fx < f ? fx : f);
+        addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare);
       }
     }
   }
@@ -332,7 +468,23 @@ export function handleChipsAction(s: GameState, a: ChipsAction): ActionResult {
   return { ok: true };
 }
 
-/** 'terafabYield' 决策。地基包：桩（这种决策还不会出现），接受任何选项、不做事。 */
-export function resolveChipsDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+/**
+ * 'terafabYield' 决策：'wait' 什么都不做；'boost' 付模块建设费用的 TERAFAB_YIELD_BOOST_COST_SHARE（Tesla 与 SpaceX 按 TERAFAB_TESLA_SHARE 分），
+ * 之后这个模块的爬坡速度 ×TERAFAB_YIELD_BOOST_SPEEDUP。钱不够（任一家付不起自己那份）就失败、决策仍待决，玩家可改选「等」。
+ * 模块已经爬满或已经提过速（决策放久了）就不收钱。
+ */
+export function resolveChipsDecision(s: GameState, d: Decision, optionId: string): ActionResult {
+  if (optionId !== 'boost') return { ok: true };
+  const m = s.chips.modules.find((x) => x.id === d.ref);
+  if (m === undefined || m.boosted || m.rampProgress >= 1) return { ok: true };
+  const cost = terafabModuleCostUsd(m.wafersPerMonth) * TERAFAB_YIELD_BOOST_COST_SHARE;
+  const needT = cost * TERAFAB_TESLA_SHARE, needX = cost - needT;
+  if (spendable(s, 'tesla', 'projects') < needT || spendable(s, 'spacex', 'projects') < needX) {
+    return { ok: false, code: 'blocked', message: `资金不足：加钱提速要约 ${(cost / 1e9).toFixed(1)} 十亿美元（Tesla 与 SpaceX 各出一半）` };
+  }
+  trySpend(s, 'tesla', needT, 'projects');
+  trySpend(s, 'spacex', needX, 'projects');
+  m.boosted = true;
+  logEvent(s, 'chips', `Terafab 模块 ${m.id} 加钱提速：花 ${(cost / 1e9).toFixed(1)} 十亿美元，剩余爬坡时间减半`, 'info');
   return { ok: true };
 }

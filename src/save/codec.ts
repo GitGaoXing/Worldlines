@@ -8,7 +8,7 @@
 import { SCHEMA_VERSION, type GameState, type InitContext, type WorldReading } from '../sim/state';
 import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
 import {
-  COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, type ProjectTemplateId,
+  COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, TERAFAB_YIELD_START, type ProjectTemplateId,
 } from '../data/balance';
 import { Y0_USD, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
@@ -205,7 +205,7 @@ function migrate3to4(o: Json): Json {
  *   orbital.design.shell = 'sso'、sizeClass = 'ai1'；在轨批次 source = 'earth'、shell = 'sso'、cumDoseRad = 0；批次与待发射清单的
  *   规格补 radiatorTempK = START 的 AI1 板温、linkBps = 0、radiationRadPerYear = 0（与 satSpec 在阶段一给的值相同，同结构照样合并）；
  *   shells.sso.sats = 在轨颗数，其余为 0；kessler 不在进行；metrics 的三个读数为 0。
- *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0），否则为空；chips.grade：库存全部算标准级。
+ *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0；M4-B 起带 rampProgress / boosted / asked，新开局投产时 chips.syncPhaseOneModule 写成同样的形状），否则为空；chips.grade：库存全部算标准级。
  *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
  *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
  *   companies.boring.lunarTunnelMPerWeek = 0；oversight.jobsToGrok = { 0, -1 }；markets.phys 两类全为 0。
@@ -253,7 +253,11 @@ function migrate4to5(o: Json): Json {
   const chips = o.chips as Json;
   const tf = chips.terafab as Json;
   const modules = tf.built === true
-    ? [{ id: 'tf0', wafersPerMonth: 0, capacityWPerYear: tf.capacityWPerYear, onlineDay: typeof tf.onlineDay === 'number' ? tf.onlineDay : 0, yieldFactor: tf.yieldFactor }]
+    ? [{
+      id: 'tf0', wafersPerMonth: 0, capacityWPerYear: tf.capacityWPerYear, onlineDay: typeof tf.onlineDay === 'number' ? tf.onlineDay : 0, yieldFactor: tf.yieldFactor,
+      // M4-B：一期镜像的爬坡进度由良率反推（chips.syncPhaseOneModule 同式）；一期不开 'terafabYield' 决策（asked = true）。
+      rampProgress: ((tf.yieldFactor as number) - TERAFAB_YIELD_START) / (1 - TERAFAB_YIELD_START), boosted: false, asked: true,
+    }]
     : [];
 
   // ---- 发射

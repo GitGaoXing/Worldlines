@@ -15,7 +15,7 @@
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
-  CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP,
+  CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP, TERAFAB_MAX_MODULES,
 } from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
@@ -175,6 +175,18 @@ export function checkInvariants(s: GameState): void {
   if (op !== null) throw new InvariantError(`Optimus：${op}`);
   const ln = checkLunarInvariants(s);
   if (ln !== null) throw new InvariantError(`月面：${ln}`);
+
+  // M4-B：芯片分级。标准级 + 空间级 = 库存（chips.takeGrade / addToInventory 以库存为准重算另一级，容差只防累加误差）；
+  // 空间级不超过库存；每个模块的良率、爬坡进度在 0–1，模块数有上限。
+  const gr = s.chips.grade;
+  nonNeg('标准级芯片库存', gr.standard); nonNeg('空间级芯片库存', gr.space);
+  if (!near(gr.standard + gr.space, s.chips.inventoryW)) throw new InvariantError(`芯片分级 ${gr.standard} + ${gr.space} ≠ 库存 ${s.chips.inventoryW}`);
+  if (s.chips.modules.length > TERAFAB_MAX_MODULES + 1) throw new InvariantError(`Terafab 模块 ${s.chips.modules.length} 个，超过上限`);
+  for (const m of s.chips.modules) {
+    if (!(m.yieldFactor >= 0 && m.yieldFactor <= 1 + REL_TOL)) throw new InvariantError(`Terafab 模块 ${m.id} 的良率 = ${m.yieldFactor}`);
+    if (!(m.rampProgress >= -REL_TOL && m.rampProgress <= 1 + REL_TOL)) throw new InvariantError(`Terafab 模块 ${m.id} 的爬坡进度 = ${m.rampProgress}`);
+    nonNeg(`Terafab 模块 ${m.id} 的产能`, m.capacityWPerYear);
+  }
 }
 
 function maxSiteEff(s: GameState): number {

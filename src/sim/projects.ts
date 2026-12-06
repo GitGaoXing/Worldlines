@@ -41,7 +41,7 @@ import {
   CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_MIN_WIDTH_DAYS, ETA_STAGE_FIRST, ETA_STAGE_SHRINK, ETA_STAGE_STEP,
   FUNDING_COST, FUNDING_SPEED,
   MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES,
-  SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_TESLA_SHARE,
+  SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -403,6 +403,7 @@ function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 
     case 'groundDataCenter': return `${base} ${fmtW(size)}（${powerSource === 'self' ? '自建电源' : '并网'}）`;
     case 'selfPower': return `${base} ${fmtW(size)}`;
     case 'satelliteLine': return `${base} ${Math.round(size)} 颗/年`;
+    case 'terafabModule': return `${base} ${Math.round(size / 1000)} 千片/月`; // M4-B
     default: return base;
   }
 }
@@ -452,7 +453,7 @@ function makeProject(
 function payProject(s: GameState, p: Project, usd: number): number {
   const line = PROJECT_TEMPLATES[p.template].costLine;
   let got: number;
-  if (p.template === 'terafab') {
+  if (p.template === 'terafab' || p.template === 'terafabModule') {
     const t = usd * TERAFAB_TESLA_SHARE;
     const paidT = trySpend(s, 'tesla', t, line);
     got = paidT + trySpend(s, 'spacex', usd - t, line);
@@ -620,6 +621,15 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
           }
         }
       }
+      if (a.template === 'terafabModule') { // M4-B：一期完工后才能立模块；模块数有上限
+        let done1 = false, mods = 0;
+        for (const p of s.projects.list) {
+          if (p.template === 'terafab' && p.status === 'done') done1 = true;
+          if (p.template === 'terafabModule' && p.status !== 'cancelled') mods++;
+        }
+        if (!done1) return fail('blocked', '要等 Terafab 一期完工，才能追加模块');
+        if (mods >= TERAFAB_MAX_MODULES) return fail('blocked', `Terafab 模块已达上限 ${TERAFAB_MAX_MODULES} 个`);
+      }
       if (a.template === 'groundDataCenter' && a.powerSource === null) return fail('invalid', '地面数据中心要选择供电方式：并网或自建电源');
       const cost = templateCostUsd(a.template, tb.costUsd !== null ? 1 : a.size, a.template === 'groundDataCenter' ? a.powerSource : null);
       if (!(cost >= PROJECT_MIN_COST_USD)) return fail('invalid', `项目规模太小：计划花费 ${fmtUsd(cost)}，至少要 ${fmtUsd(PROJECT_MIN_COST_USD)}`);
@@ -641,7 +651,7 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
       p.doneDay = s.day;
       // 只退游戏内实付的钱（开局前花掉的不退），按各家实付比例；是资产处置，不是营收。
       const back = p.paidUsd * CANCEL_RECOVERY;
-      if (p.template === 'terafab') {
+      if (p.template === 'terafab' || p.template === 'terafabModule') {
         const backT = p.paidTeslaUsd * CANCEL_RECOVERY;
         addAssetSale(s, 'tesla', backT);
         addAssetSale(s, 'spacex', back - backT);

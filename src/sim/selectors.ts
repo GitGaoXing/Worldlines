@@ -568,6 +568,7 @@ const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
   starshipV3: '把 Starship 单次运力升到 200 吨（Google Suncatcher 论文采用的目标，设定值）。阶段二起可立项。',
   launchSiteExpansion: '发射场环评扩容：把年上限最低的一座台的年上限乘 1.5；做过扩容的台在“一天多次发射”节点解锁后可升到每年 200 次。阶段二起可立项，可重复。',
   terafab: '自建晶圆厂：完工后每年自产芯片，成本约为外购价的一半，不占外购配额。Tesla 与 SpaceX 各出一半。',
+  terafabModule: '追加 Terafab 模块（规模是片/月）：一期完工后、阶段二起才能立项，可重复。每个模块独立爬良率，爬到一半会问你要不要加钱提速。Tesla 与 SpaceX 各出一半。', // M4-B
 };
 
 export function selectProjectTemplates(s: GameState): ProjectTemplateView[] {

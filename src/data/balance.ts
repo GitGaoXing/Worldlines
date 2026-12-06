@@ -159,7 +159,8 @@ export type ProjectTemplateId =
   | 'satelliteLine'      // 算力卫星产线（size = 年产颗数）
   | 'terafab'            // Terafab 一期（建设期读 START.tesla.terafabBuildMonths）
   | 'starshipV3'         // M4-E：Starship V3 运力升到 200 吨（一次性，阶段二起）
-  | 'launchSiteExpansion'; // M4-E：发射场环评扩容（可重复，阶段二起；size 不起作用）
+  | 'launchSiteExpansion' // M4-E：发射场环评扩容（可重复，阶段二起；size 不起作用）
+  | 'terafabModule';     // M4-B：Terafab 模块（size = 片/月，可重复；一期完工后才能立项）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -187,6 +188,14 @@ export interface ProjectTemplateBalance {
   expensed: boolean;
 }
 
+/**
+ * M4-B：Terafab 模块每 1 片/月产能的建设费用，美元。由一期反解：一期 168 亿美元 × TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR(1.0) ÷ 外购单价
+ * (38 × 0.56 = 21.28 美元/W) ≈ 0.79 GW/年，即每 1 W/年产能花 21.28 美元；模块每 1 片/月 = 12 × CHIP_W_PER_WAFER(3e4) = 3.6e5 W/年，
+ * 所以每片/月 = 21.28 × 3.6e5 = 7.6608e6 美元。模块与一期同每瓦造价；测试核对它与 START 反解一致。
+ * 放在模板表前面（模板表要读它，const 不能先用后定义）；其余 M4-B 常数在文件末的「M4-B」一节。
+ */
+export const TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH = 7.6608e6;
+
 export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTemplateBalance>> = {
   groundDataCenter: { label: '地面数据中心', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
   selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
@@ -198,6 +207,8 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   // M4-E：设定值，待核：见 M4 研究清单 R-2（V3/V4 运力没有一手目标，M4_DATA.json 第 12 项；200 吨取自 START.spacex.starshipPayloadTarget）
   starshipV3: { label: 'Starship V3（200 吨运力）', slip: 'mature', costLine: 'projects', plannedDays: 365, costUsd: 3e9, costPerSize: null, repeatable: false, unit: 'launch', minPhase: 2, expensed: true }, // M4-E
   launchSiteExpansion: { label: '发射场环评扩容', slip: 'mature', costLine: 'projects', plannedDays: 240, costUsd: 1e9, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 2, expensed: false }, // M4-E
+  // M4-B：Terafab 模块。size = 晶圆产能，片/月；每片/月的造价与一期同每瓦。一期完工后才能立项（projects.handleProjectAction 校验）。
+  terafabModule: { label: 'Terafab 模块', slip: 'mature', costLine: 'projects', plannedDays: 300, costUsd: null, costPerSize: TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, repeatable: true, unit: 'terafab', minPhase: 2, expensed: false }, // M4-B
 };
 
 /**
@@ -853,7 +864,29 @@ export const POLICY_FORECAST_P_RANGE: readonly [number, number] = [0.02, 0.98];
 
 // ---- M4-B：芯片与 Terafab 量产（chips.ts）----
 // 归实现包 B（Terafab 模块化、片/月 → W/年、模块良率爬坡、空间级芯片、'terafabYield' 决策）。
-// 放：CHIP_W_PER_WAFER（由一期反解，使一期仍约 0.79 GW/年）、CHIP_SPACE_GRADE_*（份额上限、溢价）、CHIP_NON_SPACE_DOSE_PENALTY 等。
+// 放：CHIP_W_PER_WAFER（由一期反解，使一期仍约 0.79 GW/年）、CHIP_SPACE_GRADE_*（份额上限、溢价）等。
+// 空间级芯片对卫星老化的作用是正向的（调度方改了设计：有空间级时降低该批剂量敏感度），系数归包 A（「M4-A」一节）。
+// （TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH 因模板表要读，放在文件前面的模板表上方。）
+
+/**
+ * 每片晶圆（月产能按 12 个月折年）产出的芯片功率，W/片（额定功率，已含良品与封装损耗）。设定值，待核：M4_DATA.json 没有直接数字；
+ * 量级推算 ≈ 一片 300 mm 晶圆约 60 颗 800 mm² 级大芯片 × 约 700 W × 约 0.7 良品/封装成品率 ≈ 3e4 W。
+ * 规模参照：台积电 CoWoS 先进封装月产能 13 万片（2026-09）→ 20 万（2027）→ 26 万（2028）（START.engineering.cowos*），
+ * 即“一个先进封装厂”的量级是 10 万–30 万片/月；按 3e4 W/片，25 GW/年 ≈ 7 万片/月，落在这个量级里。
+ */
+export const CHIP_W_PER_WAFER = 3.0e4;
+/** 同时存在（含在建）的 Terafab 模块数上限（状态上限；一期 tf0 不算）。 */
+export const TERAFAB_MAX_MODULES = 64;
+/** 空间级芯片：占 Terafab 产出的比例上限（实际取 min(上限, 在轨份额)；要科技解锁 spaceGradeChips）。 */
+export const CHIP_SPACE_GRADE_SHARE_MAX = 0.5;
+/** 空间级芯片的单位成本相对标准级的倍数。设定值，待核：见 M4 研究清单 R-n（耐辐射 / 耐温筛选与封装）。 */
+export const CHIP_SPACE_GRADE_PREMIUM = 1.3;
+/** 'terafabYield'「加钱提速」的费用：模块建设费用的比例（加开夜班、加购检测设备、工程师驻厂）。设定值，待核（量级 5%–15%）。 */
+export const TERAFAB_YIELD_BOOST_COST_SHARE = 0.08;
+/** 「加钱提速」之后爬坡速度的倍数（剩余爬坡时间减半 = 2）。 */
+export const TERAFAB_YIELD_BOOST_SPEEDUP = 2;
+/** 良率爬坡走到这个比例时触发一次 'terafabYield' 决策（确定性，不用随机数）。 */
+export const TERAFAB_YIELD_DECISION_AT = 0.5;
 
 // ---- M4-C：Optimus、体力市场、岗位交给 Grok（optimus.ts、markets.ts、oversight.ts、economy.ts 的人力成本乘点）----
 // 归实现包 C。放：OPTIMUS_*（单线上限、学习率、机载算力、单台人力、召回概率）、体力市场的单台年收入、JOBS_TO_GROK_*（监督占用、省下的人力成本）。

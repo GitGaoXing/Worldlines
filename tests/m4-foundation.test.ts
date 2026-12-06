@@ -168,7 +168,7 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
       expect([c.spec.radiatorTempK, c.spec.linkBps, c.spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, 0]);
     }
     expect(s.orbital.shells).toEqual({ sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
-    expect(s.chips.grade).toEqual({ standard: 0, space: 0 });
+    expect(s.chips.grade.standard + s.chips.grade.space).toBeCloseTo(s.chips.inventoryW, 3); // M4-B 起 grade 由 chips 维护（原为停在 {0,0} 的桩）
     expect(s.launch.starship.padAnnualCap).toEqual(Array.from({ length: s.launch.starship.pads }, (_, i) => padFaaCap(i)));
     expect(s.launch.cum.deliveredKg.lunarCargo).toBe(0);
     expect(s.oversight.jobsToGrok).toEqual({ share: 0, appliedDay: -1 });
