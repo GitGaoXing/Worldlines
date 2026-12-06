@@ -35,7 +35,7 @@
 import {
   BUDGET_BUCKET_DAYS, BUDGET_LUMP_DAYS, BUDGET_START_DAYS, CAPITAL_ALLOCATION_START, CAPITAL_PLANS, CAPITAL_STANCE_START,
   CREDIBILITY_MAX, CREDIBILITY_START, DAYS_PER_YEAR, DEBT_MAX_LEVERAGE, DEBT_MAX_SHARE_OF_MARKET_CAP, DEBT_SPREAD_FREE_LEVERAGE,
-  DEBT_SPREAD_MAX, DEBT_SPREAD_PER_TURN, GROK_RESEARCH_USD_PER_YEAR_START, EQUITY_DISCOUNT_BASE, EQUITY_DISCOUNT_PER_CRED_POINT, EQUITY_MAX_PER_QUARTER_SHARE,
+  DEBT_SPREAD_MAX, DEBT_SPREAD_PER_TURN, GROK_RESEARCH_USD_PER_YEAR_START, EQUITY_DISCOUNT_BASE, EQUITY_DISCOUNT_MAX, EQUITY_DISCOUNT_PER_CRED_POINT, EQUITY_MAX_PER_QUARTER_SHARE,
   EQUITY_OVERHANG_DAYS, EQUITY_OVERHANG_FLOOR, EQUITY_PRICE_IMPACT, FUNDING_SMOOTH_DAYS, MARKET_CAP_SMOOTH_DAYS, OCF_SMOOTH_DAYS,
   PRIVATE_ROUND_MAX_SHARE, RELATED_PARTY_CREDIBILITY_HIT, RELATED_PARTY_FINE_SHARE, RELATED_PARTY_LIMIT_USD_PER_YEAR,
   REVENUE_SMOOTH_DAYS, STANCE_LABELS, STANCE_RESERVE_DRAW_PER_YEAR, VALUATION_CRED_FLOOR, WINTER_DEBT_SPREAD,
@@ -60,8 +60,8 @@ import type { GameState, InitContext } from './state';
 export const REVENUE_LINES = ['starlink', 'auto', 'storage', 'robotaxi', 'fsd', 'lease', 'grokServe', 'launchServices', 'otherRevenue'] as const;
 /** 支出线。 */
 export const COST_LINES = ['opex', 'chips', 'groundCapex', 'orbitalCapex', 'launchOps', 'projects', 'research', 'interest', 'fines'] as const;
-/** 融资与内部划转线（不算经营现金流）。 */
-export const FINANCING_LINES = ['equity', 'debt', 'repayment', 'relatedIn', 'relatedOut'] as const;
+/** 融资、内部划转与资产处置线（不算经营现金流，也不算营收）。assetSale = 砍掉项目时收回的残值。 */
+export const FINANCING_LINES = ['equity', 'debt', 'repayment', 'relatedIn', 'relatedOut', 'assetSale'] as const;
 export const FLOW_LINES = [...REVENUE_LINES, ...COST_LINES, ...FINANCING_LINES] as const;
 export type RevenueLine = (typeof REVENUE_LINES)[number];
 export type CostLine = (typeof COST_LINES)[number];
@@ -418,12 +418,24 @@ export function trySpendExact(s: GameState, e: EntityId, usd: number, line: Cost
 
 /**
  * 关联供货入账：付款方已经用 trySpend 付过钱，这里把其中属于集团内另一家公司的那部分记成它的收入
- * （例如自建电源里的 Megapack 由 Tesla 供货）。未合并时计入关联交易的年度累计。
+ * （例如自建电源里的 Megapack 由 Tesla 供货），同时按供货方的成本率 supplierCostRate 记一笔它的 'opex'（造货的成本；
+ * 供货方已经另付过成本的传 0）。计入关联交易的年度累计。
+ * 合并后什么都不记：集团按全价付了款，内部那部分不再回流（不然同一笔钱会回到同一个池子，还多出一笔营收）。
  */
-export function creditRelatedSupply(s: GameState, to: EntityId, usd: number, line: RevenueLine): void {
+export function creditRelatedSupply(s: GameState, to: EntityId, usd: number, line: RevenueLine, supplierCostRate: number): void {
   if (!(usd > 0) || !Number.isFinite(usd)) return;
+  if (s.finance.merged) return;
   earn(s, to, usd, line);
-  if (!s.finance.merged) s.finance.relatedParty.yearUsd += usd;
+  if (supplierCostRate > 0) trySpend(s, to, usd * supplierCostRate, 'opex');
+  s.finance.relatedParty.yearUsd += usd;
+}
+
+/** 记一笔资产处置流入（砍掉项目收回的残值），进实体的现金池。不是营收：不进经营现金流，也不进市值用的年化营收。 */
+export function addAssetSale(s: GameState, e: EntityId, usd: number): void {
+  if (!(usd > 0) || !Number.isFinite(usd)) return;
+  const f = s.finance;
+  f.pools[poolOf(s, e)] += usd;
+  addToBooks(f, 'assetSale', usd);
 }
 
 /** 记一笔收入，进实体的现金池。 */
@@ -517,7 +529,7 @@ export function debtCapacity(s: GameState, e: PublicEntityId): number {
 /** 增发折价（相对市值）：基础值 + 信誉每低于 100 一分加一点，寒冬再加。 */
 export function equityDiscount(s: GameState): number {
   const d = EQUITY_DISCOUNT_BASE + EQUITY_DISCOUNT_PER_CRED_POINT * (CREDIBILITY_MAX - s.projects.credibility) + (isWinter(s) ? WINTER_EQUITY_EXTRA_DISCOUNT : 0);
-  return Math.min(0.9, Math.max(0, d));
+  return Math.min(EQUITY_DISCOUNT_MAX, Math.max(0, d));
 }
 
 /** 本季度还能增发/私募多少（按卖出的市值计），美元。 */
@@ -646,17 +658,22 @@ function grantBudget(s: GameState): void {
 // 每日步进
 // ============================================================================
 
-/** 每天第一个调用（tick 顺序 0）：清当天账、按月/季/年滚账。 */
-export function beginDayEconomy(s: GameState): void {
+/**
+ * 收账（stepEconomy 的最后一步，平滑量读完当天的账之后）：清当天账；下一天是月初/季初/年初时滚账，年初还把关联交易的
+ * 年度累计清零。放在一天的末尾而不是下一天的开头，是因为玩家的行动在下一天的 stepDayInPlace 之前应用：这样行动记的
+ * 流水和关联交易都算进新的一天、新的一期，不会被清掉，也不会记进上一期。
+ */
+function closeDayEconomy(s: GameState): void {
   const f = s.finance;
+  const next = s.day + 1;
   clearBook(f.books.today);
   f.funding.requestedToday = 0;
   f.funding.fundedToday = 0;
   const bg = f.budget;
   for (let i = 0; i < CAPEX_LINES.length; i++) { const k = CAPEX_LINES[i]; bg.requestedToday[k] = 0; bg.fundedToday[k] = 0; }
   for (let i = 0; i < ENTITY_IDS.length; i++) { const e = ENTITY_IDS[i]; f.ocf.today[e] = 0; f.revenue.today[e] = 0; }
-  if (s.day > 0 && isMonthStart(s.day)) { copyBook(f.books.month, f.books.prevMonth); clearBook(f.books.month); }
-  if (s.day > 0 && isQuarterStart(s.day)) {
+  if (isMonthStart(next)) { copyBook(f.books.month, f.books.prevMonth); clearBook(f.books.month); }
+  if (isQuarterStart(next)) {
     for (let i = 0; i < CAPEX_LINES.length; i++) {
       const k = CAPEX_LINES[i];
       bg.prevQuarterRequested[k] = bg.quarterRequested[k]; bg.prevQuarterFunded[k] = bg.quarterFunded[k];
@@ -664,7 +681,7 @@ export function beginDayEconomy(s: GameState): void {
     }
     for (let i = 0; i < ENTITY_IDS.length; i++) { const e = ENTITY_IDS[i]; f.ocf.prevQuarter[e] = f.ocf.quarter[e]; f.ocf.quarter[e] = 0; }
   }
-  if (s.day > 0 && isYearStart(s.day)) {
+  if (isYearStart(next)) {
     copyBook(f.books.year, f.books.prevYear); clearBook(f.books.year);
     f.relatedParty.yearUsd = 0;
     f.relatedParty.finedExcessUsd = 0;
@@ -723,7 +740,7 @@ function updateValuation(s: GameState): void {
 
 /**
  * 每日经济结算（tick 顺序 10，在所有花钱的模块之后）：利息、关联交易超额、经营现金流与营收的平滑、市值、
- * 各线需求的平滑与下一天的额度、资金压力；季度末把增发额度清零。
+ * 各线需求的平滑与下一天的额度、资金压力；季度末把增发额度清零；最后收账（清当天账，按下一天滚月/季/年账）。
  */
 export function stepEconomy(s: GameState): void {
   const f = s.finance;
@@ -745,6 +762,7 @@ export function stepEconomy(s: GameState): void {
   if (isQuarterStart(s.day + 1)) {
     for (let i = 0; i < ENTITY_IDS.length; i++) { const ef = f.entities[ENTITY_IDS[i]]; ef.raisedThisQuarterUsd = 0; ef.raisedQuarter = quarterIndex(s.day + 1); }
   }
+  closeDayEconomy(s);
 }
 
 // ============================================================================

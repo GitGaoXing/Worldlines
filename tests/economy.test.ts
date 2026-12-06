@@ -6,7 +6,7 @@ import {
 } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import {
-  CAPEX_LINES, beginDayEconomy, debtCapacity, entityDebtRate, equityDiscount, handleEconomyAction, makeBoardDecision,
+  CAPEX_LINES, debtCapacity, entityDebtRate, equityDiscount, handleEconomyAction, makeBoardDecision,
   resolveEconomyDecision, spendable, startBase, stepEconomy, trySpend, trySpendExact, waterFill, type CapexLine,
 } from '../src/sim/economy';
 import { openDecision } from '../src/sim/events';
@@ -19,9 +19,8 @@ const lines = (v: Partial<Record<CapexLine, number>>): Record<CapexLine, number>
   return r;
 };
 
-/** 一天只跑经济模块：开账 → fn（各模块花钱）→ 结算。 */
+/** 一天只跑经济模块：fn（各模块花钱）→ 结算（stepEconomy 末尾收账）。 */
 function econDay(s: GameState, fn: (s: GameState) => void = () => {}): void {
-  beginDayEconomy(s);
   fn(s);
   stepEconomy(s);
   s.day++;
@@ -97,7 +96,6 @@ describe('额度：spendable / trySpend', () => {
     // 额度用完以后，opex 仍然只看现金
     for (const k of CAPEX_LINES) s.finance.budget.bucket[k] = 0;
     s.finance.budget.shared = 0;
-    beginDayEconomy(s);
     expect(spendable(s, 'spacex', 'groundCapex')).toBe(0);
     expect(trySpend(s, 'spacex', 1e8, 'groundCapex')).toBe(0);
     expect(trySpend(s, 'spacex', 1e8, 'opex')).toBe(1e8);
@@ -136,7 +134,6 @@ describe('额度：spendable / trySpend', () => {
 
   it('整笔没付成时一分不花，需求按天摊记', () => {
     const s = fresh();
-    beginDayEconomy(s);
     const before = s.finance.pools.spacex;
     expect(trySpendExact(s, 'spacex', 1e15, 'launchOps')).toBe(false);
     expect(s.finance.pools.spacex).toBe(before);
@@ -156,9 +153,8 @@ describe('利息、市值', () => {
     const s = fresh();
     const daily = START.spacex.debt.value * entityDebtRate(s, 'spacex') / DAYS_PER_YEAR;
     expect(daily * DAYS_PER_YEAR).toBeCloseTo(startBase().interestPerYear.spacex, 0);
-    beginDayEconomy(s);
     stepEconomy(s);
-    expect(s.finance.books.today.interest).toBeGreaterThan(0);
+    expect(s.finance.books.month.interest).toBeGreaterThan(0);
     s.finance.pools.spacex = 0;
     const d0 = s.finance.entities.spacex.debtUsd;
     econDay(s);
@@ -233,7 +229,7 @@ describe('融资行动', () => {
     expect(handleEconomyAction(s, { type: 'relatedPartyTransfer', from: 'tesla', to: 'spacex', usd: RELATED_PARTY_LIMIT_USD_PER_YEAR + 1e9, kind: 'loan' })).toEqual({ ok: true });
     econDay(s);
     expect(s.finance.relatedParty.lawsuits).toBe(1);
-    expect(s.finance.books.today.fines).toBeCloseTo(1e9 * RELATED_PARTY_FINE_SHARE, 0);
+    expect(s.finance.books.month.fines).toBeCloseTo(1e9 * RELATED_PARTY_FINE_SHARE, 0);
     expect(s.projects.credibility).toBeCloseTo(cred0 - RELATED_PARTY_CREDIBILITY_HIT, 9);
     for (let i = 0; i < 10; i++) econDay(s);
     expect(s.finance.relatedParty.lawsuits).toBe(1);

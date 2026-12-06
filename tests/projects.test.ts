@@ -6,7 +6,7 @@ import {
   PROJECTS_AT_START, PROJECT_TEMPLATES, SLIP_FLOOR,
 } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
-import { beginDayEconomy, stepEconomy } from '../src/sim/economy';
+import { stepEconomy } from '../src/sim/economy';
 import { applyAction } from '../src/sim/actions';
 import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
@@ -25,9 +25,8 @@ const newState = (seed = SEED): GameState => {
   return s;
 };
 
-/** 推进一天：经济的开头与结算包住项目步进（额度桶靠它每天续上）。 */
+/** 推进一天：项目步进，再由经济结算（额度桶靠它每天续上；stepEconomy 末尾收账）。 */
 function day(s: GameState): void {
-  beginDayEconomy(s);
   stepProjects(s);
   stepEconomy(s);
   s.day++;
@@ -129,7 +128,6 @@ describe('每日推进', () => {
     const s = newState();
     const p = byTemplate(s, 'starshipReflight');
     p.workDays = p.trueDays - 0.5;
-    beginDayEconomy(s);
     stepProjects(s);
     expect(p.status).toBe('done');
     expect(p.doneDay).toBe(s.day);
@@ -146,7 +144,6 @@ describe('每日推进', () => {
     const share = storageShareOfCost(p);
     expect(share).toBeCloseTo(0.3 / (START.world.gasPlantCostPerWatt.value + 0.3), 9);
     const st0 = s.finance.books.year.storage, sp0 = p.spentUsd;
-    beginDayEconomy(s);
     stepProjects(s);
     const spent = p.spentUsd - sp0;
     expect(spent).toBeGreaterThan(0);

@@ -270,6 +270,7 @@ const FLOW_LABELS: Readonly<Record<FlowLine, string>> = {
   opex: '经营成本', chips: '芯片', groundCapex: '地面机房', orbitalCapex: '算力卫星', launchOps: '发射', projects: '在建项目',
   research: '研究', interest: '利息', fines: '罚款',
   equity: '增发', debt: '借款', repayment: '还款', relatedIn: '关联交易转入', relatedOut: '关联交易转出',
+  assetSale: '资产处置（砍项目收回）',
 };
 
 const MERGER_LABELS = { undecided: '未决定', declined: '不合并', review: '审查中', merged: '已合并' } as const;

@@ -5,6 +5,8 @@
 // 改动 GameState 形状时：state.ts 的 SCHEMA_VERSION 加一，并在 MIGRATIONS 里加一条“从 n 到 n+1”的迁移。
 
 import { SCHEMA_VERSION, type GameState } from '../sim/state';
+import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
+import { COMMIT_MATERIAL_COST_USD, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, type ProjectTemplateId } from '../data/balance';
 
 export const SAVE_FORMAT = 'ems-save';
 
@@ -17,8 +19,50 @@ export interface SaveEnvelope {
 /** 从版本 n 升到 n+1 的迁移：输入旧状态（纯 JSON），返回新状态。 */
 export type Migration = (old: Record<string, unknown>) => Record<string, unknown>;
 
-/** 迁移表：键是“从哪一版”。M2 是第 1 版，还没有迁移。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = {};
+type Json = Record<string, unknown>;
+
+/**
+ * 第 1 版 → 第 2 版（M2 修复包 F）：
+ * - rng：补新增的随机流（merger、release、lease、grokBonus、eta），种子照常由主种子和流名派生。
+ * - 项目：补 paidUsd（游戏内实付；开局在建的项目扣掉开局前的那部分）、paidTeslaUsd（Terafab 按出资比例）、
+ *   etaSeed（由主种子和项目 id 派生）、slipClass（模板类别；可重复模板在同类完工之后立项的按 routine）；
+ *   承诺补 slack = 1、materiality = min(1, 计划花费 / COMMIT_MATERIAL_COST_USD)。
+ * - 地面：补 sparePendingSelfPowerW = 0。
+ */
+function migrate1to2(o: Json): Json {
+  const seed = (o.seed as number) | 0;
+  const rng = { ...(o.rng as Json) };
+  for (const id of STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
+  const projects = o.projects as Json;
+  const list = (projects.list as Json[]).map((p) => ({ ...p }));
+  for (const p of list) {
+    const t = p.template as ProjectTemplateId;
+    const startDay = p.startDay as number, cost = p.costUsd as number, spent = p.spentUsd as number;
+    // 开局在建的项目按 PROJECTS_AT_START 的顺序编号 p1、p2……，开局前已花 = progress × 计划花费。
+    const idx = Number(String(p.id).slice(1)) - 1;
+    const at = startDay < 0 ? PROJECTS_AT_START[idx] : undefined;
+    const preStart = at !== undefined && at.template === t ? at.progress * cost : 0;
+    const paid = Math.max(0, spent - preStart);
+    p.paidUsd = paid;
+    p.paidTeslaUsd = t === 'terafab' ? paid * TERAFAB_TESLA_SHARE : 0;
+    p.etaSeed = deriveStreamSeed(seed, `eta:${p.id as string}`);
+    const tb = PROJECT_TEMPLATES[t];
+    const routine = tb.repeatable && list.some((q) => q !== p && q.template === t && q.status === 'done' && (q.doneDay as number) <= startDay);
+    p.slipClass = routine ? 'routine' : tb.slip;
+    if (p.commitment !== null && typeof p.commitment === 'object') {
+      p.commitment = { ...(p.commitment as Json), slack: 1, materiality: Math.min(1, cost / COMMIT_MATERIAL_COST_USD) };
+    }
+  }
+  return {
+    ...o,
+    rng,
+    projects: { ...projects, list },
+    ground: { ...(o.ground as Json), sparePendingSelfPowerW: 0 },
+  };
+}
+
+/** 迁移表：键是“从哪一版”。 */
+export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2 };
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 

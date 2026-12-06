@@ -62,7 +62,11 @@ export function checkInvariants(s: GameState): void {
   for (const x of s.ground.sites) {
     nonNeg(`机房 ${x.id} 芯片`, x.chipW); nonNeg(`机房 ${x.id} 电网`, x.gridW); nonNeg(`机房 ${x.id} 自建电源`, x.selfPowerW);
     nonNeg(`机房 ${x.id} 待接通的自建电源`, x.pendingSelfPowerW); nonNeg(`机房 ${x.id} 排队中的并网`, x.queuedGridW);
+    nonNeg('自建电源储备', s.ground.spareSelfPowerW); nonNeg('自建电源储备（在路上）', s.ground.sparePendingSelfPowerW);
     if (x.chipW > x.capacityW * (1 + REL_TOL) + 1e-6) throw new InvariantError(`机房 ${x.id} 芯片 ${x.chipW} 超过设计功率 ${x.capacityW}`);
+    if (x.gridW + x.selfPowerW > x.capacityW * (1 + REL_TOL) + 1e-6) {
+      throw new InvariantError(`机房 ${x.id} 接通的供电 ${x.gridW + x.selfPowerW} 超过设计功率 ${x.capacityW}（多余的自建电源应退回储备）`);
+    }
     const cap = Math.min(x.gridW + x.selfPowerW, x.chipW);
     if (siteEffectiveW(x) > cap * (1 + REL_TOL)) throw new InvariantError(`机房 ${x.id} 有效功率超过 min(供电, 芯片)`);
   }

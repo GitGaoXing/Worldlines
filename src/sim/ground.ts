@@ -17,6 +17,8 @@
 //   也只能新增这么多 —— 这就是阶段一“先资金、后电力”的第二道卡口。
 // - selfPower 项目完工：电源按“缺电量” = capacityW − 接通的供电 − 在路上的自建电源（排队中的电网不算）从大到小分给机房；
 //   哪个机房都不缺电时进 spareSelfPowerW 储备，之后新建成的机房先从储备里拿。
+// - 机房并网接通时，接通的供电 + 在路上的自建电源超过设计功率的部分退回储备（在路上的进 sparePendingSelfPowerW，
+//   已接通的进 spareSelfPowerW），再按缺电量分给别的机房。所以总有 gridW + selfPowerW ≤ capacityW（不变量）。
 // - 装芯片：每天对 min(capacityW, 供电) > chipW 的机房调 takeChips('ground', …)，新装芯片的能效取 chips.inventoryFlopsPerJ，
 //   机房能效按瓦数加权平均。
 // - 有效功率 = min(供电, 芯片)；算力 = 有效功率 × 能效（siteEffectiveW / siteFlops）。地面没有散热约束（冷却在造价里）。
@@ -67,6 +69,8 @@ export interface GroundState {
   selfPowerBudgetW: number;
   /** 建成了但没有机房要的自建电源，W（新机房建成时先用它）。 */
   spareSelfPowerW: number;
+  /** 储备里还没接通（等涡轮机额度）的自建电源，W：机房并网后退回来的在路上的部分。分给机房时进它的 pendingSelfPowerW。 */
+  sparePendingSelfPowerW: number;
   /** 每天汇总（stepGround 写）。 */
   metrics: {
     /** 接通的供电合计，W。 */
@@ -105,6 +109,7 @@ export function initGround(_ctx: InitContext): GroundState {
     // 开局额度桶是满的（一年的量）。
     selfPowerBudgetW: selfPowerCapWPerYear(0),
     spareSelfPowerW: 0,
+    sparePendingSelfPowerW: 0,
     metrics: { powerW: 0, chipW: 0, effectiveW: 0, flops: 0, queuedW: 0, capacityW: 0, pendingSelfPowerW: 0 },
     pressure: makePressure(),
   };
@@ -167,10 +172,14 @@ function buildSite(s: GameState, projectId: string, sizeW: number, source: 'grid
     id, label: `机房 ${id}`, status: 'queued', capacityW: sizeW, chipW: 0, flopsPerJ: 0,
     gridW: 0, selfPowerW: 0, pendingSelfPowerW: 0, queuedGridW: 0, gridReadyDay: null, projectId,
   };
-  // 先用储备里的自建电源。
+  // 先用储备里已接通的自建电源；并网的机房再拿储备里在路上的部分（自建电源的机房自带涡轮机，不拿它）。
   if (g.spareSelfPowerW > 0) {
     const take = Math.min(g.spareSelfPowerW, sizeW);
     site.selfPowerW += take; g.spareSelfPowerW -= take;
+  }
+  if (source === 'grid' && g.sparePendingSelfPowerW > 0) {
+    const take = Math.min(g.sparePendingSelfPowerW, sizeW - site.selfPowerW);
+    if (take > 0) { site.pendingSelfPowerW += take; g.sparePendingSelfPowerW -= take; }
   }
   if (source === 'self') {
     site.pendingSelfPowerW = Math.max(0, sizeW - site.selfPowerW);
@@ -184,6 +193,7 @@ function buildSite(s: GameState, projectId: string, sizeW: number, source: 'grid
     site.queuedGridW = sizeW;
     site.gridReadyDay = s.day + Math.max(1, Math.round(years * DAYS_PER_YEAR));
     g.sites.push(site);
+    energizePending(s);
     logEvent(s, 'ground', `${site.label} 建成（${fmtGW(sizeW)}），进入并网排队：美国并网排队中位 ${med} 年以上${s.world.reading.powerCapBinds ? '，眼下全球电力建设吃紧，可能更久' : ''}。可以配自建电源先开机`, 'info');
   }
   if (site.selfPowerW > 0) site.status = 'online';
@@ -207,6 +217,39 @@ function addSelfPower(s: GameState, sizeW: number): void {
   const where = got.length > 0 ? `分给 ${got.join('、')}` : '';
   const spare = left > 0 ? `${where ? '；' : ''}${fmtGW(left)} 暂时没有机房要，留作储备` : '';
   logEvent(s, 'ground', `自建电源 ${fmtGW(sizeW)} 建成：${where}${spare}。燃气轮机按年额度陆续接通`, 'good');
+}
+
+/**
+ * 机房并网接通后，接通的供电 + 在路上的自建电源超过设计功率的部分退回储备：先退在路上的（进 sparePendingSelfPowerW），
+ * 再退已接通的（进 spareSelfPowerW）；然后把储备分给别的缺电机房（按缺电量从大到小）。返回退回的瓦数。
+ */
+function releaseExcessSelfPower(s: GameState, x: GroundSite): number {
+  const g = s.ground;
+  let excess = x.gridW + x.selfPowerW + x.pendingSelfPowerW - x.capacityW;
+  if (!(excess > 0)) return 0;
+  const total = excess;
+  const rp = x.pendingSelfPowerW < excess ? x.pendingSelfPowerW : excess;
+  x.pendingSelfPowerW -= rp; g.sparePendingSelfPowerW += rp; excess -= rp;
+  const re = x.selfPowerW < excess ? x.selfPowerW : excess;
+  x.selfPowerW -= re; g.spareSelfPowerW += re;
+  distributeSpare(s);
+  return total;
+}
+
+/** 把储备里的自建电源分给缺电的机房：已接通的直接进 selfPowerW，在路上的进 pendingSelfPowerW（不分配内存）。 */
+function distributeSpare(s: GameState): void {
+  const g = s.ground;
+  for (let guard = 0; guard < g.sites.length && (g.spareSelfPowerW > 0 || g.sparePendingSelfPowerW > 0); guard++) {
+    let best: GroundSite | null = null, bestShort = 0;
+    for (let i = 0; i < g.sites.length; i++) { const sh = siteShortfallW(g.sites[i]); if (sh > bestShort) { bestShort = sh; best = g.sites[i]; } }
+    if (best === null) break;
+    const e = g.spareSelfPowerW < bestShort ? g.spareSelfPowerW : bestShort;
+    best.selfPowerW += e; g.spareSelfPowerW -= e; bestShort -= e;
+    const p = g.sparePendingSelfPowerW < bestShort ? g.sparePendingSelfPowerW : bestShort;
+    best.pendingSelfPowerW += p; g.sparePendingSelfPowerW -= p;
+    if (best.status === 'queued' && best.selfPowerW > 0) best.status = 'online';
+  }
+  energizePending(s);
 }
 
 /** 用额度桶接通在路上的自建电源（按机房顺序；不分配内存）。 */
@@ -252,7 +295,8 @@ export function stepGround(s: GameState): void {
     const x = g.sites[i];
     if (x.gridReadyDay !== null && s.day >= x.gridReadyDay) {
       x.gridW += x.queuedGridW; x.queuedGridW = 0; x.gridReadyDay = null; x.status = 'online';
-      logEvent(s, 'ground', `${x.label} 并网接通：电网供电 ${fmtGW(x.gridW)}`, 'good');
+      const freed = releaseExcessSelfPower(s, x);
+      logEvent(s, 'ground', `${x.label} 并网接通：电网供电 ${fmtGW(x.gridW)}${freed > 0 ? `；用不上的自建电源 ${fmtGW(freed)} 退回储备，可以分给别的缺电机房` : ''}`, 'good');
     }
   }
 

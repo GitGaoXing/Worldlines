@@ -31,7 +31,7 @@
 //   没设目标时维持现产量。Cybercab 产量进 Robotaxi 车队；Optimus 产量进存量。FSD 订阅按设定的年增长率增长。
 // - 薪酬方案 12 档：解锁档数 = min(达到的市值门槛数, 达到的经营目标数)（经营目标是 4 个产品目标 + 8 个 EBITDA 门槛的池子）。
 //   新解锁时 adjustCredibility(+COMP_TIER_CREDIBILITY_GAIN)，记日志。第 11、12 档的 CEO 继任条件 M2 不建模。
-// - 合并：选“合并”时从 'events' 流按 MERGER_REVIEW_DAYS 抽审查期（隐藏）；期满调 economy.mergePools，status = 'merged'，记日志。
+// - 合并：选“合并”时从 'merger' 流按 MERGER_REVIEW_DAYS 抽审查期（隐藏）；期满调 economy.mergePools，status = 'merged'，记日志。
 // - 人手压力 labour：M2 只做占位。
 
 import {
@@ -263,6 +263,15 @@ export function makeCompanyFlows(): CompanyFlows {
   return { teslaAuto: 0, teslaStorage: 0, teslaOther: 0, teslaRobotaxi: 0, teslaFsd: 0, teslaOpex: 0, spacexStarlink: 0, spacexOther: 0, spacexLaunchServices: 0, spacexOpex: 0 };
 }
 
+/**
+ * Tesla 的起点成本率 = 起点经营成本 / 起点营收，起点经营成本 = 营收 − 自由现金流 − 利息（含 Tesla 自己的资本开支）。
+ * 汽车、储能、其他三条线的经营成本按它记；Tesla 给集团内关联供货（自建电源里的 Megapack）时也按它记造货成本。
+ */
+export function teslaCostRate(): number {
+  const b = startBase();
+  return (b.tesla.total - b.ocfPerYear.tesla - b.interestPerYear.tesla) / b.tesla.total;
+}
+
 /** 计算当前状态下本模块各条线的年化金额（美元/年），写进 out 并返回它。 */
 export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlows {
   const b = startBase(), c = s.companies, T = START.tesla, X = START.spacex;
@@ -272,8 +281,7 @@ export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlo
   out.teslaOther = b.tesla.other;
   out.teslaRobotaxi = Math.max(0, c.auto.robotaxiFleet - T.robotaxiFleet.value) * ROBOTAXI_REVENUE_PER_VEHICLE_YEAR;
   out.teslaFsd = Math.max(0, c.auto.fsdSubscribers - T.fsdSubscribers.value) * FSD_PRICE_USD_PER_MONTH * 12;
-  const teslaOpex0 = b.tesla.total - b.ocfPerYear.tesla - b.interestPerYear.tesla;
-  out.teslaOpex = (teslaOpex0 / b.tesla.total) * (out.teslaAuto + out.teslaStorage + out.teslaOther);
+  out.teslaOpex = teslaCostRate() * (out.teslaAuto + out.teslaStorage + out.teslaOther);
   // SpaceX
   out.spacexStarlink = c.starlink.subscribers * c.starlink.arpuUsdPerMonth * 12;
   out.spacexOther = b.spacex.otherComms * (out.spacexStarlink / b.spacex.starlink) + b.spacex.ads;
@@ -353,7 +361,7 @@ export function resolveCompanyDecision(s: GameState, d: Decision, optionId: stri
   m.decidedDay = s.day;
   if (optionId === 'merge') {
     m.status = 'review';
-    m.reviewEndDay = s.day + Math.round(lognormalRange(s.rng, 'events', MERGER_REVIEW_DAYS[0], MERGER_REVIEW_DAYS[1]));
+    m.reviewEndDay = s.day + Math.round(lognormalRange(s.rng, 'merger', MERGER_REVIEW_DAYS[0], MERGER_REVIEW_DAYS[1]));
     logEvent(s, 'decision', '启动 Tesla 与 SpaceX 合并，进入 6–12 个月的审查期；审查期内两家都不能增发', 'info');
   } else {
     m.status = 'declined';

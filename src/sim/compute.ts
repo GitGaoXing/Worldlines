@@ -1,7 +1,7 @@
 // compute.ts — 算力合计与分配（合同租约 / 现货出租 / 跑服务 / 训练）、租约、Grok 服务收入。
 //
 // 【所有权】切片 state.compute。读：ground.metrics、orbital.metrics、grok（服务价格按已发布版本落后前沿的量级打折）、
-// world.reading / world.state（认知类实现份额、世界产出、电力封顶、能效）、chips.flopsPerJ、events.isWinter。随机流：'market'。
+// world.reading / world.state（认知类实现份额、世界产出、电力封顶、能效）、chips.flopsPerJ、events.isWinter。随机流：'lease'（要求维持高价时租户是否接受）。
 //
 // 【分配】总有效功率 = ground.metrics.effectiveW + orbital.metrics.effectiveW。合同租约先占（不超过总量）；
 // 剩下的按 alloc 的三个份额分：alloc.lease = 现货出租、alloc.serve = 跑 Grok 服务、alloc.train = 训练（之和为 1；键名沿用
@@ -14,7 +14,7 @@
 // - 算力掉到合同功率以下时（总有效功率 < 合同合计）：所有租约按同一比例少交付、少收租金（交付比例 = 实际 / 合同），
 //   开始和结束时各记一条日志。
 // - 到期前 LEASE_DECISION_LEAD_DAYS 天 events 开 'leaseExpiry' 决策（makeLeaseExpiryDecision），resolveComputeDecision 处理：
-//   续约 → 按当时的现货价锁定新合同；要求维持高价 → 要价 max(旧单价, 现货 × raise)，租户按概率接受（'market' 流），
+//   续约 → 按当时的现货价锁定新合同；要求维持高价 → 要价 max(旧单价, 现货 × raise)，租户按概率接受（'lease' 流），
 //   拒绝则到期后租约结束；收回自用 → 到期后不再续。
 // - endDay 当天租约结束：选了续约（或涨价被接受）的生成一份新租约（期限 LEASE_RENEW_TERM_DAYS）；没有做过决策的按默认选项
 //   （续约，按当天现货价）处理；其余结束，算力回到自己手里。
@@ -353,7 +353,7 @@ export function resolveComputeDecision(s: GameState, d: Decision, optionId: stri
     }
     case 'raise': {
       const { askUsdPerWYear, acceptP } = leaseRaiseTerms(s, l);
-      if (uniform(s.rng, 'market') < acceptP) {
+      if (uniform(s.rng, 'lease') < acceptP) {
         l.decision = 'renew';
         l.renewUsdPerMonth = (askUsdPerWYear * l.powerW) / 12;
         logEvent(s, 'lease', `${l.tenant} 接受了高价续约：到期后年租金 ${yi(l.renewUsdPerMonth * 12)}`, 'good');

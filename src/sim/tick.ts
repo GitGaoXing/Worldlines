@@ -3,8 +3,8 @@
 // 游戏模式、推演模式、离线推进和自动玩家都调用这里的同一个 stepDayInPlace（硬规则 3）。
 //
 // 【每日固定模块顺序】（不要调换；新模块只能插在文档写明的位置，并更新这张表）
-//    0  economy.beginDayEconomy   清当天账，按月/年滚账
-//    1  events.stepEvents         排程：董事会、租约到期、世界线事件、模型发布 → 可能开决策
+//   （一天开始前：玩家的行动 applyAction；它们记的流水进这一天、这一期——前一天的 stepEconomy 末尾已经收过账）
+//    1  events.stepEvents        排程：董事会、租约到期、世界线事件、模型发布 → 可能开决策
 //    2  companies.stepCompanies   汽车/储能/Robotaxi、Starlink、Optimus、Neuralink、Boring 的经营现金流；合并审查期
 //    3  projects.stepProjects     拨款、推进、完工（写 completedToday）、承诺到期 → 信誉
 //    4  chips.stepChips           外购到货、Terafab 产出
@@ -13,7 +13,8 @@
 //    7  orbital.stepOrbital       入轨记账、退化、造星进 manifest
 //    8  compute.stepCompute       算力合计与三分、租金、服务收入
 //    9  research.stepResearch     Grok：训练算力 → G_p、扩散、反超
-//   10  economy.stepEconomy       利息、融资、关联交易、市值、资金压力
+//   10  economy.stepEconomy       利息、融资、关联交易、市值、资金压力；最后收账：清当天账，下一天是月初/季初/年初时滚账
+//                                 （年初清零关联交易的年度累计）
 //   11  phases.stepPhases         阶段门槛
 //   12  （每 7 天）世界层 stepWorldInPlace，WorldExo 带上玩家的在轨算力和 Grok 的 G
 //   13  day += 1；history.recordHistory；（可选）invariants.checkInvariants
@@ -26,7 +27,7 @@ import { POLICY_INTERVAL_DAYS } from '../data/balance';
 import { P0_GW, W_PER_GW } from '../data/priors';
 import { START } from '../data/start2027';
 import { observeWorld, stepWorldInPlace, type StepOptions, type WorldExo } from './world';
-import { beginDayEconomy, stepEconomy } from './economy';
+import { stepEconomy } from './economy';
 import { stepEvents } from './events';
 import { stepCompanies } from './companies';
 import { stepProjects } from './projects';
@@ -75,7 +76,6 @@ function stepWorldWeek(s: GameState, ctx: StepContext): void {
 /** 原地推进一天。有待决决策时抛 TimeBlockedError（时间不走）。 */
 export function stepDayInPlace(s: GameState, ctx: StepContext = DEFAULT_STEP_CONTEXT): void {
   if (s.events.pending !== null) throw new TimeBlockedError(s.events.pending.id);
-  beginDayEconomy(s);
   stepEvents(s);
   stepCompanies(s);
   stepProjects(s);

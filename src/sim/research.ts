@@ -1,7 +1,7 @@
 // research.ts — 玩家 Grok 相对前沿的位置（M2）；科技树（M3）。
 //
 // 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading（前沿的算力与软件效率、研究提速）、world.params
-// （aL、aX、r、rhoHist、Smax、aR0、G_AR）。随机流：'market'（再训一轮的额外收获）。
+// （aL、aX、r、rhoHist、Smax、aR0、G_AR）。随机流：'grokBonus'（再训一轮的额外收获）。
 //
 // 【公式】（PLAN「玩家的 Grok 与前沿」，与世界模型同一条能力公式，算力和软件效率换成玩家自己的）
 //   G_p = G_p0 + log10(C̄_p / C_p0) + ln S_p / ln10
@@ -32,7 +32,7 @@
 //     GROK_RESEARCH_USD_PER_YEAR_START（设定值）。研究支出为 0 时没有自己的研究，只剩扩散。
 // - 已发布与训练中：G 是训练中的能力（每天更新，tick 每周把它传给世界层）；Grel 是已发布版本的能力，服务定价（compute）读它。
 //   模型发布决策（events 按 MODEL_RELEASE_INTERVAL_DAYS 排程）：现在发布 → Grel = G；再训一轮 → GROK_EXTRA_TRAIN_DAYS 天后
-//   自动发布，额外多走一步软件效率（GROK_EXTRA_TRAIN_BONUS_OOM 区间里均匀抽，'market' 流），期间服务按旧版本定价。
+//   自动发布，额外多走一步软件效率（GROK_EXTRA_TRAIN_BONUS_OOM 区间里均匀抽，'grokBonus' 流），期间服务按旧版本定价。
 // - 反超：G 超过前沿（世界层自己的 hardwareOOM + softwareOOM，不含玩家的贡献）时 isFrontier = true，第一次记 overtakeDay，
 //   每次进出前沿都记日志。
 
@@ -277,7 +277,7 @@ export function resolveResearchDecision(s: GameState, _d: Decision, optionId: st
     case 'trainMore': {
       if (g.releaseDueDay === null) {
         const [lo, hi] = GROK_EXTRA_TRAIN_BONUS_OOM;
-        g.releaseBonusOOM = lo + (hi - lo) * uniform(s.rng, 'market');
+        g.releaseBonusOOM = lo + (hi - lo) * uniform(s.rng, 'grokBonus');
       }
       g.releaseDueDay = s.day + GROK_EXTRA_TRAIN_DAYS;
       logEvent(s, 'grok', `Grok 新版本再训一轮，预计 ${formatGameDate(g.releaseDueDay)} 发布；在此之前服务按旧版本定价`, 'info');

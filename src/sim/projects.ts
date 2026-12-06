@@ -16,33 +16,40 @@
 //   进度 workDays += FUNDING_SPEED[档位] × (实际花到 / 日费用)。workDays ≥ trueDays 即完工：status = 'done'，
 //   doneDay，id 进 completedToday，logEvent。拖期同时意味着超支（总花费 ≈ costUsd × slip），这是有意的。
 //   Terafab 的钱按 TERAFAB_TESLA_SHARE 由 Tesla 和 SpaceX 分摊；自建电源里的储能部分记成 Tesla 的关联供货收入。
-// - 承诺（commitProject）：dueDay 至少在 COMMIT_MIN_LEAD_DAYS 之后；激进系数 =
+//   立项的计划花费不能低于 PROJECT_MIN_COST_USD（开局项目不受影响）。
+// - 承诺（commitProject）：dueDay 至少在 COMMIT_MIN_LEAD_DAYS 之后，且不晚于公开区间上沿 ceil(hi)；激进系数 =
 //   clamp((公开区间中点 − 承诺日) / ((公开区间中点 − 今天) × COMMIT_AGGRESSIVE_SPAN), 0, 1)。
-//   每个项目只能承诺一次。承诺立刻抬高估值（valuationBoost）和招聘（hiringBoost），到期或兑现为止。
-//   按期完工：adjustCredibility(+CREDIBILITY_ON_TIME_GAIN × (0.5 + aggressiveness))；过了承诺日还没完工：状态变成
-//   'missed'，当天扣一个月的份，此后每满一个月再扣 CREDIBILITY_LATE_LOSS_PER_MONTH，累计不超过 CREDIBILITY_LATE_LOSS_MAX，
-//   完工时停止扣分。砍掉有承诺的项目按“永远逾期”处理：一次扣到上限。
-// - 公开工期区间（projectEtaInterval）：进度过半之前是 计划 × slipRange，过半之后线性收窄到真实值。UI 只能看这个和
-//   publicProgress，不能看 slip / trueDays；日志和决策文字也只用这两个。
-// - 砍掉（cancelProject）：收回已花费的 CANCEL_RECOVERY（记 otherRevenue）。
+//   没有风险的承诺没有好处：余量 slack = clamp((hi − 承诺日) / max(1, hi − 中点), 0, 1)（承诺在上沿处为 0，在中点或更早为 1），
+//   重要性 m = min(1, 计划花费 / COMMIT_MATERIAL_COST_USD)。两者在承诺时算好存进 commitment（之后区间变了不重算；
+//   “推迟承诺”按新日期重算 slack）。
+//   每个项目只能承诺一次。承诺立刻抬高估值（valuationBoost）和招聘（hiringBoost），权重 = m × slack × (基础 + (1 − 基础) × 激进)，
+//   到期或兑现为止。按期完工：adjustCredibility(+CREDIBILITY_ON_TIME_GAIN × (0.5 + aggressiveness) × m × slack)；
+//   过了承诺日还没完工：状态变成 'missed'，当天扣一个月的份，此后每满一个月再扣 CREDIBILITY_LATE_LOSS_PER_MONTH × m，
+//   累计不超过 CREDIBILITY_LATE_LOSS_MAX × m，完工时停止扣分。砍掉有承诺的项目按“永远逾期”处理：一次扣到上限。
+// - 公开工期区间（projectEtaInterval）：在“总工作日”空间里分级嵌套，只用公开量决定何时收窄（见 etaWindowAtStage）。
+//   UI 只能看这个和 publicProgress，不能看 slip / trueDays / etaSeed；日志和决策文字也只用这两个。
+// - 砍掉（cancelProject）：收回游戏内实付金额 paidUsd 的 CANCEL_RECOVERY，按各家实付比例退（Terafab 两家分）。
+//   这是资产处置（economy.addAssetSale），不是营收。开局前花掉的部分（spentUsd − paidUsd）不退。
 // - 项目节点决策（'projectMilestone'）：公开进度第一次到 PROJECT_MILESTONE_PROGRESS 时，只在两种有取舍的情况下弹：
 //   (a) 有未到期的承诺而公开区间的上沿已经晚于承诺日：维持 / 加急抢工期 / 推迟承诺（确定地扣一点信誉）；
 //   (b) 一次性的关键项目（不可重复的模板）还没有承诺：不承诺 / 按公开区间中点承诺 / 加急。
 //   其他项目不弹。
 
 import {
-  CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MIN_LEAD_DAYS,
+  CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MATERIAL_COST_USD, COMMIT_MIN_LEAD_DAYS,
   COMMIT_VALUATION_BOOST_MAX, CREDIBILITY_LATE_LOSS_MAX, CREDIBILITY_LATE_LOSS_PER_MONTH, CREDIBILITY_MAX, CREDIBILITY_MIN,
-  CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_NARROW_AFTER_PROGRESS, FUNDING_COST, FUNDING_SPEED,
-  MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_TEMPLATES,
+  CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_MIN_WIDTH_DAYS, ETA_STAGE_FIRST, ETA_STAGE_SHRINK, ETA_STAGE_STEP,
+  FUNDING_COST, FUNDING_SPEED,
+  MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES,
   SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_TESLA_SHARE,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
 import { START } from '../data/start2027';
 import { UNIT_ENTITY, type EntityId, type UnitId } from './ids';
 import { logEvent, openDecision } from './events';
-import { creditRelatedSupply, earn, trySpend } from './economy';
-import { lognormalRange } from './random';
+import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
+import { teslaCostRate } from './companies';
+import { drawSeed, hashUnit, lognormalRange } from './random';
 import { formatGameDate } from './calendar';
 import type { ActionResult, ProjectAction } from './actions';
 import type { Decision, DecisionDraft } from './events';
@@ -56,10 +63,14 @@ export interface Commitment {
   dueDay: number;
   /** 0–1，日期越激进越大。 */
   aggressiveness: number;
+  /** 0–1，承诺日离公开区间上沿的余量（上沿处 0，中点或更早 1）；承诺时算定。 */
+  slack: number;
+  /** 0–1，项目的重要性 min(1, 计划花费 / COMMIT_MATERIAL_COST_USD)；承诺时算定。 */
+  materiality: number;
   status: 'pending' | 'met' | 'missed';
   /** 这条承诺累计带来的信誉变化。 */
   credibilityDelta: number;
-  /** 其中因逾期扣掉的部分（名义值，正数；不超过 CREDIBILITY_LATE_LOSS_MAX）。 */
+  /** 其中因逾期扣掉的部分（名义值，正数；不超过 CREDIBILITY_LATE_LOSS_MAX；实际扣分 = 名义值 × materiality）。 */
   lateLoss: number;
 }
 
@@ -77,6 +88,8 @@ export interface Project {
   startDay: number;
   /** 计划工期，天（公开）。 */
   plannedDays: number;
+  /** 立项时用的拖期类别（公开：由模板和“同类是否完工过”决定）；公开区间的先验按它取。 */
+  slipClass: SlipClass;
   /** 【隐藏】拖期系数与真实工期，天。UI 和选择器不得读取。 */
   slip: number;
   trueDays: number;
@@ -85,7 +98,14 @@ export interface Project {
   funding: FundingLevel;
   /** 正常档的计划总费用，美元。 */
   costUsd: number;
+  /** 累计花费，美元（含开局前已花的部分；显示和完工日志用）。 */
   spentUsd: number;
+  /** 游戏内实付的累计金额，美元（不含开局前的花费；砍掉时按它退款）。 */
+  paidUsd: number;
+  /** 其中 Tesla 实付的部分，美元（只有 Terafab 由 Tesla 出资，其他项目为 0）。 */
+  paidTeslaUsd: number;
+  /** 【隐藏】公开工期区间各级位置的种子（立项时从 'eta' 流抽）。UI 和选择器不得读取。 */
+  etaSeed: number;
   doneDay: number | null;
   commitment: Commitment | null;
   /** 项目节点决策是否已经检查过（每个项目最多一次）。 */
@@ -222,20 +242,65 @@ export function publicProgress(p: Project): number {
   return Math.min(0.99, p.workDays / p.plannedDays);
 }
 
+// ---- 公开工期区间：分级嵌套 ----
+//
+// 区间定义在“总工作日”空间（和 workDays、trueDays 同一个量；T = trueDays 隐藏）。记 P = plannedDays，[a, b] = slipRange。
+//   第 0 级（先验）：[L0, H0] = [P·a, P·b]，宽 W0 = H0 − L0。这是 90% 区间，T 有一成的可能落在外面。
+//   第 k 级（k ≥ 1）：公开进度 q = workDays / P 越过第 k 个门槛 ETA_STAGE_FIRST + (k − 1)·ETA_STAGE_STEP 时进入。
+//     宽度 W_k = min(W_{k−1}, max(ETA_MIN_WIDTH_DAYS, W_{k−1}·ETA_STAGE_SHRINK)) —— 只依赖公开量；
+//     位置 lo_k = clamp(T − u_k·W_k, lo_{k−1}, hi_{k−1} − W_k)，hi_k = lo_k + W_k，u_k = hashUnit(etaSeed, k) ∈ [0, 1)。
+//   由归纳：T ∈ [lo_{k−1}, hi_{k−1}] 且 W_k ≤ 上一级宽度 ⇒ T ∈ [lo_k, hi_k] ⊆ [lo_{k−1}, hi_{k−1}]。
+//   第 1 级的“上一级”用 E0：T 在 [L0, H0] 里时 E0 = [L0, H0]；T 在外面时把 E0 向 T 那一侧扩到 T ± u_0·W0
+//   （扩出的距离是隐藏的均匀数，所以第 1 级的位置也不直接暴露 T）。这时第 1 级会跑出公开的第 0 级 —— 先验本来就是 90% 区间。
+//   给定公开区间，T 在区间里近似均匀（u_k 均匀、位置被夹住时整段都可能），解不出 T；进级的时刻只看公开的 q，也不泄露 T。
+//   换算成日期：lo = 今天 + max(0, loW − workDays)，hi = max(lo, 今天 + hiW − workDays)。
+
+/** 公开进度 q 下的区间级数（0 = 先验）。 */
+export function etaStage(p: Pick<Project, 'workDays' | 'plannedDays'>): number {
+  const q = p.workDays / p.plannedDays;
+  if (!(q >= ETA_STAGE_FIRST)) return 0;
+  return 1 + Math.floor((q - ETA_STAGE_FIRST) / ETA_STAGE_STEP);
+}
+
+/** 区间计算的输出（模块级，不分配）。 */
+const ETA_OUT = { lo: 0, hi: 0 };
+
+/** 第 stage 级的区间（总工作日空间），写进 ETA_OUT。 */
+function etaWindowInto(p: Pick<Project, 'template' | 'plannedDays' | 'trueDays' | 'etaSeed'>, cls: SlipClass, stage: number): void {
+  const [a, b] = slipRange(cls);
+  const L0 = p.plannedDays * a, H0 = p.plannedDays * b, W0 = H0 - L0, T = p.trueDays;
+  if (stage <= 0) { ETA_OUT.lo = L0; ETA_OUT.hi = H0; return; }
+  let lo = L0, hi = H0;
+  if (T < L0) lo = T - hashUnit(p.etaSeed, 0) * W0;
+  else if (T > H0) hi = T + hashUnit(p.etaSeed, 0) * W0;
+  let w = W0;
+  for (let k = 1; k <= stage; k++) {
+    const shrunk = w * ETA_STAGE_SHRINK;
+    const wk = Math.min(w, Math.max(ETA_MIN_WIDTH_DAYS, shrunk));
+    const x = T - hashUnit(p.etaSeed, k) * wk;
+    const maxLo = hi - wk;
+    const lk = x < lo ? lo : x > maxLo ? maxLo : x;
+    const same = wk === w && lk === lo;
+    lo = lk; hi = lk + wk; w = wk;
+    if (same) break; // 宽度到底且位置被夹死，之后各级都一样
+  }
+  ETA_OUT.lo = lo; ETA_OUT.hi = hi;
+}
+
+/** 第 stage 级的公开区间（总工作日空间）。测试与调试用；会分配一个小对象。 */
+export function etaWindowAtStage(p: Project, stage: number): { lo: number; hi: number } {
+  etaWindowInto(p, p.slipClass, stage);
+  return { lo: ETA_OUT.lo, hi: ETA_OUT.hi };
+}
+
 /**
- * 公开的完工日期区间（游戏日）。进度过半之前：开工日 + 计划 × slipRange；过半之后线性收窄到真实完工日。
- * 完工或砍掉的项目返回 doneDay 三个相同值。
+ * 公开的完工日期区间（游戏日），见上面的分级嵌套。完工或砍掉的项目返回 doneDay 三个相同值。
  */
 export function projectEtaInterval(s: GameState, p: Project): { lo: number; mid: number; hi: number } {
   if (p.status !== 'active') { const d = p.doneDay ?? s.day; return { lo: d, mid: d, hi: d }; }
-  const [a, b] = slipRange(PROJECT_TEMPLATES[p.template].slip);
-  const remainingTrue = Math.max(0, p.trueDays - p.workDays);
-  const trueEnd = s.day + remainingTrue;
-  const loEnd = p.startDay + p.plannedDays * a, hiEnd = p.startDay + p.plannedDays * b;
-  const prog = p.workDays / p.trueDays;
-  const w = prog <= ETA_NARROW_AFTER_PROGRESS ? 0 : (prog - ETA_NARROW_AFTER_PROGRESS) / (1 - ETA_NARROW_AFTER_PROGRESS);
-  const lo = Math.max(s.day, loEnd + (trueEnd - loEnd) * w);
-  const hi = Math.max(lo, hiEnd + (trueEnd - hiEnd) * w);
+  etaWindowInto(p, p.slipClass, etaStage(p));
+  const lo = s.day + Math.max(0, ETA_OUT.lo - p.workDays);
+  const hi = Math.max(lo, s.day + ETA_OUT.hi - p.workDays);
   return { lo, mid: (lo + hi) / 2, hi };
 }
 
@@ -252,15 +317,32 @@ export function commitAggressiveness(s: GameState, p: Project, dueDay: number): 
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
 
-/** 未到期承诺的合成权重 1 − Π(1 − w)，w = 基础权重 + (1 − 基础权重) × 激进系数（不分配内存）。 */
+/** 承诺日期的余量（0–1）：clamp((hi − 承诺日) / max(1, hi − 中点), 0, 1)；承诺在公开区间上沿处为 0，在中点或更早为 1。 */
+export function commitSlack(s: GameState, p: Project, dueDay: number): number {
+  const e = projectEtaInterval(s, p);
+  const x = (e.hi - dueDay) / Math.max(1, e.hi - e.mid);
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+/** 项目的重要性（0–1）：min(1, 计划花费 / COMMIT_MATERIAL_COST_USD)。 */
+export function commitMateriality(p: Pick<Project, 'costUsd'>): number {
+  const m = p.costUsd / COMMIT_MATERIAL_COST_USD;
+  return m < 1 ? (m > 0 ? m : 0) : 1;
+}
+
+/** 一条承诺的估值/招聘权重：m × slack × (基础权重 + (1 − 基础权重) × 激进系数)。 */
+export function commitmentBoostWeight(c: Pick<Commitment, 'materiality' | 'slack' | 'aggressiveness'>): number {
+  return c.materiality * c.slack * (COMMIT_BOOST_BASE_WEIGHT + (1 - COMMIT_BOOST_BASE_WEIGHT) * c.aggressiveness);
+}
+
+/** 未到期承诺的合成权重 1 − Π(1 − w)，w 见 commitmentBoostWeight（不分配内存）。 */
 function commitmentWeight(s: GameState): number {
   let keep = 1;
   const list = s.projects.list;
   for (let i = 0; i < list.length; i++) {
     const c = list[i].commitment;
     if (c === null || c.status !== 'pending' || list[i].status !== 'active') continue;
-    const w = COMMIT_BOOST_BASE_WEIGHT + (1 - COMMIT_BOOST_BASE_WEIGHT) * c.aggressiveness;
-    keep *= 1 - w;
+    keep *= 1 - commitmentBoostWeight(c);
   }
   return 1 - keep;
 }
@@ -333,6 +415,7 @@ function makeProject(
   const ps = t === 'groundDataCenter' ? (powerSource ?? 'grid') : null;
   const [lo, hi] = slipRange(cls);
   const slip = Math.max(SLIP_FLOOR, lognormalRange(rng, 'projects', lo, hi));
+  const etaSeed = drawSeed(rng, 'eta');
   const plannedDays = templatePlannedDays(t);
   return {
     id: `p${st.nextId++}`,
@@ -344,12 +427,16 @@ function makeProject(
     status: 'active',
     startDay: day,
     plannedDays,
+    slipClass: cls,
     slip,
     trueDays: plannedDays * slip,
     workDays: 0,
     funding: 2,
     costUsd: templateCostUsd(t, sz, ps),
     spentUsd: 0,
+    paidUsd: 0,
+    paidTeslaUsd: 0,
+    etaSeed,
     doneDay: null,
     commitment: null,
     milestoneAsked: false,
@@ -360,22 +447,26 @@ function makeProject(
 // 每日步进
 // ============================================================================
 
-/** 付项目的日费用，返回实际花到的钱。Terafab 按出资比例由两家分摊。 */
+/** 付项目的日费用，返回实际花到的钱，并记进 paidUsd（Terafab 另记 Tesla 付的部分）。Terafab 按出资比例由两家分摊。 */
 function payProject(s: GameState, p: Project, usd: number): number {
   const line = PROJECT_TEMPLATES[p.template].costLine;
+  let got: number;
   if (p.template === 'terafab') {
     const t = usd * TERAFAB_TESLA_SHARE;
-    return trySpend(s, 'tesla', t, line) + trySpend(s, 'spacex', usd - t, line);
-  }
-  return trySpend(s, projectEntity(p), usd, line);
+    const paidT = trySpend(s, 'tesla', t, line);
+    got = paidT + trySpend(s, 'spacex', usd - t, line);
+    p.paidTeslaUsd += paidT;
+  } else got = trySpend(s, projectEntity(p), usd, line);
+  p.paidUsd += got;
+  return got;
 }
 
-/** 逾期承诺：把累计扣分补到“逾期月数 × 每月扣分”（不超过上限）。 */
+/** 逾期承诺：把累计扣分补到“逾期月数 × 每月扣分”（名义值，不超过上限）；实际扣分再乘承诺的重要性 m。 */
 function chargeLate(s: GameState, p: Project, c: Commitment, targetLoss: number): void {
   const t = Math.min(CREDIBILITY_LATE_LOSS_MAX, targetLoss);
   if (t > c.lateLoss + 1e-12) {
     const before = s.projects.credibility;
-    adjustCredibility(s, -(t - c.lateLoss), `「${p.label}」逾期`);
+    adjustCredibility(s, -(t - c.lateLoss) * c.materiality, `「${p.label}」逾期`);
     c.credibilityDelta += s.projects.credibility - before;
     // 按名义扣分记账（信誉到了下限时实际扣不动，也不再重试）。
     c.lateLoss = t;
@@ -393,7 +484,7 @@ function completeProject(s: GameState, p: Project): void {
     if (c.status === 'pending') {
       c.status = 'met';
       const before = s.projects.credibility;
-      adjustCredibility(s, CREDIBILITY_ON_TIME_GAIN * (0.5 + c.aggressiveness), `「${p.label}」按承诺日期完工`);
+      adjustCredibility(s, CREDIBILITY_ON_TIME_GAIN * (0.5 + c.aggressiveness) * c.materiality * c.slack, `「${p.label}」按承诺日期完工`);
       c.credibilityDelta += s.projects.credibility - before;
     } else if (c.status === 'missed') {
       logEvent(s, 'project', `「${p.label}」比承诺晚了 ${s.day - c.dueDay} 天，逾期扣分到此为止`, 'info');
@@ -413,7 +504,7 @@ function openMilestoneDecision(s: GameState, p: Project): void {
       kind: 'projectMilestone',
       title: `「${p.label}」可能赶不上承诺日期`,
       body: `按计划的工作量已完成 ${pct}%。公开估计的完工区间是 ${range}，而承诺的日期是 ${formatGameDate(c.dueDay)}。`
-        + `逾期每个月扣 ${CREDIBILITY_LATE_LOSS_PER_MONTH} 信誉，一条承诺最多扣 ${CREDIBILITY_LATE_LOSS_MAX}。`,
+        + `逾期每个月扣 ${+(CREDIBILITY_LATE_LOSS_PER_MONTH * c.materiality).toFixed(1)} 信誉，这条承诺最多扣 ${+(CREDIBILITY_LATE_LOSS_MAX * c.materiality).toFixed(1)}。`,
       options: [
         { id: 'keep', label: '维持现状', detail: `档位和承诺都不变（每天约 ${fmtUsd(daily)}）。能不能按期看运气，赶不上就按月扣信誉。` },
         { id: 'rush', label: '加急抢工期', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费升到约 ${fmtUsd(rushDaily)}，总花费随之上升。` },
@@ -434,7 +525,7 @@ function openMilestoneDecision(s: GameState, p: Project): void {
         + '公开承诺会立刻抬高估值和招聘速度，按期兑现加信誉，逾期按月扣信誉。',
       options: [
         { id: 'skip', label: '不承诺', detail: '保持沉默：没有估值提升，也没有逾期风险。' },
-        { id: 'commit', label: `承诺 ${formatGameDate(due)}`, detail: `按公开区间的中点承诺：估值倍数马上提高，按期完工信誉加 ${(CREDIBILITY_ON_TIME_GAIN * 0.5).toFixed(0)} 左右；大约一半的可能会逾期。` },
+        { id: 'commit', label: `承诺 ${formatGameDate(due)}`, detail: `按公开区间的中点承诺：估值倍数马上提高，按期完工信誉加 ${(CREDIBILITY_ON_TIME_GAIN * 0.5 * commitMateriality(p)).toFixed(0)} 左右；大约一半的可能会逾期。` },
         { id: 'rush', label: '加急，不承诺', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费从约 ${fmtUsd(daily)} 升到约 ${fmtUsd(rushDaily)}。` },
       ],
       defaultOptionId: 'skip',
@@ -460,7 +551,7 @@ export function stepProjects(s: GameState): void {
         p.spentUsd += got;
         p.workDays += FUNDING_SPEED[p.funding] * (got / want);
         const sh = storageShareOfCost(p);
-        if (sh > 0) creditRelatedSupply(s, 'tesla', got * sh, 'storage');
+        if (sh > 0) creditRelatedSupply(s, 'tesla', got * sh, 'storage', teslaCostRate());
       }
     }
     // 2. 完工
@@ -504,7 +595,11 @@ export function startProject(s: GameState, t: ProjectTemplateId, size: number, p
 }
 
 function makeCommitment(s: GameState, p: Project, dueDay: number): void {
-  p.commitment = { madeDay: s.day, dueDay, aggressiveness: commitAggressiveness(s, p, dueDay), status: 'pending', credibilityDelta: 0, lateLoss: 0 };
+  p.commitment = {
+    madeDay: s.day, dueDay, aggressiveness: commitAggressiveness(s, p, dueDay),
+    slack: commitSlack(s, p, dueDay), materiality: commitMateriality(p),
+    status: 'pending', credibilityDelta: 0, lateLoss: 0,
+  };
   logEvent(s, 'project', `公开承诺「${p.label}」在 ${formatGameDate(dueDay)} 前完工`, 'info');
 }
 
@@ -521,6 +616,8 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
         }
       }
       if (a.template === 'groundDataCenter' && a.powerSource === null) return fail('invalid', '地面数据中心要选择供电方式：并网或自建电源');
+      const cost = templateCostUsd(a.template, tb.costUsd !== null ? 1 : a.size, a.template === 'groundDataCenter' ? a.powerSource : null);
+      if (!(cost >= PROJECT_MIN_COST_USD)) return fail('invalid', `项目规模太小：计划花费 ${fmtUsd(cost)}，至少要 ${fmtUsd(PROJECT_MIN_COST_USD)}`);
       startProject(s, a.template, a.size, a.powerSource);
       return { ok: true };
     }
@@ -537,11 +634,13 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
       if (p.status !== 'active') return fail('blocked', '项目已经结束');
       p.status = 'cancelled';
       p.doneDay = s.day;
-      const back = p.spentUsd * CANCEL_RECOVERY;
+      // 只退游戏内实付的钱（开局前花掉的不退），按各家实付比例；是资产处置，不是营收。
+      const back = p.paidUsd * CANCEL_RECOVERY;
       if (p.template === 'terafab') {
-        earn(s, 'tesla', back * TERAFAB_TESLA_SHARE, 'otherRevenue');
-        earn(s, 'spacex', back * (1 - TERAFAB_TESLA_SHARE), 'otherRevenue');
-      } else earn(s, projectEntity(p), back, 'otherRevenue');
+        const backT = p.paidTeslaUsd * CANCEL_RECOVERY;
+        addAssetSale(s, 'tesla', backT);
+        addAssetSale(s, 'spacex', back - backT);
+      } else addAssetSale(s, projectEntity(p), back);
       logEvent(s, 'project', `砍掉「${p.label}」：已花 ${fmtUsd(p.spentUsd)}，收回 ${fmtUsd(back)}`, 'bad');
       const c = p.commitment;
       if (c !== null && (c.status === 'pending' || c.status === 'missed')) {
@@ -556,6 +655,7 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
       if (p.status !== 'active') return fail('blocked', '项目已经结束，不能再承诺');
       if (p.commitment !== null) return fail('blocked', '这个项目已经公开承诺过日期');
       if (a.dueDay < s.day + COMMIT_MIN_LEAD_DAYS) return fail('invalid', `承诺日期至少要在 ${COMMIT_MIN_LEAD_DAYS} 天之后`);
+      if (a.dueDay > Math.ceil(projectEtaInterval(s, p).hi)) return fail('invalid', '承诺日期不能晚于公开的最晚完工日');
       makeCommitment(s, p, a.dueDay);
       return { ok: true };
     }
@@ -579,6 +679,7 @@ export function resolveProjectDecision(s: GameState, d: Decision, optionId: stri
       c.credibilityDelta += s.projects.credibility - before;
       c.dueDay = due;
       c.aggressiveness = commitAggressiveness(s, p, due);
+      c.slack = commitSlack(s, p, due);
       logEvent(s, 'project', `「${p.label}」的承诺日期改到 ${formatGameDate(due)}`, 'info');
       return { ok: true };
     }

@@ -15,7 +15,7 @@
 //   开 'board' 决策（草稿 economy.makeBoardDecision）。开局的资本计划已经定好，所以第 0 天不开。
 // - 租约到期前 LEASE_DECISION_LEAD_DAYS：每份活跃租约开一次 'leaseExpiry'（草稿 compute.makeLeaseExpiryDecision）。
 //   announced 里记 'lease:<id>' 防重复。
-// - 模型发布：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± MODEL_RELEASE_JITTER)，用 'events' 流抖动；
+// - 模型发布：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± MODEL_RELEASE_JITTER)，用 'release' 流抖动；
 //   开 'modelRelease'（草稿 research.makeModelReleaseDecision）。
 // - 世界线事件只记日志：世界层里程碑（world.state.ms 里新出现的键，只在世界层步进后的那一天检查；开局已有的键静默登记），
 //   投资寒冬的开始与结束（isWinter 的跳变），监管减速的开始与结束（world.state.govUntil）。日志不透露隐藏参数（寒冬时长、
@@ -174,9 +174,9 @@ function hasKey(ev: EventsState, key: string): boolean {
   return false;
 }
 
-/** 下一次模型发布距今的天数（'events' 流抖动）。 */
+/** 下一次模型发布距今的天数（'release' 流抖动）。 */
 function nextModelReleaseGap(s: GameState): number {
-  const u = uniform(s.rng, 'events');
+  const u = uniform(s.rng, 'release');
   return Math.max(1, Math.round(MODEL_RELEASE_INTERVAL_DAYS * (1 - MODEL_RELEASE_JITTER + 2 * MODEL_RELEASE_JITTER * u)));
 }
 

@@ -19,7 +19,9 @@
 //   良率从 TERAFAB_YIELD_START 在 TERAFAB_RAMP_DAYS 天内线性升到 1；当天产出 = 产能 × 良率 / 364，不占外购配额。
 //   单位成本 = 外购单价 × TERAFAB_UNIT_COST_SHARE。出资拆分：合资双方按 TERAFAB_TESLA_SHARE 各付自己那份生产成本
 //   （trySpend(tesla / spacex, …, 'chips')）；M2 里全部产出进 SpaceX 的芯片池，所以 SpaceX 再按成本价买下 Tesla 那份产出，
-//   记成 Tesla 的关联供货收入（economy.creditRelatedSupply(…, 'otherRevenue')，未合并时计入关联交易额度）。
+//   记成 Tesla 的关联供货收入（economy.creditRelatedSupply(…, 'otherRevenue', 0)：Tesla 的成本已经在 'chips' 线上付过，
+//   不再另记成本；计入关联交易额度）。合并后两家共用一个池子：集团只付一次全部生产成本（Tesla 那份 + SpaceX 那份），
+//   不再有买断款，也不记关联供货。
 //   两家里任一家钱不够，按较小的那个比例少产（先用 spendable 算好比例再花，保证不会一家付了钱另一家没付）。
 // - 分配：split 是新到芯片（外购和自产）在地面与在轨之间的优先份额。见 takeChips 的说明。
 // - 压力 pressure（W/年）：demand = 地面机房（已建与在建）空着的机位 ÷ CHIP_DEMAND_HORIZON_YEARS − 库存折算
@@ -253,7 +255,8 @@ export function stepChips(s: GameState): void {
       const cost = outW * tf.unitCostUsdPerW;
       const tShare = TERAFAB_TESLA_SHARE;
       // SpaceX：自己那份生产成本 + 按成本价买下 Tesla 那份产出 = 全部成本；Tesla：自己那份生产成本（买断款再记回收入）。
-      const needX = cost, needT = cost * tShare;
+      // 合并后同一个池子：只付一次全部成本（needT + needX = cost）。
+      const needT = cost * tShare, needX = s.finance.merged ? cost - needT : cost;
       const sx = spendable(s, 'spacex', 'chips'), st = spendable(s, 'tesla', 'chips');
       let f = 1;
       if (needX > 0 && sx < needX) f = sx / needX;
@@ -261,7 +264,7 @@ export function stepChips(s: GameState): void {
       if (f > 0) {
         const paidT = trySpend(s, 'tesla', needT * f, 'chips');
         const paidX = trySpend(s, 'spacex', needX * f, 'chips');
-        creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue');
+        if (!s.finance.merged) creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
         const fx = needX > 0 ? paidX / needX : 0;
         addToInventory(c, outW * (fx < f ? fx : f), c.flopsPerJ);
       }

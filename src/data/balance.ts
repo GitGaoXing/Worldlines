@@ -86,6 +86,16 @@ export const SLIP_ROUTINE_RANGE: readonly [number, number] = [1.1, 1.8];
 export const SLIP_FLOOR = 1.0;
 /** 进度过半之后，公开的工期区间才明显收窄（PLAN「区间收窄」）。 */
 export const ETA_NARROW_AFTER_PROGRESS = 0.5;
+/**
+ * 公开工期区间的分级收窄（设定值）。公开进度 q = 已完成工作日 / 计划工期 每越过一个门槛进一级：
+ * 门槛 = ETA_STAGE_FIRST + j × ETA_STAGE_STEP（j = 0, 1, 2…，即 0.5、0.75、1.0、1.25…）。
+ * 第 k 级的宽度 = max(ETA_MIN_WIDTH_DAYS, 上一级宽度 × ETA_STAGE_SHRINK)（不超过上一级），区间嵌在上一级里、包含真实工期。
+ */
+export const ETA_STAGE_FIRST = ETA_NARROW_AFTER_PROGRESS;
+export const ETA_STAGE_STEP = 0.25;
+export const ETA_STAGE_SHRINK = 0.6;
+/** 公开工期区间最窄的宽度，天（设定值）。 */
+export const ETA_MIN_WIDTH_DAYS = 14;
 
 /** 资金档位：0 暂停、1 半速、2 正常、3 加急。 */
 export type FundingLevel = 0 | 1 | 2 | 3;
@@ -95,6 +105,8 @@ export const FUNDING_SPEED: readonly number[] = [0, 0.5, 1, 1.25];
 export const FUNDING_COST: readonly number[] = [0, 0.5, 1, 1.6];
 /** 砍掉项目时能收回的已花费比例。 */
 export const CANCEL_RECOVERY = 0.1;
+/** 立项的最小计划花费，美元（设定值）：更小的项目不值得董事会立项，也堵住用极小项目刷承诺。开局项目不受影响。 */
+export const PROJECT_MIN_COST_USD = 1e7;
 
 /** 信誉：初值、上下限。 */
 export const CREDIBILITY_START = 60;
@@ -114,6 +126,11 @@ export const COMMIT_HIRING_BOOST_MAX = 0.2;
 export const COMMIT_AGGRESSIVE_SPAN = 0.5;
 /** 承诺必须至少提前多少天做出。 */
 export const COMMIT_MIN_LEAD_DAYS = 28;
+/**
+ * 承诺的重要性 m = min(1, 项目计划花费 / 这个值)：估值权重、兑现加分、逾期扣分都乘 m。
+ * 设定值：取最小的里程碑项目「在轨加注」的计划花费（2 亿美元），里程碑级的项目 m = 1。
+ */
+export const COMMIT_MATERIAL_COST_USD = 2e8;
 
 // ============================================================================
 // 项目模板（计划工期与费用的游戏性部分；现实锚点在 projects.ts 里从 START 读取）
@@ -280,6 +297,8 @@ export const LEASE_DECISION_LEAD_DAYS = 91;
 export const EQUITY_DISCOUNT_BASE = 0.05;
 /** 信誉每低于 100 一分，增发折价多加多少。 */
 export const EQUITY_DISCOUNT_PER_CRED_POINT = 0.002;
+/** 增发折价的上限（设定值）。 */
+export const EQUITY_DISCOUNT_MAX = 0.9;
 /**
  * 单季度增发上限占市值的比例。0.5%：SpaceX 开局一个季度约 90 亿美元、一年约 360 亿，与它一年的经营现金流同量级，
  * 能缓一口气但撑不起全部扩张（M2 改自 3%：那样一个季度能拿 500 多亿，比全年经营现金流还多，增发成了无脑选项）。

@@ -7,7 +7,7 @@ import {
   companyFlowsPerYear, fitLogisticFromSeries, fitPowerLawExponent, makeCompanyFlows, seriesValueAt, spacexStartProgramSpendPerYear, starlinkArpuAt,
   starlinkCapacitySats, starlinkGrowthParams, starlinkSatelliteMassKg, starlinkSubscriberStep, stepCompanies, isMergerReview,
 } from '../src/sim/companies';
-import { beginDayEconomy, entityDebtRate, startBase } from '../src/sim/economy';
+import { entityDebtRate, startBase, type FlowLine } from '../src/sim/economy';
 import { applyAction } from '../src/sim/actions';
 
 const SEED = 777;
@@ -18,9 +18,15 @@ function fresh(): GameState {
   return s;
 }
 
-/** 只跑公司模块一天。 */
+/** 只清当天账（不跑 stepEconomy 的单元测试用；真实的一天由 stepEconomy 末尾收账）。 */
+function clearToday(s: GameState): void {
+  const b = s.finance.books.today;
+  for (const k of Object.keys(b) as FlowLine[]) b[k] = 0;
+}
+
+/** 只跑公司模块一天（读 books.today 前先清账）。 */
 function compDay(s: GameState): void {
-  beginDayEconomy(s);
+  clearToday(s);
   stepCompanies(s);
   s.day++;
 }

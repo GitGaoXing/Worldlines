@@ -27,7 +27,7 @@ function ok(s: GameState, a: Action): void {
   expect(r).toEqual({ ok: true });
 }
 
-const HIDDEN_KEYS = ['slip', 'trueDays', 'gridReadyDay', 'reviewEndDay', 'releaseBonusOOM'];
+const HIDDEN_KEYS = ['slip', 'trueDays', 'etaSeed', 'gridReadyDay', 'reviewEndDay', 'releaseBonusOOM'];
 
 /** 递归收集一个 JSON 值里出现过的全部键名。 */
 function keysOf(x: unknown, out = new Set<string>()): Set<string> {

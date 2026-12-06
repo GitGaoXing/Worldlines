@@ -7,8 +7,12 @@
 
 import { createRng, gauss, logn } from './rng';
 
-/** 随机数流的名字。新增流只能往后加（顺序无关，种子由名字决定）。 */
-export const STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market'] as const;
+/**
+ * 随机数流的名字。新增流只能往后加（顺序无关，种子由名字决定）。
+ * 玩家的选择会触发的抽样各用一条流（merger 审查期、release 模型发布抖动、lease 租约涨价判定、grokBonus 加训奖励、
+ * eta 项目工期区间的隐藏种子），这样一个选择不会让别的系统的随机序列错位。
+ */
+export const STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta'] as const;
 export type StreamId = (typeof STREAM_IDS)[number];
 /** 各流的当前状态（有符号 32 位整数）。 */
 export type RngStreams = Record<StreamId, number>;
@@ -24,6 +28,26 @@ export function deriveStreamSeed(seed: number, id: string): number {
   h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
   h ^= h >>> 16;
   return h | 0;
+}
+
+/**
+ * 由一个 32 位种子和整数 k 确定性地得到 [0, 1) 的均匀数（无状态哈希，不分配内存）。
+ * 用于“一个隐藏种子派生出一串互相独立的数”，例如项目工期区间第 k 级的位置 u_k。
+ */
+export function hashUnit(seed: number, k: number): number {
+  let h = (seed ^ Math.imul((k | 0) + 1, 0x9e3779b9)) | 0;
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  h = Math.imul(h ^ (seed >>> 15), 0x2c1b3c6d);
+  h ^= h >>> 12; h = Math.imul(h, 0x297a2d39);
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+
+/** 从某条流抽一个 32 位整数种子（例如项目的隐藏 etaSeed）。 */
+export function drawSeed(streams: RngStreams, id: StreamId): number {
+  return (uniform(streams, id) * 4294967296) | 0;
 }
 
 export function createStreams(seed: number): RngStreams {
