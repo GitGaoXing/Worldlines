@@ -83,3 +83,37 @@ describe('阶段二节奏（参考世界线，抽查几个种子）', () => {
     expect(mean).toBeLessThanOrEqual(DECISION_DENSITY_MINUTES[1]);
   });
 });
+
+// M4-I-b：阶段三。抽查规范种子、种子 2 和参考线上最慢的两个（13、16：月面基地拖期抽得重，约 44–45 分钟，离目标上沿最近）。
+// 阶段三的决策密度（参考线约每 0.7 分钟一个）不在这里断言：大头是董事会与模型发布两类定期事件，阶段三流速翻倍后密度跟着翻倍，
+// 与默认策略无关（月面项目只有基地会弹一次项目节点决策），留给 J 定事件节奏。
+const P3_SEEDS = [1, 2, 13, 16];
+const [T3_LO, T3_HI] = PACING_TARGET_MINUTES[2];
+const P3_BAND_LO = T3_LO * (1 - PACING_TOLERANCE), P3_BAND_HI = T3_HI * (1 + PACING_TOLERANCE);
+const p3Runs: PhasesRun[] = P3_SEEDS.map((seed) => runPhases(seed, { line: 'reference', toPhase: 4, maxYears: 30, lean: true }));
+const phase3Of = (r: PhasesRun) => r.phases.find((p) => p.phase === 3)!;
+
+describe('阶段三节奏（参考世界线，抽查几个种子）', () => {
+  it(`抽查的种子都走完阶段三，用时落在目标 ${T3_LO}–${T3_HI} 分钟的 ±25% 以内；规范种子 ${CANONICAL_SEED} 落在目标内`, () => {
+    for (const r of p3Runs) {
+      expect([r.reachedPhase, r.stoppedBy], `种子 ${r.seed}`).toEqual([4, 'phase']);
+      const m = phase3Of(r).minutes!;
+      expect(m, `种子 ${r.seed}`).toBeGreaterThanOrEqual(P3_BAND_LO);
+      expect(m, `种子 ${r.seed}`).toBeLessThanOrEqual(P3_BAND_HI);
+    }
+    const c = phase3Of(p3Runs.find((r) => r.seed === CANONICAL_SEED)!).minutes!;
+    expect(c).toBeGreaterThanOrEqual(T3_LO);
+    expect(c).toBeLessThanOrEqual(T3_HI);
+  });
+  // R-19：月球质量过半先到，10 TW 太空功率才是真正的约束；没有资源在卡的日子里门槛等的是月面产线的自复制（物料），不是人手
+  it('门槛：月球质量过半先于太空功率；卡住诊断以月面产线自复制为主，人手很少卡', () => {
+    for (const r of p3Runs) {
+      const ph = phase3Of(r);
+      expect(ph.thresholdDay.moonShare!, `种子 ${r.seed}`).toBeLessThan(ph.thresholdDay.spaceW!);
+      const waits = Object.entries(ph.waitDays).sort((a, b) => b[1] - a[1]);
+      expect(waits[0]?.[0], `种子 ${r.seed}`).toBe('lunarGrowth');
+      const days = Object.values(ph.bottleneckDays).reduce((a, b) => a + b, 0);
+      expect(ph.bottleneckDays.labour / days, `种子 ${r.seed}`).toBeLessThan(0.1);
+    }
+  });
+});

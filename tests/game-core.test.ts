@@ -167,7 +167,9 @@ describe('确定性与重放', () => {
 });
 
 describe('长程不变量', () => {
-  it('抽样世界线上跑 30 年，每天检查不变量；状态始终是纯 JSON', () => {
+  // 测的是不变量，不是速度：两个种子纯计算约 4.3 秒（合并 I-b 时调度方实测，I-a 与 I-b 相同），默认的 5 秒上限在机器忙时会超时，
+  // 所以和别的长程用例一样单给上限。
+  it('抽样世界线上跑 30 年，每天检查不变量；状态始终是纯 JSON', { timeout: 120_000 }, () => {
     for (const seed of [1, 2]) {
       const s = run(seed, 30 * DAYS_PER_YEAR, defaultPolicy);
       expect(s.day).toBe(30 * DAYS_PER_YEAR);

@@ -81,6 +81,38 @@
 // - 研究：采用预研（调度方 R-8 C）——候选含下一阶段的节点（techPreResearchable），当前阶段的节点排在前面（效果马上生效），
 //   需要先研究才能立的项目（环评扩容、质量投射器、月面掩体）对应的节点排在同阶段的最前面；可重复节点（发射降本迭代）只排在
 //   队尾、做到一半时一直留在队里（不留半截进度）。研究支出只在当前与下一阶段都没有可研究的节点时才降到维持水平。
+//
+// 【M4-I-b：阶段三】（设计 10.1 表的阶段三列 + D、K、L 的交接；阈值在 balance.ts 的「M4-I-b」小节。阶段一、二的规则一字不动。）
+// 阶段三的门槛是 10 TW 太空功率（R-19：月球质量过半在 SPS 路线上自然先到）。10 TW 约要 89 Mt 月面物料，月面产线靠自复制长
+// （满可用率 420 天翻一倍），所以规则是“买种子、靠自复制长、其余投入跟着产线走”：
+// - 月面立项（buildout 域，lunarBuildout）：基地与三条月壤产线的种子在进阶段三的第一次询问就立（种子 = POLICY_P3_SEED_DRIVERS 台
+//   投射器的额定吞吐，三条按 SPS_NEED_PER_W 的配比）；之后不再买产线（靠自复制）。电源、掩体、投射器、储能按“产线在
+//   POLICY_P3_TRIGGER_DAYS 天后会长到多大”判断要不要立项，按 POLICY_P3_AHEAD_DAYS 天后的规模立（lunarPlan / plantsAt：已有 + 在建
+//   的产能按规划可用率倍增推算，基地或产线还没建成时从它们的公开工期中点起算）。发出顺序：基地 → 电源 → 产线 → 掩体 → 投射器 →
+//   储能（D 包交接；钱不够分时项目按立项先后付钱）。投射器额定吞吐跟上产出（产能 × 可用率）；电源 = 产线每 kg/年 1.15 W + 投射器
+//   的耗电（投射器先用电，电不够时产线先停）；掩体 = 发电 × LUNAR_SHELTER_M3_PER_W；储能 = 超出极地上限的发电过一个月夜（R-13）。
+//   关键路径上的（基地、产线、电源、投射器、掩体、储能）钱不紧就加急（储能按正常档时电源先建成，月夜打折）；整流天线按正常档。
+// - Boring 的掘进款（融资一段，boringFunding）：月面掩体由 Boring 出钱，Boring 的现金池不并进集团，D 轮的 30 亿美元花完掩体就停工；
+//   Boring 的现金不够在建项目 POLICY_P3_BORING_LOW_DAYS 天时，从受管资金池按关联交易（供货结算）补到 POLICY_P3_BORING_RESERVE_DAYS 天，
+//   不超过当年关联交易额度的余量；额度用完时差的部分由 Boring 私募。
+// - SPS 年建造量（玩家设置）：投射器（已有 + 在建）额定吞吐扣掉投射损失能造的 SPS × POLICY_P3_SPS_RATE_HEADROOM。
+// - 计算卫星与 SPS 的取舍：月面物料先给 SPS（sps.ts 本来就先造 SPS；年建造量高于来料时计算套件造不出来，造星线改造地球整星）。
+//   理由：每 kg 月面物料 SPS 给 112 W 发电，计算套件只给约 66 W，SPS 还不要芯片（芯片是阶段二末的瓶颈），每瓦的地球件只有计算套件
+//   的约 1/28；计算卫星挣钱，但阶段三现金充裕，门槛只看发电。造星线不扩产（阶段三没有在轨算力门槛，缺口为 0），年产跟着发射走
+//   （launchPacedProduction3：扣掉 SPS 套件与地月货运占的运力；积压按整个待发清单算，因为 SPS 套件先上火箭；玩家把 SPS 年建造量
+//   调低、月面物料有剩时，剩料能造的计算套件按套件的发射质量算，年产不低于套件数）。
+// - 整流天线（buildout 域）：容量 = min((售电上限 + 自用) ÷ 并网效率, POLICY_P3_RECTENNA_LEAD_YEARS 年后的 SPS 发电能送到地面的直流)，
+//   “几年后的发电”按年建造量与这几年月面产出的物料（产线按规划可用率倍增）取小推；售电上限读 orbital.sps.metrics.demandCapW（SPS 卡上的公开数，
+//   M 包把来源换成季度快照后自动跟着换）。
+// - 月面 Optimus（玩家设置）：产线（已有 + 在建）自复制要的台数 × POLICY_P3_OPTIMUS_MARGIN，折成部署份额（基地建成后才能设；
+//   三类种子产线都投产后才派：自复制按三类同比例长，缺一类时配比会歪）。
+// - 地月货运（launchOps 域）：份额 = 一年自复制要的“维生素”物资 × POLICY_P3_CARGO_MARGIN − 月面库存，折成每次飞行的运力份额，
+//   orbitalCompute + starlink = 1 − lunarCargo（E 包交接）。
+// - 发射：发射台按“造星线的整星 + SPS 套件 + 地月货运份额”规划（buildout），不超过机队的稳态飞行上限（FLEET_MAX_FLIGHTS_PER_YEAR，
+//   多出来的台没有船飞）；机队由 launch.ts 按计划节奏自动补；V3 阶段二已立。FCC 部署期限只记日志、
+//   没有机制后果，重型卫星路线本来就达不到 2035–2040 年的颗数要求，默认策略不为它改造小卫星（报告给 J）。
+// - “清单非空”的几处：发射异常（launchAnomaly）照旧把 SPS 套件算作积压（套件先装载，排着队就说明连最优先的载荷都运不完）；
+//   壳层负载（shellLoad）不算 SPS 套件（它们去地球同步轨道，不占 LEO 壳层）。
 
 import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
@@ -100,6 +132,15 @@ import {
   POLICY_TERAFAB_MODULE_BUDGET_DAYS, POLICY_TERAFAB_MODULE_STEP, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE,
   UNIT_RAMP_FACTOR_PER_YEAR, POLICY_P2_ORBITAL_TARGET_MARGIN, POLICY_P2_BACKLOG_DAYS, POLICY_P2_BACKLOG_CLEAR_YEARS, POLICY_P2_PRODUCTION_HYSTERESIS,
   POLICY_TERAFAB_PLAN_YEARS, POLICY_P2_GROUND_DC_CHIP_UTIL,
+  LUNAR_BASE_SEED_POWER_W, LUNAR_DOSE_LOSS, LUNAR_DOUBLING_DAYS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS,
+  LUNAR_PLANT_W_PER_KG_PER_YEAR, LUNAR_SHELTER_M3_PER_W, LUNAR_SHELTER_SHIELD_MAX, LUNAR_VITAMIN_KG_PER_KG_YEAR, PROJECT_MIN_COST_USD,
+  SPS_GEO_ECLIPSE_AVAILABILITY, POLICY_P3_AHEAD_DAYS, POLICY_P3_CARGO_MARGIN, POLICY_P3_CARGO_SHARE_MAX, POLICY_P3_CARGO_SHARE_STEP,
+  POLICY_P3_MAX_CONCURRENT, POLICY_P3_OPTIMUS_MARGIN, POLICY_P3_OPTIMUS_SHARE_STEP, POLICY_P3_RECTENNA_LEAD_YEARS, POLICY_P3_RECTENNA_STEP_SHARE,
+  POLICY_P3_SEED_DRIVERS, POLICY_P3_SPS_RATE_HEADROOM, POLICY_P3_SPS_RATE_HYSTERESIS, POLICY_P3_TRIGGER_DAYS,
+  POLICY_P3_BORING_LOW_DAYS, POLICY_P3_BORING_RESERVE_DAYS, POLICY_P3_RECTENNA_MAX_LABOUR_UTIL, POLICY_P3_SHELTER_LEAD_DAYS,
+  POLICY_P3_SHELTER_FIRST_MULT, POLICY_P3_STORAGE_LEAD_DAYS,
+  RELATED_PARTY_LIMIT_USD_PER_YEAR,
+  STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_MAX_FLIGHTS,
 } from '../data/balance';
 import { MEDIAN, STEPS_PER_YEAR, T0, sampleParams, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
@@ -112,18 +153,25 @@ import {
   activeLeasedW, leaseRaiseTerms, sellableW, serveUsdPerFlopsYear, spotBaseUsdPerWYear, spotUsdPerFlopsYear, trainShadowUsdPerFlopsYear,
 } from './compute';
 import {
-  CAPEX_LINES, dailyBudgetFor, debtCapacity, entityDebtRate, equityRoom, governedPool, spendable, type CapexLine, type CapitalAllocation,
+  CAPEX_LINES, cashOf, dailyBudgetFor, debtCapacity, entityDebtRate, equityRoom, governedPool, spendable, type CapexLine, type CapitalAllocation,
 } from './economy';
 import type { Decision } from './events';
 import type { GroupConstraint } from './ids';
 import { isMergerReview } from './companies';
 import { padCapAt, padFaaCap, padTurnaroundDays, starshipFleetFlightsPerYear, starshipFlightsPerYearCap } from './launch';
 import {
-  SHELL_IDS, busShareOf, currentSatTech, manifestKg, satSpec, shellCapacity, shellUtilization, specEffectiveW, type SatDesign, type ShellId,
+  lunarAutonomy, lunarDriverPowerW, lunarDriverRatedKgPerYear, lunarNightNeedWhAt, lunarPlantsKgPerYear,
+} from './lunar';
+import {
+  SHELL_IDS, busShareOf, currentSatTech, kitStructureKg, manifestKg, moonKitSpec, satSpec, shellCapacity, shellUtilization, specEffectiveW,
+  type SatDesign, type ShellId,
 } from './orbital';
-import { optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear, optimusLineBlockedReason } from './optimus';
+import {
+  optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear, optimusLineBlockedReason, optimusStockTotal,
+} from './optimus';
 import { phaseThresholds } from './phases';
-import type { Project } from './projects';
+import { projectDailyCostUsd, projectEntity, projectEtaInterval, templateCostUsd, type Project } from './projects';
+import { SPS_ETA_GRID, SPS_ETA_GROUND, SPS_ETA_SPACE, SPS_KIT_KG_PER_W, SPS_NEED_PER_W } from './sps';
 import { createRng } from './rng';
 import type { ForecastQuestion } from './signals';
 import type { GameState } from './state';
@@ -238,6 +286,8 @@ function answerFor(v: View, d: Decision): string {
       // 发射异常：发射是瓶颈（有卫星在排队）→ 钱不紧就加钱加快复飞（多一次飞行的钱、之后 5 次风险翻倍，换 40 天），
       // 钱紧按常规调查。发射不卡 → 彻底整改：多停的 60 天不耽误事，换来的可靠性以后一直有用；
       // 但飞行经验多了以后（失败概率已经很低）整改的收益太小，按常规调查。
+      // M4-I-b：阶段三的 SPS 套件也算积压（有意如此）：套件排在整星前面先装载，它们还在排队说明连最优先的载荷都运不完，
+      // 而 SPS 是 10 TW 门槛的关键路径。
       const backlog = s.orbital.manifest.length > 0;
       if (backlog && tight(v, 'launch')) return v.cashTight ? pick('investigate') : pick('expedite');
       const st = s.launch.starship;
@@ -502,12 +552,23 @@ function envExpansionsNeeded(s: GameState, inProgress: number): number {
   return need;
 }
 
-/** 发射排程（launchOps）：年飞行目标拉到发射台能力；有卫星产线以后运力给算力卫星。 */
+/**
+ * 发射排程（launchOps）：年飞行目标拉到发射台能力；有卫星产线以后运力给算力卫星（SPS 套件也走这一份）。
+ * 阶段三起另给地月货运一份（lunarCargoShare），算力卫星拿 1 − 地月货运。
+ */
 function launchPlan(v: View, out: Action[]): void {
   const s = v.s;
   const o = s.orbital, L = s.launch;
   const cap = starshipFlightsPerYearCap(s);
   const wantCompute = o.lineCapacityPerYear > 0 || o.manifest.length > 0 ? 1 : 0;
+  if (s.phase.current >= LUNAR_PHASE) {
+    const lc = lunarCargoShare(v);
+    const compute = wantCompute * (1 - lc);
+    if (Math.abs(L.starship.targetFlightsPerYear - cap) > 0.5 || L.manifest.orbitalCompute !== compute || (L.manifest.lunarCargo ?? 0) !== lc) {
+      out.push({ type: 'setLaunchPlan', starshipFlightsPerYear: cap, manifest: { orbitalCompute: compute, starlink: 1 - lc - compute, lunarCargo: lc } });
+    }
+    return;
+  }
   if (Math.abs(L.starship.targetFlightsPerYear - cap) > 0.5 || L.manifest.orbitalCompute !== wantCompute) {
     out.push({ type: 'setLaunchPlan', starshipFlightsPerYear: cap, manifest: { orbitalCompute: wantCompute, starlink: 1 - wantCompute } });
   }
@@ -515,8 +576,9 @@ function launchPlan(v: View, out: Action[]): void {
 
 /**
  * 生产配置（production）之一：卫星质量配比调到配平点；年产目标跟到产线能力。阶段二的年产跟着发射走（launchPacedProduction），
- * 与现行值相差超过产线能力的 POLICY_P2_PRODUCTION_HYSTERESIS 才改。阶段三起回到跟产线能力：月面套件只发计算载荷，
- * launchPacedProduction 按整星质量算会少造、让月面物料在物料仓里溢出丢弃；阶段三的年产规则归 I-b。
+ * 与现行值相差超过产线能力的 POLICY_P2_PRODUCTION_HYSTERESIS 才改。阶段三也跟着发射走，但扣掉 SPS 套件与地月货运占的运力
+ * （launchPacedProduction3；M4-I-b：月面物料先给 SPS，计算卫星基本是地球整星；SPS 用剩的物料能造的套件按套件的发射质量算，
+ * 年产不低于套件数，低于时不等滞后带就改，物料仓不会溢出）。
  */
 function satellites(v: View, out: Action[]): void {
   const s = v.s;
@@ -524,11 +586,14 @@ function satellites(v: View, out: Action[]): void {
   // 质量配比
   const best = optimalDesign(s);
   if (satEffW(s, best) > satEffW(s) * (1 + POLICY_DESIGN_MIN_GAIN)) out.push({ type: 'setSatelliteDesign', ...best });
-  // 年产目标跟到产能（阶段二跟着发射）
+  // 年产目标跟到产能（阶段二、三跟着发射）
   if (!(o.lineCapacityPerYear > 0)) return;
-  if (s.phase.current === 2) {
-    const want = Math.round(launchPacedProduction(s));
-    if (Math.abs(o.productionPerYear - want) > POLICY_P2_PRODUCTION_HYSTERESIS * o.lineCapacityPerYear) {
+  if (s.phase.current >= 2) {
+    const p3 = s.phase.current === 2 ? null : launchPacedProduction3(s);
+    const want = Math.round(p3 === null ? launchPacedProduction(s) : p3.perYear);
+    // 阶段三：年产低于 SPS 剩料能造的套件数时不等滞后带就改（不然月面物料在物料仓里溢出丢弃；默认策略下剩料为 0，不触发）
+    const short = p3 !== null && o.productionPerYear + 1 < Math.min(o.lineCapacityPerYear, p3.kits);
+    if (short || Math.abs(o.productionPerYear - want) > POLICY_P2_PRODUCTION_HYSTERESIS * o.lineCapacityPerYear) {
       out.push({ type: 'setSatelliteProduction', perYear: want });
     }
   } else if (o.productionPerYear < o.lineCapacityPerYear) {
@@ -548,6 +613,35 @@ function launchPacedProduction(s: GameState): number {
   const kgPerYear = Math.min(starshipFlightsPerYearCap(s), starshipFleetFlightsPerYear(s)) * s.launch.payloadClassKg.orbitalCompute;
   const wantKg = kgPerYear + ((kgPerYear * POLICY_P2_BACKLOG_DAYS) / DAYS_PER_YEAR - manifestKg(o)) / POLICY_P2_BACKLOG_CLEAR_YEARS;
   return Math.max(0, Math.min(o.lineCapacityPerYear, wantKg / m));
+}
+
+/**
+ * 阶段三的卫星年产，颗/年（M4-I-b）：同 launchPacedProduction，只是给算力卫星的运力先扣掉
+ * 地月货运的份额（每次飞行的 lunarCargo）和 SPS 套件一年要的运力（SPS 套件先上火箭）。SPS 套件的量按月面来料估：
+ * min(月面产出, 投射器吞吐)（月面页的物料压力读数）能造的 SPS，不超过 SPS 年建造量。积压按整个待发清单（含 SPS 套件）算。
+ * 运力折成颗数：月面物料先给 SPS，剩下的够造多少计算套件，这么多颗按套件的发射质量（只有地球部分）算，其余按整星质量算。
+ * 默认策略的 SPS 年建造量不低于来料，剩料为 0，全按整星算；玩家把 SPS 年建造量调低（或不造 SPS）时，套件那部分按轻的算，
+ * 年产也不低于剩料能造的套件数（整星积压时也不停产），月面物料不会在物料仓里溢出丢弃（K 的测试场景：不造 SPS，物料全给计算套件）。
+ * 返回年产与剩料能造的套件数（颗/年）。
+ */
+function launchPacedProduction3(s: GameState): { perYear: number; kits: number } {
+  const o = s.orbital, L = s.launch;
+  const m = o.design.massKg;
+  if (!(m > 0)) return { perYear: o.lineCapacityPerYear, kits: 0 };
+  const lc = L.manifest.lunarCargo ?? 0;
+  const moonKg = Math.min(s.lunar.pressure.demand, s.lunar.pressure.supply);
+  const spsW = Math.min(o.sps.buildRateWPerYear, moonKg * (1 - LUNAR_DRIVER_LOSS_SHARE) / SPS_MOON_KG_PER_W);
+  const flights = Math.min(starshipFlightsPerYearCap(s), starshipFleetFlightsPerYear(s));
+  const kgPerYear = Math.max(0, flights * L.payloadClassKg.orbitalCompute * (1 - lc) - spsW * SPS_KIT_KG_PER_W);
+  const wantKg = kgPerYear + ((kgPerYear * POLICY_P2_BACKLOG_DAYS) / DAYS_PER_YEAR - manifestKg(o)) / POLICY_P2_BACKLOG_CLEAR_YEARS;
+  // SPS 用剩的月面物料能造的计算套件，颗/年（不到一颗的浮点零头不算）
+  const k = moonKitSpec(o.design, currentSatTech(s));
+  const kitMoonKg = k.panelKg + k.radiatorKg + kitStructureKg(k);
+  const left = moonKg * (1 - LUNAR_DRIVER_LOSS_SHARE) - spsW * SPS_MOON_KG_PER_W;
+  const kits = kitMoonKg > 0 && k.massKg > 0 && left > kitMoonKg ? left / kitMoonKg : 0;
+  const sats = kits > 0 && wantKg <= kits * k.massKg ? wantKg / k.massKg : kits + (wantKg - kits * k.massKg) / m;
+  // 剩料能造的套件至少要造：不造的话物料在物料仓里溢出丢弃；套件先装载（R-17），积压的整星往后排
+  return { perYear: Math.max(0, Math.min(o.lineCapacityPerYear, Math.max(kits, sats))), kits };
 }
 
 /**
@@ -643,10 +737,20 @@ function buildout(v: View, out: Action[]): void {
     }
   }
   // 发射台：产线年产量要多少次飞行（加注演示另算）。阶段二起按扩容后的能力规划（padCapExpanded），并发上限放宽。
+  // 阶段三（M4-I-b）再加 SPS 套件一年要的运力，每次飞行能给算力卫星的运力扣掉地月货运的份额。
   const pads = activeOf(v, 'launchPad');
   const satMass = o.design.massKg;
-  const flightsNeeded = (Math.max(plannedLine, target) * satMass) / s.launch.starship.payloadKg * POLICY_LAUNCH_HEADROOM
+  let kgNeeded = Math.max(plannedLine, target) * satMass;
+  let payloadKg = s.launch.starship.payloadKg;
+  if (s.phase.current >= LUNAR_PHASE) {
+    kgNeeded += spsBuildRateWanted(lunarPlan(v)) / POLICY_P3_SPS_RATE_HEADROOM * SPS_KIT_KG_PER_W;
+    payloadKg *= 1 - (s.launch.manifest.lunarCargo ?? 0);
+  }
+  let flightsNeeded = kgNeeded / payloadKg * POLICY_LAUNCH_HEADROOM
     + (s.launch.starship.refuelsDone < 1 ? REFUEL_MISSION_FLIGHTS : 0);
+  // 阶段三：发射台不超过机队的稳态飞行上限（同时在造 STARSHIP_BUILD_SLOTS 艘、每艘造 STARSHIP_BUILD_DAYS 天、飞 STARSHIP_MAX_FLIGHTS 次退役；
+  // launch.ts 的规则），多出来的台没有船飞（种子 1 试跑时阶段三末建到 36 个台、按台算 6,400 次/年，机队只撑得起约 3,800 次）。
+  if (s.phase.current >= LUNAR_PHASE) flightsNeeded = Math.min(flightsNeeded, FLEET_MAX_FLIGHTS_PER_YEAR);
   const nPads = s.launch.starship.pads;
   let capPlanned = 0;
   if (p2) {
@@ -693,6 +797,9 @@ function buildout(v: View, out: Action[]): void {
   }
   terafabModules(v, out, broke);
   optimusLines(v, out, broke);
+  if (s.phase.current < LUNAR_PHASE) return;
+  lunarBuildout(v, out, broke);
+  rectennas(v, out, broke);
 }
 
 /**
@@ -771,6 +878,247 @@ function optimusLines(v: View, out: Action[], broke: boolean): void {
   if (!(short > 0)) return;
   const size = Math.min(OPTIMUS_CAPACITY_PER_YEAR, Math.ceil(short / mul / POLICY_OPTIMUS_LINE_STEP) * POLICY_OPTIMUS_LINE_STEP);
   if (optimusLineBlockedReason(s, size) === null) out.push({ type: 'startProject', template: 'optimusLine', size, powerSource: null });
+}
+
+// ============================================================================
+// M4-I-b：阶段三（月面工业、SPS、整流天线、地月货运、月面 Optimus；见文件头「M4-I-b」）
+// ============================================================================
+
+/** 机队的稳态飞行上限，次/年（launch.ts 的造船规则：同时在造的上限 × 一年能造几轮 × 每艘飞到退役的次数）。 */
+const FLEET_MAX_FLIGHTS_PER_YEAR = (STARSHIP_BUILD_SLOTS * DAYS_PER_YEAR) / STARSHIP_BUILD_DAYS * STARSHIP_MAX_FLIGHTS;
+/** 一台质量投射器的额定吞吐，kg/年，与额定用电，W（START 1975 年暑期研究；lunar.ts 完工时用同样的数）。 */
+const DRIVER_KG_PER_YEAR = START.engineering.massDriverThroughput.value;
+const DRIVER_W = START.engineering.massDriverPower.value;
+/** SPS 每瓦发电要的月面物料合计，kg/W（sps.SPS_NEED_PER_W 三类之和）。 */
+const SPS_MOON_KG_PER_W = SPS_NEED_PER_W.panel + SPS_NEED_PER_W.radiator + SPS_NEED_PER_W.structure;
+/** 掩体全覆盖时的剂量因子（lunar.ts 的式子取覆盖率 1）：规划可用率用。 */
+const DOSE_FACTOR_SHELTERED = 1 - LUNAR_DOSE_LOSS * (1 - LUNAR_SHELTER_SHIELD_MAX);
+/** 三条月壤产线的模板，和它们在 SPS_NEED_PER_W 里对应的一类物料。 */
+const REGOLITH_PLANTS: readonly { t: ProjectTemplateId; k: 'panel' | 'radiator' | 'structure' }[] = [
+  { t: 'regolithSolarPlant', k: 'panel' }, { t: 'regolithRadiatorPlant', k: 'radiator' }, { t: 'regolithStructurePlant', k: 'structure' },
+];
+/**
+ * 关键路径上的月面项目：钱不紧就开加急档。储能也在里面：电源加急、储能按正常档时，电源先建成，月夜要的储能跟不上，月夜因子打折
+ * （种子 1 试跑时可用率在月夜掉到 0.6 上下）。整流天线不在关键路径上（只管售电，不管太空功率），按正常档。
+ */
+const P3_RUSH_TEMPLATES: readonly ProjectTemplateId[] = [
+  'lunarBase', 'lunarSolarField', 'regolithSolarPlant', 'regolithRadiatorPlant', 'regolithStructurePlant', 'lunarShelterTunnel', 'massDriver',
+  'lunarStorage',
+];
+
+/** 某个模板在建项目的规模合计。 */
+function buildingSize(v: View, t: ProjectTemplateId): number {
+  let x = 0;
+  for (const p of v.active) if (p.template === t) x += p.size;
+  return x;
+}
+
+/** 某个模板在建项目里最早的公开完工日（工期区间中点）离今天几天；没有在建的为 null。 */
+function etaDaysOf(v: View, t: ProjectTemplateId): number | null {
+  let best: number | null = null;
+  for (const p of v.active) {
+    if (p.template !== t) continue;
+    const d = Math.max(0, projectEtaInterval(v.s, p).mid - v.s.day);
+    if (best === null || d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * 阶段三月面的规划读数（月面页、项目页的公开数）：“已有 + 在建”按建成算（基地立了项还没建成时，它自带的种子电源也算进发电）。
+ * startDays = 月面开始运转还要几天：基地没建成时等基地，还没有产线产能时等最早的一条产线（公开工期区间中点）。
+ */
+interface LunarPlan {
+  /** 规划可用率 = 自主度 × 掩体全覆盖的剂量因子（月夜按储能补足算：储能也按这份规划建）。 */
+  avail: number;
+  startDays: number;
+  plantsKgPerYear: number;
+  powerW: number;
+  storageWh: number;
+  shelterM3: number;
+  driversKgPerYear: number;
+  driversW: number;
+}
+
+function lunarPlan(v: View): LunarPlan {
+  const s = v.s, L = s.lunar;
+  let plants = lunarPlantsKgPerYear(s);
+  let plantEta: number | null = null;
+  for (const x of REGOLITH_PLANTS) {
+    plants += buildingSize(v, x.t);
+    const e = etaDaysOf(v, x.t);
+    if (e !== null && (plantEta === null || e < plantEta)) plantEta = e;
+  }
+  let startDays = 0;
+  if (!L.base.built) startDays = etaDaysOf(v, 'lunarBase') ?? 0;
+  if (!(lunarPlantsKgPerYear(s) > 0) && plantEta !== null && plantEta > startDays) startDays = plantEta;
+  const drivers = buildingSize(v, 'massDriver');
+  return {
+    avail: lunarAutonomy(s) * DOSE_FACTOR_SHELTERED,
+    startDays,
+    plantsKgPerYear: plants,
+    powerW: L.base.powerW + buildingSize(v, 'lunarSolarField') + (!L.base.built && activeOf(v, 'lunarBase').length > 0 ? LUNAR_BASE_SEED_POWER_W : 0),
+    storageWh: L.base.storageWh + buildingSize(v, 'lunarStorage'),
+    shelterM3: L.shelter.volumeM3 + buildingSize(v, 'lunarShelterTunnel'),
+    driversKgPerYear: lunarDriverRatedKgPerYear(s) + drivers * DRIVER_KG_PER_YEAR,
+    driversW: lunarDriverPowerW(s) + drivers * DRIVER_W,
+  };
+}
+
+/** days 天后的产线产能，kg/年：已有 + 在建，从月面开始运转那天起按规划可用率倍增（自复制不快于 LUNAR_DOUBLING_DAYS，lunar.ts）。 */
+function plantsAt(lp: LunarPlan, days: number): number {
+  const grow = days - lp.startDays;
+  return grow > 0 ? lp.plantsKgPerYear * 2 ** ((lp.avail * grow) / LUNAR_DOUBLING_DAYS) : lp.plantsKgPerYear;
+}
+
+/** 今后 days 天月面产出的物料，kg：产线（已有 + 在建）从月面开始运转那天起按规划可用率产出、倍增（plantsAt 的积分）。 */
+function moonOutputKg(lp: LunarPlan, days: number): number {
+  const grow = days - lp.startDays;
+  if (!(grow > 0) || !(lp.avail > 0)) return 0;
+  const T = LUNAR_DOUBLING_DAYS / lp.avail;
+  return ((lp.plantsKgPerYear * lp.avail) / DAYS_PER_YEAR) * (T / Math.LN2) * (2 ** (grow / T) - 1);
+}
+
+/** 产线产能 plants（kg/年）、投射器耗电 driversW 时基地要的发电，W：投射器先用电，产线每 kg/年 要 LUNAR_PLANT_W_PER_KG_PER_YEAR（lunar.ts）。 */
+function lunarPowerNeedW(plants: number, driversW: number): number {
+  return plants * LUNAR_PLANT_W_PER_KG_PER_YEAR + driversW;
+}
+
+/** SPS 年建造量，W/年：投射器（已有 + 在建）额定吞吐扣掉投射损失能造的 SPS × POLICY_P3_SPS_RATE_HEADROOM（建造量高于来料时只按来料造）。 */
+function spsBuildRateWanted(lp: LunarPlan): number {
+  return (lp.driversKgPerYear * (1 - LUNAR_DRIVER_LOSS_SHARE)) / SPS_MOON_KG_PER_W * POLICY_P3_SPS_RATE_HEADROOM;
+}
+
+/** 立项（规模够 PROJECT_MIN_COST_USD、没被科技锁住、同模板在建不超过 POLICY_P3_MAX_CONCURRENT 时）。返回是否发出。 */
+function startLunar(v: View, out: Action[], t: ProjectTemplateId, size: number): boolean {
+  if (!(size > 0) || templateCostUsd(t, size) < PROJECT_MIN_COST_USD) return false;
+  if (techProjectLock(v.s, t) !== null || activeOf(v, t).length >= POLICY_P3_MAX_CONCURRENT) return false;
+  out.push({ type: 'startProject', template: t, size, powerSource: null });
+  return true;
+}
+
+/**
+ * 阶段三的月面立项（buildout 域；见文件头「M4-I-b」）。第一次询问只立基地与产线种子（其余要按它们的公开工期规划，下一次询问再立）。
+ * 之后：投射器、电源、掩体、储能各自在“POLICY_P3_TRIGGER_DAYS 天后的需要”超过已有 + 在建时立项，规模补到 POLICY_P3_AHEAD_DAYS 天后的需要。
+ * 发出顺序：基地 → 电源 → 产线 → 掩体 → 投射器 → 储能。现金少而钱紧时不立新项目（储能和电源一起立：电源先于储能建成，月夜就打折）。
+ */
+function lunarBuildout(v: View, out: Action[], broke: boolean): void {
+  const s = v.s;
+  for (const p of v.active) {
+    if (!P3_RUSH_TEMPLATES.includes(p.template)) continue;
+    const want = v.cashTight ? 2 : 3;
+    if (p.funding !== want) out.push({ type: 'setProjectFunding', projectId: p.id, level: want });
+  }
+  if (broke) return;
+  const first = !startedOf(s, 'lunarBase');
+  if (first) out.push({ type: 'startProject', template: 'lunarBase', size: 1, powerSource: null });
+  // 产线种子（只立一次，三条按 SPS_NEED_PER_W 的配比；之后靠自复制）
+  const seed: { t: ProjectTemplateId; size: number }[] = [];
+  if (!REGOLITH_PLANTS.some((x) => startedOf(s, x.t))) {
+    const total = POLICY_P3_SEED_DRIVERS * DRIVER_KG_PER_YEAR;
+    for (const x of REGOLITH_PLANTS) seed.push({ t: x.t, size: Math.round((total * SPS_NEED_PER_W[x.k]) / SPS_MOON_KG_PER_W) });
+  }
+  if (first) { for (const x of seed) startLunar(v, out, x.t, x.size); return; }
+  const lp = lunarPlan(v);
+  for (const x of seed) lp.plantsKgPerYear += x.size;
+  const capT = plantsAt(lp, POLICY_P3_TRIGGER_DAYS), capA = plantsAt(lp, POLICY_P3_AHEAD_DAYS);
+  // 投射器：额定吞吐跟上产出（产能 × 可用率）
+  let addDrivers = 0;
+  if (lp.driversKgPerYear < capT * lp.avail) addDrivers = Math.ceil((capA * lp.avail - lp.driversKgPerYear) / DRIVER_KG_PER_YEAR);
+  const driversW = lp.driversW + addDrivers * DRIVER_W;
+  // 电源：产线 + 投射器（含这次要立的投射器）
+  const powerA = lunarPowerNeedW(capA, driversW);
+  const addPower = lp.powerW < lunarPowerNeedW(capT, driversW) ? powerA - lp.powerW : 0;
+  const powerPlanned = lp.powerW + Math.max(0, addPower);
+  // 掩体与储能按规划的发电（含这次要立的电源）。掩体再提前 POLICY_P3_SHELTER_LEAD_DAYS 天：它完工后还要掘进（掘进机台数跟着订下的体积走，
+  // 新订的一份占总体积四成时约要 80 天才掘完），和电源同时完工的话，电源一并网覆盖率就掉下来，剂量因子和月夜因子一起打折。
+  // 第一份掩体没有已掘的体积垫底，掘进机只够按订量约 207 天掘完：订 POLICY_P3_SHELTER_FIRST_MULT 倍，要的那部分几十天就掘出来
+  // （基地一建成就有覆盖；掩体约 0.05 美元/W，多订的钱可以忽略）。
+  const shelterNeedT = lunarPowerNeedW(plantsAt(lp, POLICY_P3_TRIGGER_DAYS + POLICY_P3_SHELTER_LEAD_DAYS), driversW) * LUNAR_SHELTER_M3_PER_W;
+  const shelterA = Math.max(powerPlanned, lunarPowerNeedW(plantsAt(lp, POLICY_P3_AHEAD_DAYS + POLICY_P3_SHELTER_LEAD_DAYS), driversW))
+    * LUNAR_SHELTER_M3_PER_W * (lp.shelterM3 > 0 ? 1 : POLICY_P3_SHELTER_FIRST_MULT);
+  const addShelter = lp.shelterM3 < shelterNeedT ? shelterA - lp.shelterM3 : 0;
+  // 储能也提前 POLICY_P3_STORAGE_LEAD_DAYS 天（和电源同一个模板工期、各自拖期，同时立的话约一半的时候储能晚于电源建成）
+  const storageNeedT = lunarNightNeedWhAt(lunarPowerNeedW(plantsAt(lp, POLICY_P3_TRIGGER_DAYS + POLICY_P3_STORAGE_LEAD_DAYS), driversW));
+  const storageA = lunarNightNeedWhAt(Math.max(powerPlanned, lunarPowerNeedW(plantsAt(lp, POLICY_P3_AHEAD_DAYS + POLICY_P3_STORAGE_LEAD_DAYS), driversW)));
+  const addStorage = lp.storageWh < storageNeedT ? storageA - lp.storageWh : 0;
+  if (addPower > 0) startLunar(v, out, 'lunarSolarField', Math.ceil(addPower));
+  for (const x of seed) startLunar(v, out, x.t, x.size);
+  if (addShelter > 0) startLunar(v, out, 'lunarShelterTunnel', Math.ceil(addShelter));
+  if (addDrivers > 0) startLunar(v, out, 'massDriver', addDrivers);
+  if (addStorage > 0) startLunar(v, out, 'lunarStorage', Math.ceil(addStorage));
+}
+
+/**
+ * 阶段三的整流天线（buildout 域）：要的直流容量 = min((售电上限 + 自用) ÷ 并网效率, POLICY_P3_RECTENNA_LEAD_YEARS 年后的 SPS 发电能送到
+ * 地面的直流)。售电上限读 SPS 卡上的 metrics.demandCapW，自用 = 自家地面机房开局之后新增的用电（sps.ts 的口径）；“几年后的发电”=
+ * 现有 + 在途、在仓的套件 + min(年建造量 × 年数, 这几年月面产出的物料能造的 SPS)。比已有 + 在建多出 POLICY_P3_RECTENNA_STEP_SHARE 以上
+ * 才立项，规模补到要的数。整流天线不在关键路径上、按造价算的人手又多：人手利用率高于 POLICY_P3_RECTENNA_MAX_LABOUR_UTIL 时先不立，
+ * 免得人手卡住、拖慢月面项目。钱紧时不立。
+ */
+function rectennas(v: View, out: Action[], broke: boolean): void {
+  const s = v.s;
+  if (broke || v.cashTight || v.util.labour > POLICY_P3_RECTENNA_MAX_LABOUR_UTIL) return;
+  const sp = s.orbital.sps, m = sp.metrics;
+  // 这几年能新造的 SPS = min(年建造量 × 年数, 月面这几年产出的物料能造的)（年建造量按投射器的额定吞吐定，月夜、可用率打折后造不满）
+  const kg = moonOutputKg(lunarPlan(v), POLICY_P3_RECTENNA_LEAD_YEARS * DAYS_PER_YEAR);
+  const newW = Math.min(sp.buildRateWPerYear * POLICY_P3_RECTENNA_LEAD_YEARS, (kg * (1 - LUNAR_DRIVER_LOSS_SHARE)) / SPS_MOON_KG_PER_W);
+  const genW = m.generationW + m.kitsInTransitW + m.kitsInDepotW + newW;
+  const beamDcW = genW * SPS_GEO_ECLIPSE_AVAILABILITY * SPS_ETA_SPACE * SPS_ETA_GROUND;
+  const selfW = Math.max(0, s.ground.metrics.effectiveW - START.spacex.computePower.value);
+  const want = Math.min(beamDcW, (m.demandCapW + selfW) / SPS_ETA_GRID);
+  const planned = sp.rectennaW + buildingSize(v, 'rectenna');
+  if (want > planned * (1 + POLICY_P3_RECTENNA_STEP_SHARE)) startLunar(v, out, 'rectenna', Math.ceil(want - planned));
+}
+
+/**
+ * 地月货运份额（launchOps 域，阶段三）：一年里自复制新增的产能（plantsAt）要的“维生素”物资 × POLICY_P3_CARGO_MARGIN − 月面物资库存，
+ * 按每次飞行送到月面的 kg（运力 ÷ 地月架次倍数，发射页的公开数）折成份额，按 POLICY_P3_CARGO_SHARE_STEP 向上取整，不超过
+ * POLICY_P3_CARGO_SHARE_MAX。只在要的份额高于现行值、或低于现行值一格以上时改（免得每周来回改）。
+ */
+function lunarCargoShare(v: View): number {
+  const s = v.s, L = s.launch;
+  const cur = L.manifest.lunarCargo ?? 0;
+  const lp = lunarPlan(v);
+  const vitamins = (plantsAt(lp, DAYS_PER_YEAR) - lp.plantsKgPerYear) * LUNAR_VITAMIN_KG_PER_KG_YEAR;
+  const need = vitamins * POLICY_P3_CARGO_MARGIN - s.lunar.cargo.stockKg;
+  const perShare = (Math.min(starshipFlightsPerYearCap(s), starshipFleetFlightsPerYear(s)) * L.payloadClassKg.lunarCargo) / L.cislunarMultiplier;
+  let want = need > 0 && perShare > 0 ? Math.ceil(need / perShare / POLICY_P3_CARGO_SHARE_STEP - 1e-9) * POLICY_P3_CARGO_SHARE_STEP : 0;
+  if (want > POLICY_P3_CARGO_SHARE_MAX) want = POLICY_P3_CARGO_SHARE_MAX;
+  want = Math.round(want * 1e6) / 1e6; // 份额是格子的整数倍，去掉浮点尾数
+  return want > cur || want < cur - POLICY_P3_CARGO_SHARE_STEP - 1e-9 ? want : cur;
+}
+
+/**
+ * 阶段三的玩家设置（setSpsBuildRate、setOptimusDeployment 不在任何业务域的行动表里，调度员不做）：
+ *   SPS 年建造量 = spsBuildRateWanted，差超过 POLICY_P3_SPS_RATE_HYSTERESIS 才改；
+ *   月面 Optimus：基地建成、三类种子产线都投产后，月面要的台数 = 产线（已有 + 在建）÷ 每台撑得起的产能（LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS × 月面产出倍数）
+ *   × POLICY_P3_OPTIMUS_MARGIN，折成占总存量的份额，按 POLICY_P3_OPTIMUS_SHARE_STEP 向上取整；高于现行值、或低于现行值一格以上时改
+ *   （月面的不运回来，调低只是停运）。工厂拿其余份额（对外、闲置的份额不动）。
+ */
+function lunarSettings(v: View, out: Action[]): void {
+  const s = v.s;
+  const lp = lunarPlan(v);
+  const rate = spsBuildRateWanted(lp);
+  const cur = s.orbital.sps.buildRateWPerYear;
+  if (Math.abs(rate - cur) > POLICY_P3_SPS_RATE_HYSTERESIS * Math.max(rate, cur)) out.push({ type: 'setSpsBuildRate', wPerYear: rate });
+  if (!s.lunar.base.built) return;
+  // 种子产线还有哪一类没投产（产能为 0、项目在建）时先不派：自复制按三类同比例长，缺的那一类长不出来，配比会歪（物料仓按 SPS 的配比要料）；
+  // 也免得那一类投产的当天就跟着倍增（invariants 的 I-6 按“昨天 × 1.05 + 当天完工”核，没算完工产能当天的倍增，报告给 J）。
+  const pl = s.lunar.plants;
+  const have: Record<'panel' | 'radiator' | 'structure', number> = { panel: pl.panelKgPerYear, radiator: pl.radiatorKgPerYear, structure: pl.structureKgPerYear };
+  if (REGOLITH_PLANTS.some((x) => !(have[x.k] > 0) && activeOf(v, x.t).length > 0)) return;
+  const o = s.optimus, d = o.deployment;
+  const total = optimusStockTotal(o);
+  const per = LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS * techEffect(s, 'lunarProductivity');
+  if (!(total > 0) || !(per > 0)) return;
+  const need = (lp.plantsKgPerYear / per) * POLICY_P3_OPTIMUS_MARGIN;
+  const room = 1 - d.external - d.idle;
+  let want = Math.ceil(need / total / POLICY_P3_OPTIMUS_SHARE_STEP - 1e-9) * POLICY_P3_OPTIMUS_SHARE_STEP;
+  want = Math.round(Math.min(room, want) * 1e6) / 1e6;
+  if (want > d.lunar || want < d.lunar - POLICY_P3_OPTIMUS_SHARE_STEP - 1e-9) {
+    out.push({ type: 'setOptimusDeployment', factory: room - want, external: d.external, lunar: want, idle: d.idle });
+  }
 }
 
 /** 生产配置（production）之二：芯片订单与地面 / 在轨份额。 */
@@ -890,6 +1238,8 @@ const BINDING_NEED: Readonly<Record<GroupConstraint, ResearchNeed>> = {
 };
 const WAIT_NEED: Readonly<Record<PhaseWaitKey, ResearchNeed>> = {
   reflightProject: 'launch', reflightFlights: 'launch', refuelProject: 'launch', refuelDemo: 'launch', satLine: 'orbital', satProduction: 'orbital',
+  // M4-I-b：阶段三的三项都归月面（与 THRESHOLD_NEED 的 moonShare / spaceW 同一个需求，研究顺序不变）
+  lunarBase: 'lunar', massDriverProject: 'lunar', lunarGrowth: 'lunar',
 };
 /** 阶段门槛项（phases.phaseThresholds 的 key）→ 没达成时要缓解的需求。阶段一的门槛走 phaseWait（更细），这里管阶段二起。 */
 const THRESHOLD_NEED: Readonly<Record<string, ResearchNeed>> = { orbitalW: 'orbital', optimus: 'optimus', moonShare: 'lunar', spaceW: 'lunar' };
@@ -1138,6 +1488,30 @@ function finance(v: View, out: Action[]): void {
       if (er > 0) out.push({ type: 'raiseEquity', entity: e, usd: er * POLICY_EQUITY_DRAW_SHARE });
     }
   }
+  if (s.phase.current >= LUNAR_PHASE) boringFunding(v, out);
+}
+
+/**
+ * 阶段三（M4-I-b）：月面掩体由 Boring 出钱（模板 unit = 'boring'），Boring 的现金池不跟集团合并，开局 30 亿美元的 D 轮花完以后掩体就停工
+ * （掩体覆盖率掉下来，剂量因子和月夜因子一起打折）。Boring 的现金少于在建项目 POLICY_P3_BORING_LOW_DAYS 天的日费用时，从受管资金池
+ * 按关联交易（供货结算：SpaceX 付 Boring 的掘进款）补到 POLICY_P3_BORING_RESERVE_DAYS 天，不超过当年关联交易额度的余量（超额要罚款、
+ * 扣信誉）；额度用完时差的部分由 Boring 私募（每季度上限见 economy.equityRoom）。读的都是公开数：项目的计划费用与资金档、Boring 的
+ * 现金与估值、当年关联交易累计。
+ */
+function boringFunding(v: View, out: Action[]): void {
+  const s = v.s;
+  let daily = 0;
+  for (const p of v.active) if (p.funding > 0 && projectEntity(p) === 'boring') daily += projectDailyCostUsd(p);
+  const have = cashOf(s, 'boring');
+  if (!(daily > 0) || have >= daily * POLICY_P3_BORING_LOW_DAYS) return;
+  const need = daily * POLICY_P3_BORING_RESERVE_DAYS - have;
+  const room = RELATED_PARTY_LIMIT_USD_PER_YEAR - s.finance.relatedParty.yearUsd;
+  const usd = Math.min(need, room, cashOf(s, 'spacex'));
+  if (usd > 0) out.push({ type: 'relatedPartyTransfer', from: 'spacex', to: 'boring', usd, kind: 'supply' });
+  // 当年的关联交易额度用完了：Boring 自己私募补上（每季度最多估值的 PRIVATE_ROUND_MAX_SHARE，economy.equityRoom）
+  const rest = need - Math.max(0, usd);
+  const er = rest > 0 ? equityRoom(s, 'boring') : 0;
+  if (er > 0) out.push({ type: 'raiseEquity', entity: 'boring', usd: Math.min(rest, er) });
 }
 
 /** 日常操作的一段：属于哪个业务域，以及怎么算（读 View，往 out 里追加行动）。 */
@@ -1156,12 +1530,15 @@ const ROUTINE: readonly RoutinePart[] = [
   { domain: 'autoResearch', run: autoResearch },
 ];
 
-/** 壳层的负载 =（在轨 + 等发射 + 因上限扣着的、发往这个壳层的卫星）/ 容量。 */
+/**
+ * 壳层的负载 =（在轨 + 等发射 + 因上限扣着的、发往这个壳层的卫星）/ 容量。SPS 套件不算（M4-I-b：它们去地球同步轨道，
+ * 规格里的 shell 只是占位；阶段三之前清单里没有 SPS 套件，阶段一、二的结果不变）。
+ */
 function shellLoad(s: GameState, id: ShellId): number {
   const o = s.orbital;
   let n = o.shells[id].sats;
-  for (const m of o.manifest) if (m.spec.shell === id) n += m.count;
-  for (const m of o.held) if (m.spec.shell === id) n += m.count;
+  for (const m of o.manifest) if (m.spec.shell === id && m.spec.sps !== true) n += m.count;
+  for (const m of o.held) if (m.spec.shell === id && m.spec.sps !== true) n += m.count;
   const cap = shellCapacity(s, id);
   return cap > 0 ? n / cap : Infinity;
 }
@@ -1172,7 +1549,8 @@ function shellLoad(s: GameState, id: ShellId): number {
  *     每 kg 贵一些——芯片才是阶段二的大头，这点差别不改结论）。只在阶段二换：正常玩到阶段三时早已是重型；阶段三的规格档归 I-b
  *     （直接摆到阶段三的局面不在第一天把月面产线按旧规格配好的套件换掉）；
  *   壳层：现在的壳层负载过 KESSLER_WARN_UTILIZATION、另一个更空时换过去（设计 10.1）；
- *   Optimus 年产目标：optimusTargetPerYear。
+ *   Optimus 年产目标：optimusTargetPerYear；
+ *   阶段三（M4-I-b）：SPS 年建造量与月面 Optimus 的部署份额（lunarSettings）。规格档阶段三沿用重型（月面套件按同一设计配）。
  * 返回这次是否换了规格档：换的那次询问不跑日常操作（它们按换之前的设计算，会把产线按 AI1 的颗数扩、发射按 AI1 的质量配）。
  */
 function playerSettings(v: View, out: Action[]): boolean {
@@ -1186,6 +1564,7 @@ function playerSettings(v: View, out: Action[]): boolean {
   }
   const target = optimusTargetPerYear();
   if (s.optimus.targetPerYear !== target) out.push({ type: 'setUnitTarget', target: 'optimus', value: target });
+  if (s.phase.current >= LUNAR_PHASE) lunarSettings(v, out);
   return resize;
 }
 

@@ -653,3 +653,16 @@ function fmtWh(wh: number): string {
   if (wh >= 1e9) return `${+(wh / 1e9).toFixed(2)} GWh`;
   return `${+(wh / 1e6).toFixed(1)} MWh`;
 }
+
+// ============================================================================
+// M4-I-b：给默认策略的只读查询（追加在文件末尾，不改上面的任何函数）
+// ============================================================================
+
+/**
+ * 基地发电为 powerW 时过一个月夜要的储能，Wh（与 lunarNightNeedWh 同一条式子，只是按给定的发电算：极地份额 = min(1, 极地上限 / 发电)）。
+ * 默认策略按“已有 + 在建”的发电规划储能用（policy.ts 阶段三）。不分配内存。
+ */
+export function lunarNightNeedWhAt(powerW: number): number {
+  if (!(powerW > LUNAR_POLAR_POWER_CAP_W)) return 0;
+  return (powerW - LUNAR_POLAR_POWER_CAP_W) * NIGHT_HOURS;
+}

@@ -1,9 +1,10 @@
 // simulate.ts — 无头平衡模拟（自动玩家）：用 policy.ts 的默认策略把多个种子各跑到指定阶段，打印逐阶段的用时与节奏读数。
 //
-// 用法：npm run simulate -- [种子数=20] [起始种子=1] [--line reference|sampled] [--csv 文件] [--to-phase N=3]
+// 用法：npm run simulate -- [种子数=20] [起始种子=1] [--line reference|sampled] [--csv 文件] [--to-phase N=4]
 //                          [--years 上限年数=25] [--every 天数=28] [--yearly 种子] [--check]
 //   --line      世界线：reference（先验中位数，默认；种子只影响游戏层的随机）或 sampled（按种子抽一条世界线）。
-//   --to-phase  跑到进入这个阶段为止（3 = 走完阶段一、二）；到上限年数还没到就记“未到达”。M4 包 I-a 默认 3，I-b 改成 4。
+//   --to-phase  跑到进入这个阶段为止（4 = 走完阶段一到三，默认；3 = 走完阶段一、二）；到上限年数还没到就记“未到达”。
+//               默认 25 年够阶段三：参考线阶段一、二合计约 10 年，阶段三 ±25% 的上沿约 9.4 年。
 //   --csv       每个种子每 --every 天一行：seed, date, day, phase, kardashev, compute_w, compute_flops, bottleneck, phase_days
 //               （phase_days = 进入当前阶段以来的天数）。
 //   --yearly    打印这个种子的逐年摘要（默认第一个种子）。
@@ -12,6 +13,7 @@
 //               抽样世界线只报告用时 / 目标中点在 0.6–1.6 倍之间的比例（目标 80%），不进退出码（与 backtest 的“退出码只看观测检验”同精神）。
 // 输出：每个种子一行（各阶段用时 = 游戏日与该阶段基础流速下的现实分钟、决策密度、各阶段的瓶颈占时），每个阶段一段汇总
 //       （中位数、落在目标与 ±25% 内的比例、0.6–1.6 倍的比例、决策密度、瓶颈占时、门槛各项达成的时点、“卡住”诊断），以及一个种子的逐年摘要。
+//       跑到阶段四时（--to-phase 4）另打印那个种子阶段三入口、中段、出口的关键量（设计第 11 节的量级记录；M4-I-b）。
 // 结果是情景，不是预测。runPhase1（阶段一的读数，tests/pacing.test.ts 用）和 runPhases（逐阶段）也给测试用。
 // 分钟按各阶段自己的流速折算（sim/pacing.ts：minutes = days / daysPerMinute(阶段)）；阶段一、二的流速倍数是 1。
 
@@ -29,8 +31,12 @@ import { gapOOM } from '../src/sim/research';
 import { GROUP_CONSTRAINTS, type GroupConstraint } from '../src/sim/ids';
 import { daysPerMinute, minutesForDays } from '../src/sim/pacing';
 import { phaseDurationDays, phaseName, phaseThresholds, type ThresholdItem } from '../src/sim/phases';
-import { starshipFlightsPerYearCap } from '../src/sim/launch';
-import { terafabOutputWPerYear } from '../src/sim/chips';
+import { starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap } from '../src/sim/launch';
+import { purchaseCapacityWPerYear, terafabOutputWPerYear } from '../src/sim/chips';
+import {
+  lunarAvailability, lunarDriverRatedKgPerYear, lunarPlantsKgPerYear, lunarShelterCoverage, moonMassShare, playerSpacePowerW,
+} from '../src/sim/lunar';
+import { optimusStockTotal } from '../src/sim/optimus';
 
 export type BottleneckKey = GroupConstraint | 'none';
 export const BOTTLENECK_KEYS: readonly BottleneckKey[] = [...GROUP_CONSTRAINTS, 'none'];
@@ -143,6 +149,85 @@ export interface PhasesRun {
   yearly: YearRow[];
   csv: string[];
   final: GameState;
+  /** 阶段三的量级快照（M4-I-b；非 lean 且 toPhase ≥ 4 时记）：进入阶段三那天、之后每 MAG_EVERY_DAYS 天、进入阶段四那天。 */
+  p3: MagSnap[];
+}
+
+/** 阶段三量级快照的间隔，游戏日。 */
+const MAG_EVERY_DAYS = 28;
+
+/** 一个时点的量级读数（设计第 11 节；都是公开读数）。 */
+export interface MagSnap {
+  day: number;
+  phase: number;
+  /** 在轨算力卫星：发电、有效功率，W；质量，kg；颗数。 */
+  orbitalPowerW: number;
+  orbitalEffW: number;
+  orbitalMassKg: number;
+  orbitalSats: number;
+  /** SPS：发电、售出，W；在轨质量，kg；整流天线直流容量，W；年建造量，W/年。 */
+  spsGenW: number;
+  spsSoldW: number;
+  spsMassKg: number;
+  rectennaW: number;
+  spsRateWPerYear: number;
+  spaceW: number;
+  moonShare: number;
+  /** 发射：计划节奏、发射台能力、机队能力，次/年；发射台数；累计飞行；单次运力 kg；地月货运份额。 */
+  flightRate: number;
+  padCap: number;
+  fleetCap: number;
+  pads: number;
+  flightsGame: number;
+  payloadKg: number;
+  lunarCargo: number;
+  /** 芯片：外购能力 + Terafab 产出，W/年；压力需求，W/年。 */
+  chipSupplyWPerYear: number;
+  chipDemandWPerYear: number;
+  /** 现金，美元；经营现金流、营收、资本开支（30 天平滑的实际花费 × 364），美元/年。 */
+  cashUsd: number;
+  ocfUsdPerYear: number;
+  revenueUsdPerYear: number;
+  capexUsdPerYear: number;
+  /** 算力收入（租约 + 现货 + 服务）÷ 总有效算力功率，美元/(W·年)。 */
+  computeUsdPerWYear: number;
+  /** Optimus：地面、月面存量，台；年产，台/年。 */
+  optimusEarth: number;
+  optimusMoon: number;
+  optimusPerYear: number;
+  /** 月面：产线产能 kg/年、投射器额定 kg/年、基地发电 W、储能 Wh、掩体覆盖率、可用率、地球物资库存 kg、累计投射上轨道 kg。 */
+  plantsKgPerYear: number;
+  driversKgPerYear: number;
+  lunarPowerW: number;
+  storageWh: number;
+  shelterCoverage: number;
+  availability: number;
+  cargoKg: number;
+  thrownKg: number;
+  /** 人手压力需求 / 供给，人年/年。 */
+  labourDemand: number;
+  labourSupply: number;
+}
+
+function magSnapshot(s: GameState): MagSnap {
+  const o = s.orbital, sp = o.sps, L = s.lunar, st = s.launch.starship, c = s.compute, f = s.finance;
+  const totalW = c.metrics.totalW;
+  return {
+    day: s.day, phase: s.phase.current,
+    orbitalPowerW: o.metrics.powerW, orbitalEffW: o.metrics.effectiveW, orbitalMassKg: o.metrics.massKg, orbitalSats: o.metrics.satellites,
+    spsGenW: sp.metrics.generationW, spsSoldW: sp.metrics.soldW, spsMassKg: sp.metrics.massKg, rectennaW: sp.rectennaW, spsRateWPerYear: sp.buildRateWPerYear,
+    spaceW: playerSpacePowerW(s), moonShare: moonMassShare(s),
+    flightRate: starshipFlightRate(s), padCap: starshipFlightsPerYearCap(s), fleetCap: starshipFleetFlightsPerYear(s), pads: st.pads,
+    flightsGame: st.flightsGame, payloadKg: st.payloadKg, lunarCargo: s.launch.manifest.lunarCargo ?? 0,
+    chipSupplyWPerYear: purchaseCapacityWPerYear(s.chips) + terafabOutputWPerYear(s.chips), chipDemandWPerYear: s.chips.pressure.demand,
+    cashUsd: totalCash(s), ocfUsdPerYear: ocfPerYear(s, 'spacex') + (f.merged ? ocfPerYear(s, 'tesla') : 0),
+    revenueUsdPerYear: f.revenue.smoothPerYear.spacex + f.revenue.smoothPerYear.tesla, capexUsdPerYear: f.funding.fundedSmooth * DAYS_PER_YEAR,
+    computeUsdPerWYear: totalW > 0 ? (c.rent.leasePerYear + c.rent.spotPerYear + c.serve.revenuePerYear) / totalW : 0,
+    optimusEarth: optimusStockTotal(s.optimus) - s.optimus.stock.lunar, optimusMoon: s.optimus.stock.lunar, optimusPerYear: s.optimus.perYear,
+    plantsKgPerYear: lunarPlantsKgPerYear(s), driversKgPerYear: lunarDriverRatedKgPerYear(s), lunarPowerW: L.base.powerW, storageWh: L.base.storageWh,
+    shelterCoverage: lunarShelterCoverage(s), availability: lunarAvailability(s), cargoKg: L.cargo.stockKg, thrownKg: L.cum.launchedKg,
+    labourDemand: s.optimus.labour.demand, labourSupply: s.optimus.labour.supply,
+  };
 }
 
 /** 阶段 phase 的门槛各项（照 phases.phaseThresholds 的式子，只是按给定的阶段读，不看 s.phase.current）。 */
@@ -180,6 +265,8 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   let flightsAtYearStart = 0;
   let stoppedBy = 'days';
   let yearStart = snapshotYear(s);
+  const p3: MagSnap[] = [];
+  const mags = !opts.lean && toPhase >= 4;
 
   while (s.day < maxDays && s.phase.current < toPhase) {
     const before = s.phase.current;
@@ -192,6 +279,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
       if (th[it.key] === null && it.done) th[it.key] = s.day;
     }
     if (s.phase.current !== before) decisionsAtEnd[before] = s.stats.decisionsAnswered;
+    if (mags && s.phase.current >= 3 && (s.phase.current !== before || (s.day - s.phase.enteredDay[3]) % MAG_EVERY_DAYS === 0)) p3.push(magSnapshot(s));
     const a = analyzeBottleneck(s).group;
     const b: BottleneckKey = a.isBinding ? a.binding : 'none';
     if (s.phase.current < toPhase) {
@@ -239,7 +327,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
       decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null,
     });
   }
-  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s };
+  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s, p3 };
 }
 
 /** 逐年摘要里年初的读数（飞行次数与主瓶颈在年末补上）。 */
@@ -349,7 +437,7 @@ function main(): void {
   const lineArg = flagVal('--line') ?? 'reference';
   if (lineArg !== 'reference' && lineArg !== 'sampled') throw new Error('--line 只能是 reference 或 sampled');
   const line = lineArg;
-  const toPhase = +(flagVal('--to-phase') ?? 3);
+  const toPhase = +(flagVal('--to-phase') ?? 4);
   if (!(toPhase >= 2 && toPhase <= PACING_TARGET_MINUTES.length + 1)) throw new Error(`--to-phase 要在 2–${PACING_TARGET_MINUTES.length + 1} 之间`);
   const maxYears = +(flagVal('--years') ?? 25);
   const every = +(flagVal('--every') ?? 28);
@@ -479,8 +567,44 @@ function main(): void {
     console.log(`  结束：${isoGameDate(f.day)}，${phaseName(f.phase.current)}，现金 ${(totalCash(f) / 1e8).toFixed(0)} 亿，地面 ${(f.ground.metrics.effectiveW / 1e9).toFixed(2)} GW，在轨 ${(f.orbital.metrics.effectiveW / 1e9).toFixed(2)} GW，`
       + `发射台 ${f.launch.starship.pads}，产线 ${Math.round(f.orbital.lineCapacityPerYear)} 颗/年，Optimus ${(f.optimus.perYear / 1e4).toFixed(1)} 万台/年`);
   }
+  if (yr && yr.p3.length > 0) printMagnitudes(yr);
   if (csvPath) { writeFileSync(csvPath, csv.join('\n') + '\n'); console.log(`\nCSV 写到 ${csvPath}（${csv.length - 1} 行）`); }
   console.log('\n（推演结果是情景分布，不是预测。）');
+}
+
+/**
+ * 阶段三的量级记录（设计第 11 节；M4-I-b）：入口（进入阶段三那天）、中段（离入口与出口的中点最近的快照）、出口（进入阶段四那天；
+ * 没走完时取最后一个快照）。实飞次数按前一个快照到这一个之间的实际飞行折年。
+ */
+function printMagnitudes(r: PhasesRun): void {
+  const xs = r.p3;
+  const entry = xs[0], exit = xs[xs.length - 1];
+  const midDay = (entry.day + exit.day) / 2;
+  let mid = entry;
+  for (const x of xs) if (Math.abs(x.day - midDay) < Math.abs(mid.day - midDay)) mid = x;
+  const flown = (x: MagSnap): string => {
+    const i = xs.indexOf(x);
+    if (i <= 0) return '—';
+    const p = xs[i - 1];
+    return x.day > p.day ? ((x.flightsGame - p.flightsGame) * DAYS_PER_YEAR / (x.day - p.day)).toFixed(0) : '—';
+  };
+  const done = exit.phase >= 4;
+  console.log(`\n阶段三量级（种子 ${r.seed}；入口 ${isoGameDate(entry.day)} → 中段 ${isoGameDate(mid.day)} → ${done ? '出口' : '最后（没走完）'} ${isoGameDate(exit.day)}）`);
+  const G = 1e9, T = 1e12;
+  const rows: [string, (x: MagSnap) => string][] = [
+    ['在轨算力卫星 发电 / 有效 GW，质量 Mt，万颗', (x) => `${(x.orbitalPowerW / G).toFixed(1)} / ${(x.orbitalEffW / G).toFixed(1)}，${(x.orbitalMassKg / 1e9).toFixed(2)}，${(x.orbitalSats / 1e4).toFixed(1)}`],
+    ['SPS 发电 TW，售电 GW，在轨 Mt，整流天线 GW，年建造量 TW/年', (x) => `${(x.spsGenW / T).toFixed(2)}，${(x.spsSoldW / G).toFixed(0)}，${(x.spsMassKg / 1e9).toFixed(1)}，${(x.rectennaW / G).toFixed(0)}，${(x.spsRateWPerYear / T).toFixed(2)}`],
+    ['太空功率 TW，月球质量份额', (x) => `${(x.spaceW / T).toFixed(2)}，${pct(x.moonShare)}`],
+    ['发射 计划 / 发射台 / 机队 次/年，实飞 次/年，发射台，地月货运份额', (x) => `${x.flightRate.toFixed(0)} / ${x.padCap.toFixed(0)} / ${x.fleetCap.toFixed(0)}，${flown(x)}，${x.pads}，${pct(x.lunarCargo)}`],
+    ['芯片 供给 / 需求 GW/年', (x) => `${(x.chipSupplyWPerYear / G).toFixed(1)} / ${(x.chipDemandWPerYear / G).toFixed(1)}`],
+    ['现金 万亿，经营现金流 / 营收 / 资本开支 万亿/年', (x) => `${(x.cashUsd / 1e12).toFixed(2)}，${(x.ocfUsdPerYear / 1e12).toFixed(2)} / ${(x.revenueUsdPerYear / 1e12).toFixed(2)} / ${(x.capexUsdPerYear / 1e12).toFixed(2)}`],
+    ['算力每瓦年收入 美元/(W·年)', (x) => x.computeUsdPerWYear.toFixed(2)],
+    ['Optimus 地面 / 月面 万台，年产 万台/年', (x) => `${(x.optimusEarth / 1e4).toFixed(0)} / ${(x.optimusMoon / 1e4).toFixed(1)}，${(x.optimusPerYear / 1e4).toFixed(0)}`],
+    ['月面 产线 Mt/年，投射器额定 Mt/年，发电 GW，储能 TWh', (x) => `${(x.plantsKgPerYear / 1e9).toFixed(2)}，${(x.driversKgPerYear / 1e9).toFixed(1)}，${(x.lunarPowerW / G).toFixed(2)}，${(x.storageWh / T).toFixed(2)}`],
+    ['月面 掩体覆盖，可用率，物资库存 t，累计投射 Mt', (x) => `${pct(x.shelterCoverage)}，${pct(x.availability)}，${(x.cargoKg / 1e3).toFixed(0)}，${(x.thrownKg / 1e9).toFixed(2)}`],
+    ['人手 需求 / 供给 万人年/年', (x) => `${(x.labourDemand / 1e4).toFixed(0)} / ${(x.labourSupply / 1e4).toFixed(0)}`],
+  ];
+  for (const [label, f] of rows) console.log(`  ${label}：${f(entry)} → ${f(mid)} → ${f(exit)}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

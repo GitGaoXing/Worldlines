@@ -1435,3 +1435,58 @@ export const POLICY_P2_BACKLOG_CLEAR_YEARS = 0.25;
 export const POLICY_P2_PRODUCTION_HYSTERESIS = 0.05;
 /** 阶段二起新立地面机房要求芯片的利用率低于这个值（门槛按在轨算力算，芯片紧时机房会把芯片从卫星那边分走）。设定值。 */
 export const POLICY_P2_GROUND_DC_CHIP_UTIL = 0.8;
+
+// ---- M4-I-b：阶段三的默认策略（policy.ts 文件头「M4-I-b」）----
+// 月面的规则是“买种子、靠自复制长、其余投入跟着产线走”：三条月壤产线只立一次种子（之后靠自复制，D 包模板注释的本意），
+// 电源、掩体、投射器、储能、月面 Optimus、地月货运都按“产线在若干天后会长到多大”提前备好，SPS 年建造量跟着投射器走。
+
+/**
+ * 月壤产线的种子规模（三条合计）= 这么多台质量投射器的额定吞吐（START massDriverThroughput，1.1 Mt/年），三条按 SPS_NEED_PER_W 的配比分：
+ * 头几台投射器一上线就有料可投，之后产线靠自复制长，投射器跟着加。设定值：D 包模板注释“起步买 100 万吨/年 的种子产能约 200 亿美元，
+ * 之后靠自复制”的量级。
+ */
+export const POLICY_P3_SEED_DRIVERS = 2;
+/** 产线在这么多天后会长到的产能（按满可用率的自复制推算）超过已有 + 在建的电源、投射器、掩体、储能、月面 Optimus 能撑的，就立项补。设定值。 */
+export const POLICY_P3_TRIGGER_DAYS = 300;
+/** 补的时候按这么多天后的产能定规模（比触发的天数多，项目不至于每周立一个）。设定值：约等于第二个同类项目（routine 拖期、加急）的工期 + 半年。 */
+export const POLICY_P3_AHEAD_DAYS = 480;
+/**
+ * 掩体比电源再提前这么多天（触发与规模都按“这么多天之后”的发电）：掩体完工后还要掘进（新订的一份占总体积四成时约 80 天），
+ * 和电源同时完工时，电源一并网覆盖率就掉。设定值：掘进约 80 天 + routine 拖期的离散。
+ */
+export const POLICY_P3_SHELTER_LEAD_DAYS = 120;
+/**
+ * 第一份掩体按要的体积的这么多倍订：掘进机台数 = 订下的体积 / 每台 5 万 m³，所以第一份（没有已掘的垫底）不管订多少都要约 207 天
+ * 才掘完；订三倍，要的那三分之一约 70 天掘出来，基地建成时就有覆盖。掩体约 0.05 美元/W，多订的钱可以忽略。设定值。
+ */
+export const POLICY_P3_SHELTER_FIRST_MULT = 3;
+/** 储能比电源提前这么多天（同一个模板工期、各自拖期，同时立的话约一半的时候储能晚于电源建成，月夜打折）。设定值。 */
+export const POLICY_P3_STORAGE_LEAD_DAYS = 60;
+/** 每种月面项目同时在建的上限（规模按缺口定，不靠多开）。设定值。 */
+export const POLICY_P3_MAX_CONCURRENT = 2;
+/** 月面 Optimus = 自复制要的台数（产能 ÷ 每台撑得起的产能）× 这个倍数（留余量：退役、产线超前长）。设定值。 */
+export const POLICY_P3_OPTIMUS_MARGIN = 1.25;
+/** 月面 Optimus 份额的粒度（向上取整）与改动的最小差额。设定值。 */
+export const POLICY_P3_OPTIMUS_SHARE_STEP = 0.005;
+/** 地月货运（维生素物资）= 一年自复制要消耗的物资 × 这个倍数 − 库存。设定值。 */
+export const POLICY_P3_CARGO_MARGIN = 1.5;
+/** 地月货运份额的粒度（向上取整）与上限。设定值。 */
+export const POLICY_P3_CARGO_SHARE_STEP = 0.01;
+export const POLICY_P3_CARGO_SHARE_MAX = 0.2;
+/** SPS 年建造量 = 投射器（已有 + 在建）额定吞吐能造的 SPS × 这个倍数：建造量高于来料时只按来料造，不会囤，见 policy.spsBuildRateWanted。设定值。 */
+export const POLICY_P3_SPS_RATE_HEADROOM = 1.25;
+/** SPS 年建造量与现行值相差超过这个比例才改。设定值。 */
+export const POLICY_P3_SPS_RATE_HYSTERESIS = 0.05;
+/** 整流天线按“这么多年后的 SPS 发电”封顶（整流天线计划工期一年，第一座按 mature 拖期）。设定值。 */
+export const POLICY_P3_RECTENNA_LEAD_YEARS = 2;
+/** 整流天线：规划容量比已有 + 在建多出这个比例才立项（不每周立一座小的）。设定值。 */
+export const POLICY_P3_RECTENNA_STEP_SHARE = 0.25;
+/** 人手利用率（optimus.labour 需求 / 供给）高于这个值时不立整流天线（不在关键路径上、按造价算的人手多）。设定值。 */
+export const POLICY_P3_RECTENNA_MAX_LABOUR_UTIL = 0.8;
+/**
+ * 月面掩体由 Boring 出钱（模板 unit = 'boring'），Boring 的现金池不跟集团合并。它的现金少于在建项目这么多天的日费用时，
+ * 默认策略从受管资金池按关联交易（供货结算）补到 POLICY_P3_BORING_RESERVE_DAYS 天，不超过当年关联交易额度的余量；额度用完时
+ * 差的部分由 Boring 私募。设定值。
+ */
+export const POLICY_P3_BORING_LOW_DAYS = 30;
+export const POLICY_P3_BORING_RESERVE_DAYS = 120;
