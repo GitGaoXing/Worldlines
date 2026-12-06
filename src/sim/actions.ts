@@ -9,6 +9,7 @@
 //   处理成功后关闭决策（events.closePending）。
 //
 // 新增行动：在对应模块的联合类型里加一个成员，在 validateShape 里加形状校验，在所属模块的 handleX 里实现。
+// 调度员（dispatcher.ts，每日步进的第 0 步）也调 applyAction，但它发出的行动不进回放日志：重放时第 0 步会再算出同样的行动。
 
 import type { CapitalAllocation } from './economy';
 import { CAPEX_LINES, handleEconomyAction, resolveEconomyDecision } from './economy';
@@ -18,10 +19,14 @@ import { handleLaunchAction, resolveLaunchDecision } from './launch';
 import { handleChipsAction } from './chips';
 import { handleOrbitalAction } from './orbital';
 import { handleComputeAction, resolveComputeDecision } from './compute';
-import { resolveResearchDecision } from './research';
+import { handleResearchAction, resolveResearchDecision } from './research';
+import { handleTechAction } from './tech';
+import { DELEGATION_DOMAINS, MAX_AUTONOMY, handleOversightAction, resolveOversightDecision, type Autonomy, type DelegationDomain } from './oversight';
+import { resolveForecastAnswer, resolveSignalsDecision } from './signals';
+import { resolveEventDecision } from './events';
 import { closePending, type Decision, type DecisionKind } from './events';
 import { ENTITY_IDS, type EntityId, type PublicEntityId } from './ids';
-import { PROJECT_TEMPLATES, type FundingLevel, type ProjectTemplateId } from '../data/balance';
+import { PROJECT_TEMPLATES, TECH_QUEUE_MAX, type FundingLevel, type ProjectTemplateId } from '../data/balance';
 import type { GameState } from './state';
 
 // ============================================================================
@@ -55,8 +60,26 @@ export type ComputeAction = { type: 'setComputeAllocation'; lease: number; serve
 
 export type CompanyAction = { type: 'setUnitTarget'; target: 'starlink' | 'cybercab' | 'optimus'; value: number };
 
+// ---- M3 新增 ----
+
+/** 年终预测题的回答：填一个 0–1 的概率（关闭当前待决的 'forecastQuestion' 决策；不作答走 answerDecision 的 'skip' 选项）。归 signals.ts。 */
+export type ForecastAction = { type: 'answerForecast'; decisionId: string; probability: number };
+
+/** 研究线的年支出目标（美元/年；Grok 的软件研究和科技树共用这笔钱折算的研发人力）。归 research.ts。 */
+export type ResearchAction = { type: 'setResearchSpend'; usdPerYear: number };
+
+/** 研究队列（节点 id，先做前面的；最多 TECH_QUEUE_MAX 个）。归 tech.ts。 */
+export type TechAction = { type: 'setResearchQueue'; queue: string[] };
+
+/** 监督与调度员。归 oversight.ts。 */
+export type OversightAction =
+  | { type: 'setDelegation'; domain: DelegationDomain; autonomy: Autonomy }
+  | { type: 'setOversightBudget'; governanceUsdPerYear: number; safetyUsdPerYear: number }
+  | { type: 'setResearchThrottle'; throttle: number };
+
 export type Action =
-  | DecisionAction | EconomyAction | ProjectAction | LaunchAction | OrbitalAction | ChipsAction | ComputeAction | CompanyAction;
+  | DecisionAction | EconomyAction | ProjectAction | LaunchAction | OrbitalAction | ChipsAction | ComputeAction | CompanyAction
+  | ForecastAction | ResearchAction | TechAction | OversightAction;
 
 export type ActionType = Action['type'];
 
@@ -141,6 +164,20 @@ export function validateShape(a: unknown): ActionResult | null {
       return isShare(x.lease) && isShare(x.serve) && isShare(x.train) ? null : fail('invalid', '份额必须在 0–100% 之间');
     case 'setUnitTarget':
       return (x.target === 'starlink' || x.target === 'cybercab' || x.target === 'optimus') && isNonNeg(x.value) ? null : fail('invalid', '目标不对');
+    case 'answerForecast':
+      return isId(x.decisionId) && isShare(x.probability) ? null : fail('invalid', '概率必须在 0–100% 之间');
+    case 'setResearchSpend':
+      return isNonNeg(x.usdPerYear) ? null : fail('invalid', '研究支出不能为负');
+    case 'setResearchQueue':
+      if (!Array.isArray(x.queue) || !x.queue.every(isId)) return fail('invalid', '研究队列的格式不对');
+      return x.queue.length <= TECH_QUEUE_MAX ? null : fail('invalid', `研究队列最多 ${TECH_QUEUE_MAX} 项`);
+    case 'setDelegation':
+      if (typeof x.domain !== 'string' || !(DELEGATION_DOMAINS as readonly string[]).includes(x.domain)) return fail('invalid', '没有这个业务域');
+      return Number.isInteger(x.autonomy) && (x.autonomy as number) >= 0 && (x.autonomy as number) <= MAX_AUTONOMY ? null : fail('invalid', '自主程度不对');
+    case 'setOversightBudget':
+      return isNonNeg(x.governanceUsdPerYear) && isNonNeg(x.safetyUsdPerYear) ? null : fail('invalid', '预算不能为负');
+    case 'setResearchThrottle':
+      return isShare(x.throttle) ? null : fail('invalid', '限速必须在 0–100% 之间');
     default:
       return fail('invalid', `未知的操作类型：${x.type}`);
   }
@@ -160,6 +197,10 @@ export const DECISION_HANDLERS: Readonly<Record<DecisionKind, DecisionHandler>> 
   launchAnomaly: resolveLaunchDecision,
   projectMilestone: resolveProjectDecision,
   modelRelease: resolveResearchDecision,
+  forecastQuestion: resolveSignalsDecision,
+  regulatory: resolveEventDecision,
+  worldMilestone: resolveEventDecision,
+  alignmentIncident: resolveOversightDecision,
 };
 
 function answerDecision(s: GameState, a: DecisionAction): ActionResult {
@@ -168,6 +209,19 @@ function answerDecision(s: GameState, a: DecisionAction): ActionResult {
   if (d.id !== a.decisionId) return fail('noDecision', '这个事件已经处理过了');
   if (!d.options.some((o) => o.id === a.optionId)) return fail('invalid', '没有这个选项');
   const r = DECISION_HANDLERS[d.kind](s, d, a.optionId);
+  if (!r.ok) return r;
+  closePending(s);
+  s.stats.decisionsAnswered++;
+  return r;
+}
+
+/** answerForecast：校验是当前待决的预测题，交给 signals 记下概率，成功后关闭决策。 */
+function answerForecast(s: GameState, a: ForecastAction): ActionResult {
+  const d = s.events.pending;
+  if (d === null) return fail('noDecision', '现在没有待决的事件');
+  if (d.id !== a.decisionId) return fail('noDecision', '这个事件已经处理过了');
+  if (d.kind !== 'forecastQuestion') return fail('invalid', '这个事件不是预测题');
+  const r = resolveForecastAnswer(s, d, a.probability);
   if (!r.ok) return r;
   closePending(s);
   s.stats.decisionsAnswered++;
@@ -197,6 +251,10 @@ export function applyAction(s: GameState, a: Action): ActionResult {
     case 'setChipOrders': r = handleChipsAction(s, a); break;
     case 'setComputeAllocation': r = handleComputeAction(s, a); break;
     case 'setUnitTarget': r = handleCompanyAction(s, a); break;
+    case 'answerForecast': r = answerForecast(s, a); break;
+    case 'setResearchSpend': r = handleResearchAction(s, a); break;
+    case 'setResearchQueue': r = handleTechAction(s, a); break;
+    case 'setDelegation': case 'setOversightBudget': case 'setResearchThrottle': r = handleOversightAction(s, a); break;
   }
   if (r.ok) s.stats.actionsApplied++;
   return r;

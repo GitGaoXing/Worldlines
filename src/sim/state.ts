@@ -22,16 +22,20 @@
 //   ground      ground.ts          地面数据中心、并网排队、自建电源
 //   orbital     orbital.ts         卫星设计（质量配比）、待发射清单、在轨卫星批次
 //   compute     compute.ts         算力合计、出租/服务/训练三分、租约、服务收入
-//   grok        research.ts        玩家 Grok 的 G_p、S_p、Q_p，与前沿的差距；（M3）科技树
+//   grok        research.ts        玩家 Grok 的 G_p、S_p、Q_p，与前沿的差距、研究支出
+//   markets     markets.ts         （M3）六个市场：上限、玩家可卖份额、玩家收入
+//   tech        tech.ts            （M3）科技树：研发人力、研究速度、节点进度、效果键 / 加成 / 解锁标志的缓存
+//   oversight   oversight.ts       （M3）监督容量、对齐风险、调度员的委托（第 0 步的代做在 dispatcher.ts，不拥有切片）
+//   signals     signals.ts         （M3）季度信号读数（带噪声）、年终预测题
 //   events      events.ts          待决事件、决策队列、事件日志、排程
 //   phase       phases.ts          当前阶段、各阶段进入日
 //   history     history.ts         图表用的有界历史缓冲
 //
-// 【以后的扩展点】M3 起新增切片 oversight（监督容量、对齐风险、Neuralink 等级）、signals（读数、年终预测题）、
-// markets（六个市场；M2 的服务收入先放 compute.serve），M5 新增 meta（结局、校准分、洞见）。新增切片时提高
-// SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS 里写迁移（给旧存档补初值）。
+// 【以后的扩展点】M5 新增 meta（结局、校准分、洞见）。新增切片时提高 SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS
+// 里写迁移（给旧存档补初值）。M3 的四个切片在第 4 版加入（3→4 迁移）；Neuralink 等级仍在 companies，监督容量读它
+// （oversight.neuralinkLevel 再并上科技解锁）。
 
-import { MEDIAN, sampleParams, type WorldParams } from '../data/priors';
+import { MEDIAN, sampleParams, Y0_USD, type WorldParams } from '../data/priors';
 import { initWorld, observeWorld, stepWorld, type WorldObservation, type WorldState } from './world';
 import { borrowRng, createStreams, type RngStreams } from './random';
 import { initFinance, type FinanceState } from './economy';
@@ -45,10 +49,14 @@ import { initCompute, summarizeCompute, type ComputeState } from './compute';
 import { calibrateGrokBaseline, initGrok, type GrokState } from './research';
 import { initEvents, openDecision, type EventsState } from './events';
 import { initPhases, type PhaseState } from './phases';
+import { initMarkets, type MarketsState } from './markets';
+import { initTech, type TechState } from './tech';
+import { initOversight, type OversightState } from './oversight';
+import { initSignals, type SignalsState } from './signals';
 import { initHistory, recordHistory, type HistoryState } from './history';
 
 /** 存档结构版本。改动 GameState 的形状（加切片、改字段）时加一，并写迁移。 */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** 世界层的每周读数（玩家看不到参数，但游戏机制读这些量；M3 的信号面板在此基础上加噪声）。 */
 export interface WorldReading {
@@ -76,6 +84,17 @@ export interface WorldReading {
   aHat: number[];
   /** 六类工作 AI 能做的份额 c_j(G)。 */
   capTarget: number[];
+  // ---- M3 新增（市场、信号面板用）----
+  /** 世界年产出，美元/年（= 2027 年初的 Y0 × e^lnY）。 */
+  gwpUsdPerYear: number;
+  /** 一年平滑的世界产出增速，nat/年。 */
+  gwpGrowthPerYear: number;
+  /** 全球通用机器人存量，台。 */
+  robotStock: number;
+  /** 全球通用机器人年产量（出货量），台/年。 */
+  robotProductionPerYear: number;
+  /** 世界层的太空功率，W（未启动为 0）。 */
+  spacePowerW: number;
 }
 
 export interface WorldSlice {
@@ -124,6 +143,10 @@ export interface GameState {
   orbital: OrbitalState;
   compute: ComputeState;
   grok: GrokState;
+  markets: MarketsState;
+  tech: TechState;
+  oversight: OversightState;
+  signals: SignalsState;
   events: EventsState;
   phase: PhaseState;
   history: HistoryState;
@@ -153,6 +176,11 @@ export function toReading(o: WorldObservation, prevG: number | null): WorldReadi
     aPhys: o.aPhys,
     aHat: o.aHat.slice(),
     capTarget: o.capTarget.slice(),
+    gwpUsdPerYear: Y0_USD * Math.exp(o.lnY),
+    gwpGrowthPerYear: o.gwpGrowth,
+    robotStock: o.nRob,
+    robotProductionPerYear: o.robotProduction,
+    spacePowerW: o.spacePowerW,
   };
 }
 
@@ -189,6 +217,10 @@ export function createInitialState(seed: number, options: NewGameOptions = {}): 
     orbital: initOrbital(ctx),
     compute: initCompute(ctx),
     grok: initGrok(ctx),
+    markets: initMarkets(ctx),
+    tech: initTech(ctx),
+    oversight: initOversight(ctx),
+    signals: initSignals(ctx),
     events: initEvents(ctx),
     phase: initPhases(ctx),
     history: initHistory(ctx),

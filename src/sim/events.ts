@@ -8,7 +8,8 @@
 //
 // 【决策的处理归属】决策 kind 决定由哪个模块处理选项（actions.ts 的 DECISION_HANDLERS 分派）：
 //   merger → companies，board → economy，leaseExpiry → compute，launchAnomaly → launch，
-//   projectMilestone → projects，modelRelease → research。
+//   projectMilestone → projects，modelRelease → research；M3：forecastQuestion → signals，regulatory、worldMilestone → events（本文件
+//   resolveEventDecision），alignmentIncident → oversight。
 //
 // 【M2 的行为】stepEvents 每天检查排程（tick 顺序 1，在 companies 之前）：
 // - 季度董事会：第一次在 BOARD_INTERVAL_DAYS（第二季度第一天），之后每 BOARD_INTERVAL_DAYS 天一次，
@@ -23,6 +24,19 @@
 // - announced 防重复：'winter'、'winterEnd'、'gov'、'govEnd'、'ms:<键>'、'lease:<id>'。寒冬、监管减速在一条世界线上至多一次。
 // - 目标密度：基础流速下每 1–2 分钟一个决策（DECISION_DENSITY_MINUTES）。
 // 发射异常（launch）、项目节点（projects）由各自模块在发生时调用 openDecision。
+//
+// 【M3 实现包 E 要做的】（地基已留桩，下面的函数现在都是空操作或返回中性值，M2 的行为逐位不变）
+// - 世界线事件对游戏层的影响（PLAN「事件与风险」）：
+//   · 监管减速：regulatorySlowdownFactor(s) 在 world.state.govUntil 生效期间返回 < 1 的倍数（研发与扩建速度），其余时间 1。
+//     读它的地方：tech.stepTech（研究速度，实现包 C）、projects 的推进速度（实现包 E 自己接，projects.ts 里乘一个倍数）。
+//   · 范式撞墙：paradigmWallActive(s)（世界线参数 stall 生效、前沿停滞时为 true）。效果（例如模型发布的收获变小、市场上限增长放慢）
+//     由实现包 E 定，读取点写在这里的注释里。查询不向界面透露隐藏参数，界面只看日志。
+// - 'regulatory'（监管裁决）：监管减速开始时（或别的触发）开决策，选项例如“合规投入 / 游说 / 硬扛”；makeRegulatoryDecision 起草，
+//   resolveEventDecision 处理。
+// - 'worldMilestone'（世界里程碑带来的选择）：checkWorldMilestones 里对选定的里程碑（例如 AR、AGI、ROB）在记日志之外开决策，
+//   makeWorldMilestoneDecision 起草，resolveEventDecision 处理。
+// - 离线推进在 src/save/offline.ts（同一个 tick.advance；离线报告读 log 的 seq 区间）。
+// 随机流：'events'（地基之前就已存在、从未被抽过）。
 
 import { BOARD_INTERVAL_DAYS, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER } from '../data/balance';
 import { makeBoardDecision } from './economy';
@@ -30,9 +44,14 @@ import { makeLeaseExpiryDecision } from './compute';
 import { makeModelReleaseDecision } from './research';
 import { uniform } from './random';
 import type { MilestoneKey } from './world';
+import type { ActionResult } from './actions';
 import type { GameState, InitContext } from './state';
 
-export type DecisionKind = 'merger' | 'board' | 'leaseExpiry' | 'launchAnomaly' | 'projectMilestone' | 'modelRelease';
+export type DecisionKind =
+  | 'merger' | 'board' | 'leaseExpiry' | 'launchAnomaly' | 'projectMilestone' | 'modelRelease'
+  // M3 新增：年终预测题（signals；答案是概率，用 answerForecast 行动回答，'skip' 选项 = 不作答）、监管裁决与世界里程碑带来的选择
+  // （events 自己）、对齐事故（oversight）。
+  | 'forecastQuestion' | 'regulatory' | 'worldMilestone' | 'alignmentIncident';
 
 export interface DecisionOption {
   id: string;
@@ -126,6 +145,41 @@ export function isWinter(s: GameState): boolean {
   const p = s.world.params;
   const t = s.world.reading.t;
   return p.winter && t >= p.winterStart && t < p.winterStart + p.winterLen && s.world.state.ms.AR === undefined;
+}
+
+/** 监管减速对游戏层研发与扩建速度的倍数（1 = 没有减速）。【桩】M3 实现包 E 实现；现在恒为 1。 */
+export function regulatorySlowdownFactor(_s: GameState): number {
+  return 1;
+}
+
+/** 范式撞墙是否正在生效（前沿停滞）。【桩】M3 实现包 E 实现；现在恒为 false。 */
+export function paradigmWallActive(_s: GameState): boolean {
+  return false;
+}
+
+// ============================================================================
+// M3 决策：监管裁决、世界里程碑（实现包 E）
+// ============================================================================
+
+/** 监管裁决的决策草稿。【桩】实现包 E 写选项。 */
+export function makeRegulatoryDecision(_s: GameState): DecisionDraft {
+  return {
+    kind: 'regulatory', title: '监管裁决', body: '（M3 实现包 E 补全说明和选项）',
+    options: [{ id: 'comply', label: '照章执行', detail: '接受裁决。' }], defaultOptionId: 'comply', ref: null,
+  };
+}
+
+/** 世界里程碑带来的选择。【桩】实现包 E 写选项；key 是世界层里程碑键。 */
+export function makeWorldMilestoneDecision(_s: GameState, key: MilestoneKey): DecisionDraft {
+  return {
+    kind: 'worldMilestone', title: `世界里程碑：${MILESTONE_LABELS[key] ?? key}`, body: '（M3 实现包 E 补全说明和选项）',
+    options: [{ id: 'continue', label: '继续', detail: '照原计划经营。' }], defaultOptionId: 'continue', ref: key,
+  };
+}
+
+/** 'regulatory' 与 'worldMilestone' 决策的处理。【桩】接受任何已存在的选项，不产生效果。 */
+export function resolveEventDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+  return { ok: true };
 }
 
 // ============================================================================

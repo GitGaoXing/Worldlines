@@ -1,0 +1,40 @@
+// dispatcher.ts — 调度员：每日步进的第 0 步，替已委托的业务域做日常操作（PLAN「人机融合 · 监督容量」「科技树 · Grok 智能 → 调度员」）。
+// M3 实现包 D。
+//
+// 【它做什么】stepDayInPlace 在 stepEvents 之前调用 stepDispatcher(s)：对每个已委托（oversight.delegations[d].autonomy > 0）、
+// 而且今天到了询问日（s.day % DISPATCHER_INTERVAL_DAYS === 0）的业务域 d，调 policy.ts 的 DOMAIN_POLICIES[d](s) 拿到行动，
+// 只保留 oversight.DOMAIN_ACTION_TYPES[d] 里列的行动类型，逐个 applyAction；被拒绝的行动忽略（和 tick.advance 对日常操作的处理一样），
+// 然后 oversight.markDelegationRun(s, d)。域按 DELEGATION_DOMAINS 的顺序处理。
+//
+// 【为什么放在步进里】这一步是确定性的（策略是纯函数、行动的结果只取决于状态），所以：
+// - 离线推进、在线游戏、重放走的是同一个 stepDayInPlace，结果逐位相同；
+// - 调度员发出的行动不进回放日志（ActionLogEntry）：重放时第 0 步会再算一遍、得到同样的行动。界面和自动玩家的日志只记玩家自己的行动。
+// - 自主程度（1–3）只影响监督容量的占用和事故后果（oversight.ts），不影响这里做不做；“建议后执行”在 M3 也直接执行（设计决定，见报告）。
+//
+// 【所有权】不拥有切片。读 oversight.delegations；写只通过 applyAction（各模块的行动处理）和 oversight.markDelegationRun。
+// 决策事件和融资永远归玩家：DOMAIN_ACTION_TYPES 里没有 answerDecision、answerForecast、融资与关联交易，这里会把它们丢掉。
+// 【桩】没有任何域被委托时（开局、M2 存档）什么都不做——对每个域只读一次 autonomy，不分配内存。
+// 【不许碰】policy.ts 的域函数（由拆分 policy 的包写）；tick.ts 的顺序表。
+
+import { DISPATCHER_INTERVAL_DAYS } from '../data/balance';
+import { applyAction } from './actions';
+import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, markDelegationRun } from './oversight';
+import { DOMAIN_POLICIES } from './policy';
+import type { GameState } from './state';
+
+/** 第 0 步：替已委托的业务域做日常操作（见文件头）。 */
+export function stepDispatcher(s: GameState): void {
+  const dl = s.oversight.delegations;
+  let any = false;
+  for (let i = 0; i < DELEGATION_DOMAINS.length; i++) if (dl[DELEGATION_DOMAINS[i]].autonomy > 0) { any = true; break; }
+  if (!any || s.day % DISPATCHER_INTERVAL_DAYS !== 0) return;
+  for (const d of DELEGATION_DOMAINS) {
+    if (dl[d].autonomy <= 0) continue;
+    const allowed = DOMAIN_ACTION_TYPES[d];
+    for (const a of DOMAIN_POLICIES[d](s)) {
+      if (!allowed.includes(a.type)) continue;
+      applyAction(s, a);
+    }
+    markDelegationRun(s, d);
+  }
+}

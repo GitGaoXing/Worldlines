@@ -11,8 +11,10 @@ import { createRng, gauss, logn } from './rng';
  * 随机数流的名字。新增流只能往后加（顺序无关，种子由名字决定）。
  * 玩家的选择会触发的抽样各用一条流（merger 审查期、release 模型发布抖动、lease 租约涨价判定、grokBonus 加训奖励、
  * eta 项目工期区间的隐藏种子），这样一个选择不会让别的系统的随机序列错位。
+ * M3：signals（季度读数的噪声；M2 起就有、从未被抽过）、events（M3 的经营与世界线事件；同上）、tech（科技树，地基新增）、
+ * oversight（对齐事故，地基新增）。'market' 也从未被抽过（balance 里 GROK_EXTRA_TRAIN_BONUS_OOM 的注释写的是它，实际用的是 grokBonus）。
  */
-export const STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta'] as const;
+export const STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'] as const;
 export type StreamId = (typeof STREAM_IDS)[number];
 /** 各流的当前状态（有符号 32 位整数）。 */
 export type RngStreams = Record<StreamId, number>;

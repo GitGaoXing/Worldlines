@@ -44,6 +44,7 @@ import { formatUsdZh, trySpendExact } from './economy';
 import { logEvent, openDecision } from './events';
 import { formatGameDate } from './calendar';
 import { manifestKg } from './orbital';
+import { techEffect } from './tech';
 import type { ActionResult, LaunchAction } from './actions';
 import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
@@ -261,7 +262,7 @@ function currentCostPerKg(s: GameState, flightsPerYear: number): number {
   COST_P.reuses = verifiedReuses(s);
   COST_P.opsCost = (PAD_FIXED * st.pads) / f;
   COST_P.payloadKg = st.payloadKg;
-  return launchCostPerKg(COST_P);
+  return launchCostPerKg(COST_P) * techEffect(s, 'flightCost');
 }
 
 // ============================================================================
@@ -271,9 +272,10 @@ function currentCostPerKg(s: GameState, flightsPerYear: number): number {
 /** 单个发射台的最短周转，天：复飞解锁前由 START 的年飞行次数和发射台数推出，解锁后为 PAD_TURNAROUND_DAYS_REUSE。 */
 export function padTurnaroundDays(s: GameState): number {
   const X = START.spacex;
-  return s.launch.starship.reflightUnlocked
+  const base = s.launch.starship.reflightUnlocked
     ? PAD_TURNAROUND_DAYS_REUSE
     : DAYS_PER_YEAR / (X.starshipFlightsPerYear.value / X.starshipPads.value);
+  return base * techEffect(s, 'padTurnaround');
 }
 
 /** 第 i 个发射台（从 0 起）的 FAA 年上限：第 1 个是 Starbase，之后按 LC-39A。 */
@@ -317,7 +319,7 @@ export function starshipFleetFlightsPerYear(s: GameState): number {
 /** 学习曲线上的失败概率（不含“加快复飞”的临时倍数）：extraFlights 是在现有经验之外再加的等效飞行数。 */
 export function starshipBaseFailureP(s: GameState, extraFlights = 0): number {
   const st = s.launch.starship;
-  return STARSHIP_FAILURE_P0 / (1 + (st.flightsGame + st.reliabilityFlights + extraFlights) / STARSHIP_FAILURE_HALF_FLIGHTS);
+  return (STARSHIP_FAILURE_P0 / (1 + (st.flightsGame + st.reliabilityFlights + extraFlights) / STARSHIP_FAILURE_HALF_FLIGHTS)) * techEffect(s, 'launchFailure');
 }
 
 /** 下一次飞行的失败概率。 */

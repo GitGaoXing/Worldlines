@@ -34,6 +34,7 @@ import { logEvent } from './events';
 import { trySpend } from './economy';
 import { lognormal90 } from './random';
 import { takeChips } from './chips';
+import { techEffect } from './tech';
 import { makePressure, type Pressure } from './ids';
 import type { GameState, InitContext } from './state';
 
@@ -188,7 +189,7 @@ function buildSite(s: GameState, projectId: string, sizeW: number, source: 'grid
     logEvent(s, 'ground', `${site.label} 建成（${fmtGW(sizeW)}，自建电源）：已接通 ${fmtGW(site.selfPowerW)}，其余等燃气轮机额度陆续接通`, 'good');
   } else {
     const med = START.world.gridQueueMedianYears.value;
-    let years = lognormal90(s.rng, 'grid', med, med * GRID_QUEUE_SPREAD[0], med * GRID_QUEUE_SPREAD[1]);
+    let years = lognormal90(s.rng, 'grid', med, med * GRID_QUEUE_SPREAD[0], med * GRID_QUEUE_SPREAD[1]) * techEffect(s, 'gridQueue');
     if (s.world.reading.powerCapBinds) years *= GRID_QUEUE_POWERCAP_FACTOR;
     site.queuedGridW = sizeW;
     site.gridReadyDay = s.day + Math.max(1, Math.round(years * DAYS_PER_YEAR));
@@ -285,7 +286,7 @@ export function stepGround(s: GameState): void {
   }
 
   // ---- 自建电源额度：每天累加，最多一年的量；再接通在路上的电源。
-  const cap = selfPowerCapWPerYear(s.day);
+  const cap = selfPowerCapWPerYear(s.day) * techEffect(s, 'selfPowerRate');
   g.selfPowerBudgetW += cap / DAYS_PER_YEAR;
   if (g.selfPowerBudgetW > cap) g.selfPowerBudgetW = cap;
   energizePending(s);

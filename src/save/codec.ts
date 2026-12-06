@@ -4,9 +4,17 @@
 // 读档时若 schema 比当前旧，按 MIGRATIONS 逐版升级；比当前新则拒绝（新版本的存档旧代码读不了）。
 // 改动 GameState 形状时：state.ts 的 SCHEMA_VERSION 加一，并在 MIGRATIONS 里加一条“从 n 到 n+1”的迁移。
 
-import { SCHEMA_VERSION, type GameState } from '../sim/state';
+import { SCHEMA_VERSION, type GameState, type InitContext, type WorldReading } from '../sim/state';
 import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
 import { COMMIT_MATERIAL_COST_USD, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, type ProjectTemplateId } from '../data/balance';
+import { Y0_USD, type WorldParams } from '../data/priors';
+import { observeWorld, type WorldState } from '../sim/world';
+import { WORLD_C0_FLOPS } from '../sim/tick';
+import { initMarkets } from '../sim/markets';
+import { initTech } from '../sim/tech';
+import { initOversight } from '../sim/oversight';
+import { initSignals } from '../sim/signals';
+import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
 
@@ -73,8 +81,48 @@ function migrate2to3(o: Json): Json {
   return { ...o, launch: { ...launch, starship: st } };
 }
 
+/**
+ * 第 3 版 → 第 4 版（M3 地基）：
+ * - rng：补新增的随机流（tech、oversight），种子照常由主种子和流名派生；已有的流不动。
+ * - 新切片 markets、tech、oversight、signals：调各模块的 initX 给初值（地基里它们与存档时刻无关；需要按日期初始化的量
+ *   用“第一次步进时初始化”的写法，例如 events.nextBoardDay = -1）。注意：迁移调的是当前代码的 initX，实现包改了切片初值，
+ *   迁移自动跟上；到第 5 版若再改这些切片的形状，要把这里改成写死第 4 版的形状。
+ * - grok.tree（M2 的占位，从没用过）删掉；科技树在 tech 切片。
+ * - world.reading 补 M3 的五个读数（世界产出、增速、机器人存量与产量、太空功率）：用存档里的世界层状态和当前的在轨算力、
+ *   Grok 能力重算一次 observeWorld，只取这五个量，原有字段不动。机器人存量与产量是“本周更新后”的值，与下一次世界层步进后
+ *   的读数可能差一点（最多 7 天），下一次世界层步进后精确。
+ */
+function migrate3to4(o: Json): Json {
+  const seed = (o.seed as number) | 0;
+  const rng = { ...(o.rng as Json) };
+  for (const id of STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
+  const world = o.world as Json;
+  const params = world.params as WorldParams;
+  const ws = world.state as WorldState;
+  const orbitalFlops = ((o.orbital as Json).metrics as Json).flops as number;
+  const grokG = (o.grok as Json).G as number;
+  const obs = observeWorld(ws, params, { extraComputeRel: orbitalFlops / WORLD_C0_FLOPS, frontierG: grokG });
+  const reading: WorldReading = {
+    ...(world.reading as WorldReading),
+    gwpUsdPerYear: Y0_USD * Math.exp(obs.lnY), gwpGrowthPerYear: obs.gwpGrowth,
+    robotStock: obs.nRob, robotProductionPerYear: obs.robotProduction, spacePowerW: obs.spacePowerW,
+  };
+  const ctx: InitContext = { rng: rng as unknown as RngStreams, params, reading };
+  const { tree: _tree, ...grok } = o.grok as Json;
+  return {
+    ...o,
+    rng,
+    world: { ...world, reading },
+    grok,
+    markets: initMarkets(ctx),
+    tech: initTech(ctx),
+    oversight: initOversight(ctx),
+    signals: initSignals(ctx),
+  };
+}
+
 /** 迁移表：键是“从哪一版”。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3 };
+export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4 };
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 

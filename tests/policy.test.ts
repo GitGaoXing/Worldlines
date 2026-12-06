@@ -83,6 +83,7 @@ describe('回答决策', () => {
         options: [{ id: 'skip', label: 'a', detail: 'a' }, { id: 'commit', label: 'b', detail: 'b' }, { id: 'rush', label: 'c', detail: 'c' }],
       };
       case 'merger': throw new Error('开局才有');
+      default: throw new Error(`M3 的决策（${kind}）由各实现包补测试`);
     }
   };
 

@@ -39,6 +39,7 @@ import {
 import { makePressure, type Pressure } from './ids';
 import { chipPriceStartUsdPerW, takeChips } from './chips';
 import { trySpendExact } from './economy';
+import { techEffect } from './tech';
 import { logEvent } from './events';
 import { formatGameDate, isoToDay } from './calendar';
 import type { ActionResult, OrbitalAction } from './actions';
@@ -184,12 +185,12 @@ const AI1 = ai1Breakdown();
 
 export function currentSatTech(s: GameState): SatTech {
   return {
-    panelWPerKg: AI1.panelWPerKg,
+    panelWPerKg: AI1.panelWPerKg * techEffect(s, 'satPanelWPerKg'),
     powerAvailability: AI1.powerAvailability,
-    radiatorKgPerM2: START.engineering.radiatorArealDensityHeatPipe.value,
+    radiatorKgPerM2: START.engineering.radiatorArealDensityHeatPipe.value * techEffect(s, 'satRadiatorKgPerM2'),
     emissivity: START.engineering.radiatorEmissivity.value,
     radiatorTempK: START.engineering.radiatorTempAi1.value,
-    computeWPerKg: START.engineering.computePayloadSpecificPower.value,
+    computeWPerKg: START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'),
     flopsPerJ: s.chips.flopsPerJ,
   };
 }
@@ -376,7 +377,7 @@ function tryBuildOne(s: GameState): boolean {
   const need = designChipW(s);
   if (o.stagedChipW < need) o.stagedChipW += takeChips(s, 'orbital', need - o.stagedChipW);
   if (o.stagedChipW < need * (1 - 1e-12)) return false;
-  const bus = satBusCostUsd(o.design.massKg, o.satsBuilt + 1);
+  const bus = satBusCostUsd(o.design.massKg, o.satsBuilt + 1) * techEffect(s, 'satBusCost');
   if (!trySpendExact(s, 'spacex', bus, 'orbitalCapex')) return false;
   const spec = satSpec(o.design, currentSatTech(s));
   spec.flopsPerJ = s.chips.inventoryFlopsPerJ;

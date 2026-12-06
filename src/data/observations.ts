@@ -5,6 +5,7 @@
 // - ANCHORS：2027-01-01 之前的读数。模型的起点（H0、P0、prod0 …）已经用过它们，所以只列出、永远不进入似然。
 // - READINGS：起点之后的现实读数，按季度追加（目前还没有）。
 // - HYPOTHETICAL_READINGS：报告里“如果…”按钮用的假设读数，不是现实。
+// 另有 SIGNAL_NOISE（M3）：游戏信号面板各读数的噪声大小。它是现实参数（按现实读数的置信区间），所以放这里、不放 balance.ts。
 //
 // v1.1（2026-12）：前沿不只看一家。起点锚里补了 OpenAI、Anthropic、Google 三家的读数（METR 时间跨度、Epoch 能力指数 ECI），
 // 研发提速改用 METR 评估的原数，并加了一个可观测量 eciFrontier（用 ECI 读数校准，覆盖 Google 和 xAI，更新也比 METR 勤）。
@@ -13,6 +14,7 @@
 
 // 只从 calibrate.ts 引类型（编译后抹去），避免运行时的循环依赖；calibrate.ts 从这里引值。
 import type { Observation, ObservationQuantity } from '../forecast/calibrate';
+import type { SignalKind } from '../sim/signals';
 import { T0, T_END } from './priors';
 
 /** 可观测量的列表（类型定义和说明见 calibrate.ts 的 ObservationQuantity）。 */
@@ -114,6 +116,8 @@ export const AI_POWER_GW_2026_CI95: readonly [number, number] = [19, 59];
  */
 export const ANTHROPIC_RUN_RATE_USD = 81e9;
 export const OPENAI_RUN_RATE_USD = 70e9;
+/** OpenAI 按自己的口径对投资者说的年化收入（2026-09，“接近 500 亿”，OPENAI_RR_OWN_BASIS_SRC）。 */
+export const OPENAI_RUN_RATE_OWN_BASIS_USD = 50e9;
 /** 收入代理的起点：两家合计。WORLD_MODEL.md 写“约 1,500 亿美元”对应起点的认知工作已替代份额（priors.ts startCogShare()；v0 权重下 2.9%，v1 约 2.45%）。 */
 export const LAB_REVENUE_START_USD = ANTHROPIC_RUN_RATE_USD + OPENAI_RUN_RATE_USD;
 /** Counterpoint：2026 年人形机器人全年出货预计超过 5 万台（上半年超过 2.2 万台）。 */
@@ -260,6 +264,66 @@ export const HYPOTHETICAL_READINGS: readonly Observation[] = [
     label: '假设：2027 年全年的翻倍时间是 200 天（2026 年的加速是一次性的，回到 2019 年以来的长期平均附近）', source: '假设读数，区间按 110 天读数的相对宽度', asOf: '假设',
   },
 ];
+
+// ============================================================================
+// 游戏信号面板的读数噪声（M3；sim/signals.ts 读）
+// ============================================================================
+
+/** 标准正态的 97.5% 分位数（与 calibrate.ts 的 Z975 相同；这里另写一份，避免运行时的循环依赖）。 */
+const Z975_OBS = 1.959963984540054;
+
+/**
+ * 一种信号读数的噪声：读数 = 真值 × exp(logSd · z)，z 标准正态（对数正态噪声，所有信号都是正数）。
+ * 噪声大小是现实参数：按现实里同一种读数的置信区间设定（PLAN「信号与推断」）。区间不对称时取两侧对数半宽的几何平均。
+ * verified = false 的是设定值或二手转述，没有可直接对应的区间。
+ */
+export interface SignalNoiseSpec {
+  logSd: number;
+  source: string;
+  note: string;
+  verified: boolean;
+}
+
+/** 区间 [lo, hi] 围着 value 的 95% 区间 → 对数标准差（两侧对数半宽的几何平均 ÷ 1.96）。 */
+function logSdFromCi95(value: number, ci: readonly [number, number]): number {
+  const lo = Math.log(value / ci[0]) / Z975_OBS, hi = Math.log(ci[1] / value) / Z975_OBS;
+  return Math.sqrt(lo * hi);
+}
+
+/**
+ * 各信号的噪声（键与 sim/signals.ts 的 SIGNAL_KINDS 一一对应）。实现包 B 可以按更好的来源改数，但要保留来源说明。
+ * 时间跨度不用 METR 的单点区间（13–2,645 小时，上侧受任务集天花板限制，太宽）：取下侧的对数半宽（40/13）。
+ */
+export const SIGNAL_NOISE: Readonly<Record<SignalKind, SignalNoiseSpec>> = {
+  horizonHours: {
+    logSd: Math.log(METR_HORIZON_H / METR_HORIZON_CI95[0]) / Z975_OBS, source: METR_Q4_2026,
+    note: 'METR 单次测量 40 小时（95% 区间 13–2,645）的下侧对数半宽；上侧受任务集天花板限制，不用', verified: true,
+  },
+  horizonDoublingDays: {
+    logSd: logSdFromCi95(METR_DOUBLING_POOLED_DAYS, METR_DOUBLING_POOLED_CI95), source: METR_Q4_2026,
+    note: 'METR 合并任务集的翻倍时间 110 天（63–150 天）；季度窗口比一年的窗口噪声更大，实现包 B 可按窗口长度放大', verified: true,
+  },
+  researchSpeedup: {
+    logSd: logSdFromCi95(RD_SPEEDUP_2026, RD_SPEEDUP_CI95), source: METR_RD_ASSESSMENT,
+    note: 'METR 对 Anthropic 的研发加速评估 1.9 倍（1.5–2.8）', verified: true,
+  },
+  aiServiceRevenue: {
+    logSd: Math.log(OPENAI_RUN_RATE_USD / OPENAI_RUN_RATE_OWN_BASIS_USD) / Z975_OBS, source: OPENAI_RR_OWN_BASIS_SRC,
+    note: '口径差：OpenAI 按自己的口径约 500 亿、按 Anthropic 的口径约 700 亿（相差 1.4 倍，当成 95% 区间的半宽）', verified: false,
+  },
+  aiPowerGW: {
+    logSd: logSdFromCi95(AI_POWER_GW_2026, AI_POWER_GW_2026_CI95), source: EPOCH_DC,
+    note: 'Epoch 跟踪站点推算的全球 AI 用电 35 GW（19–59 GW）', verified: true,
+  },
+  computeRentUsdPerWYear: {
+    logSd: 0.15, source: '设定值',
+    note: '算力租金没有公开的统一报价；按 GPU 小时价在不同云之间约 ±30% 的差设定（95% 区间半宽 ≈ 0.3），未核实', verified: false,
+  },
+  robotShipmentsPerYear: {
+    logSd: Math.log(2) / Z975_OBS, source: COUNTERPOINT_HUMANOID,
+    note: '人形机器人出货量各家统计口径相差约一倍（Counterpoint 2026 年预计超过 5 万台）；当成 95% 区间的半宽 ×2', verified: false,
+  },
+};
 
 // ============================================================================
 // 用户输入的读数：校验

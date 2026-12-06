@@ -3,14 +3,17 @@
 //   1. 算力 ≤ min(发电, 散热, 芯片) × 每瓦算力：在轨每个批次、地面每个机房都检查。
 //   2. 资金和质量不为负、都是有限数。
 //   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。
-//   4. 市场收入不超过市场上限。
+//   4. 市场收入不超过市场上限（M2 的服务收入；M3 起六个市场逐个检查）。
 //   5. 日历：世界层周数 = floor(day / 7)；信誉在 0–100；阶段在 1–6。
 //   6. 账目自洽：投资额度、市值不为负；增发压力系数和累计稀释在范围内；关联交易已罚的超额不多于实际超额；
 //      芯片预留不超过库存；机房芯片不超过设计功率；算力的出租 + 现货 + 服务 + 训练 = 总有效功率。
 //   7. 世界层和玩家 Grok 的状态量都是有限数（数值发散在这里就拦下，不让它流进存档和界面）。
+//   8. （M3）对齐风险在 0–1、监督容量与占用不为负；科技进度与研究速度不为负；信号读数与预测题不超过上限、预测题的概率在 0–1。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
-import { CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, RELATED_PARTY_LIMIT_USD_PER_YEAR } from '../data/balance';
+import {
+  CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP,
+} from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
 import { manifestKg, specEffectiveW } from './orbital';
@@ -129,6 +132,24 @@ export function checkInvariants(s: GameState): void {
   // 4. 市场
   const sv = s.compute.serve;
   if (sv.revenuePerYear > sv.marketCapPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`服务收入 ${sv.revenuePerYear} 超过市场上限 ${sv.marketCapPerYear}`);
+  for (const m of s.markets.cats) {
+    nonNeg(`市场 ${m.key} 上限`, m.capPerYear); nonNeg(`市场 ${m.key} 收入`, m.revenuePerYear);
+    if (!(m.playerShare >= 0 && m.playerShare <= 1)) throw new InvariantError(`市场 ${m.key} 可卖份额 = ${m.playerShare}`);
+    if (m.revenuePerYear > m.capPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`市场 ${m.key} 收入 ${m.revenuePerYear} 超过上限 ${m.capPerYear}`);
+  }
+
+  // 8. 监督、科技、信号
+  const ov = s.oversight;
+  if (!(ov.risk >= 0 && ov.risk <= 1)) throw new InvariantError(`对齐风险 = ${ov.risk}`);
+  nonNeg('监督容量', ov.capacitySlots); nonNeg('监督占用', ov.usedSlots); nonNeg('无人看管的占用', ov.unsupervisedSlots);
+  if (!(ov.researchThrottle >= 0 && ov.researchThrottle <= 1)) throw new InvariantError(`自动研究限速 = ${ov.researchThrottle}`);
+  const tc = s.tech;
+  nonNeg('研发人力', tc.laborPersonYearsPerYear); nonNeg('研究速度', tc.speedPerYear);
+  for (const id in tc.progress) nonNeg(`研究节点 ${id} 的进度`, tc.progress[id]);
+  const sg = s.signals;
+  if (sg.readings.length > SIGNAL_LOG_CAP) throw new InvariantError(`信号读数 ${sg.readings.length} 组，超过上限 ${SIGNAL_LOG_CAP}`);
+  if (sg.questions.length > FORECAST_QUESTION_CAP) throw new InvariantError(`预测题 ${sg.questions.length} 道，超过上限 ${FORECAST_QUESTION_CAP}`);
+  for (const q of sg.questions) if (q.p !== null && !(q.p >= 0 && q.p <= 1)) throw new InvariantError(`预测题 ${q.id} 的概率 = ${q.p}`);
 
   // 5. 日历与范围
   if (!Number.isInteger(s.day) || s.day < 0) throw new InvariantError(`day = ${s.day}`);

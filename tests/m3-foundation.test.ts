@@ -1,0 +1,297 @@
+// M3 地基的骨架测试：新切片的初值、桩是空操作、存档 3 → 4 迁移、新行动的形状与业务校验、新决策的处理、
+// 效果键的读取点、离线推进与在线逐位相同。各实现包在自己的测试文件里补具体行为。
+
+import { describe, expect, it } from 'vitest';
+import { createInitialState, cloneState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
+import { advance, stepDayInPlace } from '../src/sim/tick';
+import { applyAction, DECISION_HANDLERS, validateShape, type Action } from '../src/sim/actions';
+import { answerDefaultsPolicy, DOMAIN_POLICIES, defaultPolicy } from '../src/sim/policy';
+import { openDecision, makeRegulatoryDecision, makeWorldMilestoneDecision, type DecisionKind } from '../src/sim/events';
+import { makeForecastDecision, SIGNAL_KINDS, type ForecastQuestion } from '../src/sim/signals';
+import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, makeAlignmentIncidentDecision, oversightCapacity } from '../src/sim/oversight';
+import { techBonus, techEffect, techUnlocked, initTech } from '../src/sim/tech';
+import { initMarkets } from '../src/sim/markets';
+import { initOversight } from '../src/sim/oversight';
+import { initSignals } from '../src/sim/signals';
+import { padTurnaroundDays, starshipBaseFailureP } from '../src/sim/launch';
+import { currentSatTech } from '../src/sim/orbital';
+import { findJsonHazard, checkInvariants } from '../src/sim/invariants';
+import { createStreams, deriveStreamSeed, STREAM_IDS } from '../src/sim/random';
+import { deserializeState, SAVE_FORMAT } from '../src/save/codec';
+import { advanceOffline, offlineDaysFor } from '../src/save/offline';
+import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES } from '../src/data/tech';
+import { SIGNAL_NOISE } from '../src/data/observations';
+import { BASE_DAYS_PER_MINUTE, NEURALINK_START_LEVEL, OFFLINE_MAX_DAYS, OVERSIGHT_FOUNDER_SLOTS, NEURALINK_OVERSIGHT_SLOTS_ADD } from '../src/data/balance';
+import type { InitContext } from '../src/sim/state';
+
+const json = (s: GameState): string => JSON.stringify(s);
+
+/** 开局并按默认选项答掉合并决策。 */
+function started(seed = 3): GameState {
+  const s = createInitialState(seed);
+  applyAction(s, { type: 'answerDecision', decisionId: s.events.pending!.id, optionId: s.events.pending!.defaultOptionId });
+  return s;
+}
+
+/** 游戏日数 → 刚好够推进这么多天的离线毫秒数（多给半天，取整后正好是 days）。 */
+const msForDays = (days: number): number => ((days + 0.5) / BASE_DAYS_PER_MINUTE) * 60_000;
+
+function initCtx(s: GameState): InitContext {
+  return { rng: s.rng, params: s.world.params, reading: s.world.reading };
+}
+
+describe('M3 地基：新切片与桩', () => {
+  it('开局有四个新切片，初值是中性的，状态是纯 JSON', () => {
+    const s = createInitialState(1);
+    expect(s.schema).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBe(4);
+    expect(s.markets.cats.map((m) => m.revenuePerYear)).toEqual([0, 0, 0, 0, 0, 0]);
+    for (const k of TECH_EFFECT_KEYS) expect(techEffect(s, k)).toBe(1);
+    for (const k of TECH_BONUS_KEYS) expect(techBonus(s, k)).toBe(0);
+    for (const f of TECH_FLAGS) expect(techUnlocked(s, f)).toBe(false);
+    for (const d of DELEGATION_DOMAINS) expect(s.oversight.delegations[d].autonomy).toBe(0);
+    expect(s.oversight.risk).toBe(0);
+    expect(s.signals.readings).toEqual([]);
+    expect('tree' in s.grok).toBe(false);
+    expect(findJsonHazard(s)).toBeNull();
+    expect(s.world.reading.gwpUsdPerYear).toBeGreaterThan(1e14);
+    expect(s.world.reading.robotProductionPerYear).toBeGreaterThan(0);
+  });
+
+  it('桩是空操作：跑一年半（默认策略）后四个新切片仍等于初值，不变量全程成立', () => {
+    const s = started();
+    advance(s, 550, { policy: defaultPolicy, ctx: { checkInvariants: true } });
+    const ctx = initCtx(s);
+    expect(s.markets).toEqual(initMarkets(ctx));
+    expect(s.tech).toEqual(initTech(ctx));
+    expect(s.oversight).toEqual(initOversight(ctx));
+    expect(s.signals).toEqual(initSignals(ctx));
+    checkInvariants(s);
+  });
+
+  it('新随机流只往后加，已有流的种子不变', () => {
+    const old = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta'];
+    expect(STREAM_IDS.slice(0, old.length)).toEqual(old);
+    expect(STREAM_IDS).toContain('tech');
+    expect(STREAM_IDS).toContain('oversight');
+    const r = createStreams(99);
+    for (const id of old) expect(r[id as keyof typeof r]).toBe(deriveStreamSeed(99, id));
+  });
+
+  it('监督容量的默认值：创始人 3 格 + Neuralink 起始等级的加成', () => {
+    const s = createInitialState(1);
+    expect(oversightCapacity(s)).toBe(OVERSIGHT_FOUNDER_SLOTS + NEURALINK_OVERSIGHT_SLOTS_ADD[NEURALINK_START_LEVEL]);
+  });
+});
+
+describe('M3 地基：数据表', () => {
+  it('科技节点 id 唯一、前置存在、阶段三以后锁定、项目承载的节点不吃研究人力', () => {
+    const ids = new Set<string>();
+    for (const n of TECH_NODES) { expect(ids.has(n.id)).toBe(false); ids.add(n.id); }
+    for (const n of TECH_NODES) {
+      for (const p of n.prereqs) expect(ids.has(p), `${n.id} 的前置 ${p}`).toBe(true);
+      if (n.phase >= 3) expect(n.locked, n.id).toBe(true);
+      if (n.carrier.kind === 'project') expect(n.workPersonYears).toBe(0);
+    }
+  });
+
+  it('每种信号都有正的噪声和来源说明', () => {
+    for (const k of SIGNAL_KINDS) {
+      const n = SIGNAL_NOISE[k];
+      expect(Number.isFinite(n.logSd) && n.logSd > 0, k).toBe(true);
+      expect(n.source.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('调度员的业务域只允许日常操作，决策和融资不在其中', () => {
+    for (const d of DELEGATION_DOMAINS) {
+      expect(DOMAIN_POLICIES[d](createInitialState(1))).toEqual([]);
+      for (const t of ['answerDecision', 'answerForecast', 'raiseEquity', 'issueDebt', 'repayDebt', 'relatedPartyTransfer', 'setCapitalAllocation']) {
+        expect(DOMAIN_ACTION_TYPES[d]).not.toContain(t);
+      }
+    }
+  });
+});
+
+describe('M3 地基：效果键的读取点已经接好', () => {
+  it('改效果键的缓存，读取点跟着变（实现包 C 完成节点时就是这样生效的）', () => {
+    const s = started();
+    const turn = padTurnaroundDays(s), fail = starshipBaseFailureP(s), panel = currentSatTech(s).panelWPerKg;
+    s.tech.effects.padTurnaround = 0.5;
+    s.tech.effects.launchFailure = 0.25;
+    s.tech.effects.satPanelWPerKg = 2;
+    expect(padTurnaroundDays(s)).toBeCloseTo(turn * 0.5, 12);
+    expect(starshipBaseFailureP(s)).toBeCloseTo(fail * 0.25, 12);
+    expect(currentSatTech(s).panelWPerKg).toBeCloseTo(panel * 2, 9);
+  });
+});
+
+describe('M3 地基：存档 3 → 4 迁移', () => {
+  /** 把当前状态改回第 3 版的形状。 */
+  function toV3(s: GameState): string {
+    const o = JSON.parse(json(s)) as Record<string, any>;
+    o.schema = 3;
+    delete o.markets; delete o.tech; delete o.oversight; delete o.signals;
+    o.grok.tree = {};
+    delete o.rng.tech; delete o.rng.oversight;
+    for (const k of ['gwpUsdPerYear', 'gwpGrowthPerYear', 'robotStock', 'robotProductionPerYear', 'spacePowerW']) delete o.world.reading[k];
+    return JSON.stringify({ format: SAVE_FORMAT, schema: 3, state: o });
+  }
+
+  it('开局存档：迁移后与新开局逐键相同', () => {
+    const s = createInitialState(5);
+    const r = deserializeState(toV3(s));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.migratedFrom).toBe(3);
+      expect(r.state).toEqual(s);
+    }
+  });
+
+  it('玩了一段的存档：迁移后接着跑，与没存过档的那一局逐位相同', () => {
+    const s = started(11);
+    advance(s, 200, { policy: defaultPolicy });
+    const r = deserializeState(toV3(s));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const a = r.state, b = cloneState(s);
+    advance(a, 120, { policy: defaultPolicy });
+    advance(b, 120, { policy: defaultPolicy });
+    expect(a.day).toBe(b.day);
+    expect(JSON.parse(json(a))).toEqual(JSON.parse(json(b)));
+  });
+});
+
+describe('M3 地基：新行动', () => {
+  it('形状校验', () => {
+    const bad: unknown[] = [
+      { type: 'answerForecast', decisionId: 'd1', probability: 1.2 },
+      { type: 'setResearchSpend', usdPerYear: -1 },
+      { type: 'setResearchQueue', queue: 'grokDispatcher' },
+      { type: 'setResearchQueue', queue: Array.from({ length: 99 }, (_, i) => `n${i}`) },
+      { type: 'setDelegation', domain: 'finance', autonomy: 1 },
+      { type: 'setDelegation', domain: 'launchOps', autonomy: 4 },
+      { type: 'setOversightBudget', governanceUsdPerYear: 1, safetyUsdPerYear: -1 },
+      { type: 'setResearchThrottle', throttle: 1.5 },
+    ];
+    for (const a of bad) expect(validateShape(a)?.ok, JSON.stringify(a)).toBe(false);
+    expect(validateShape({ type: 'setDelegation', domain: 'launchOps', autonomy: 2 })).toBeNull();
+  });
+
+  it('研究队列：不认识、锁定、由项目承载的节点被拒绝；合法的写进队列', () => {
+    const s = createInitialState(1);
+    expect(applyAction(s, { type: 'setResearchQueue', queue: ['nope'] })).toMatchObject({ ok: false, code: 'notFound' });
+    expect(applyAction(s, { type: 'setResearchQueue', queue: ['lunarMassDriver'] })).toMatchObject({ ok: false, code: 'blocked' });
+    expect(applyAction(s, { type: 'setResearchQueue', queue: ['shipReflight'] })).toMatchObject({ ok: false, code: 'blocked' });
+    expect(applyAction(s, { type: 'setResearchQueue', queue: ['grokDispatcher'] }).ok).toBe(true);
+    expect(s.tech.queue).toEqual(['grokDispatcher']);
+  });
+
+  it('委托：没解锁调度员时拒绝；解锁后委托生效，第 0 步按间隔记下代做日（域函数还是空的）', () => {
+    const s = started();
+    const a: Action = { type: 'setDelegation', domain: 'launchOps', autonomy: 2 };
+    expect(applyAction(s, a)).toMatchObject({ ok: false, code: 'blocked' });
+    s.tech.flags.dispatcher = true;
+    expect(applyAction(s, { type: 'setDelegation', domain: 'autoResearch', autonomy: 1 })).toMatchObject({ ok: false, code: 'blocked' });
+    expect(applyAction(s, a).ok).toBe(true);
+    expect(s.oversight.delegations.launchOps.sinceDay).toBe(s.day);
+    while (s.day % 7 !== 0) advance(s, 1, { policy: answerDefaultsPolicy });
+    const before = json(s);
+    advance(s, 1, { policy: answerDefaultsPolicy });
+    expect(s.oversight.delegations.launchOps.lastRunDay).toBe(s.day - 1);
+    expect(before).not.toBe(json(s));
+    expect(applyAction(s, { type: 'setDelegation', domain: 'launchOps', autonomy: 0 }).ok).toBe(true);
+    expect(s.oversight.delegations.launchOps.sinceDay).toBeNull();
+  });
+
+  it('监督预算、自动研究限速、研究支出：存进对应切片', () => {
+    const s = createInitialState(1);
+    expect(applyAction(s, { type: 'setOversightBudget', governanceUsdPerYear: 1e9, safetyUsdPerYear: 2e9 }).ok).toBe(true);
+    expect(applyAction(s, { type: 'setResearchThrottle', throttle: 0.5 }).ok).toBe(true);
+    expect(applyAction(s, { type: 'setResearchSpend', usdPerYear: 7e9 }).ok).toBe(true);
+    expect([s.oversight.governanceUsdPerYear, s.oversight.safetyUsdPerYear, s.oversight.researchThrottle, s.grok.researchUsdPerYear]).toEqual([1e9, 2e9, 0.5, 7e9]);
+  });
+
+  it('年终预测题：answerForecast 记下概率并关闭决策；没有预测题时拒绝', () => {
+    const s = started();
+    expect(applyAction(s, { type: 'answerForecast', decisionId: 'd1', probability: 0.3 })).toMatchObject({ ok: false, code: 'noDecision' });
+    const q: ForecastQuestion = { id: 'q1', key: 'demo', text: '示例题', askedDay: s.day, deadlineT: 2030, decisionId: null, p: null, resolved: false, outcome: null, resolvedDay: null };
+    s.signals.questions.push(q);
+    const id = openDecision(s, makeForecastDecision(s, q));
+    expect(applyAction(s, { type: 'answerForecast', decisionId: id, probability: 0.3 }).ok).toBe(true);
+    expect(s.signals.questions[0].p).toBe(0.3);
+    expect(s.events.pending).toBeNull();
+  });
+});
+
+describe('M3 地基：新决策类型', () => {
+  it('四种新决策都有处理函数，默认选项能被接受', () => {
+    const kinds: DecisionKind[] = ['forecastQuestion', 'regulatory', 'worldMilestone', 'alignmentIncident'];
+    for (const k of kinds) expect(typeof DECISION_HANDLERS[k]).toBe('function');
+    const s = started();
+    const q: ForecastQuestion = { id: 'q1', key: 'demo', text: '示例题', askedDay: s.day, deadlineT: 2030, decisionId: null, p: 0.4, resolved: false, outcome: null, resolvedDay: null };
+    s.signals.questions.push(q);
+    for (const draft of [makeForecastDecision(s, q), makeRegulatoryDecision(s), makeWorldMilestoneDecision(s, 'AR'), makeAlignmentIncidentDecision(s)]) {
+      const id = openDecision(s, draft);
+      expect(applyAction(s, { type: 'answerDecision', decisionId: id, optionId: draft.defaultOptionId }).ok, draft.kind).toBe(true);
+    }
+    expect(s.signals.questions[0].p).toBeNull(); // “不作答”
+    expect(s.events.pending).toBeNull();
+  });
+});
+
+describe('M3 地基：离线推进', () => {
+  it('现实时间按 ×1 流速折成游戏日', () => {
+    expect(offlineDaysFor(60_000)).toBeCloseTo(BASE_DAYS_PER_MINUTE, 12);
+    expect(offlineDaysFor(-5)).toBe(0);
+  });
+
+  it('离线推进到下一个决策事件，与在线跑到同一时刻逐位相同', () => {
+    const online = started(21), offline = cloneState(online);
+    const rep = advanceOffline(offline, msForDays(OFFLINE_MAX_DAYS));
+    const r = advance(online, rep.daysRequested);
+    expect(rep.stoppedBy).toBe(r.stoppedBy);
+    expect(rep.daysStepped).toBe(r.daysStepped);
+    expect(json(offline)).toBe(json(online));
+    // 季度董事会在第 91 天，所以三个月的离线一定在决策处停下
+    expect(rep.stoppedBy).toBe('decision');
+    expect(rep.pendingDecisionId).toBe(offline.events.pending?.id);
+    expect(rep.toDay - rep.fromDay).toBe(rep.daysStepped);
+  });
+
+  it('不到上限、没有决策时补完并退还零头；离线太短不推进；有待决决策时不推进', () => {
+    // 找一段至少 36 天没有决策的时间（在线试跑），离线补 35 天（约 70 秒，超过 OFFLINE_MIN_MS）
+    const s = started(22);
+    for (;;) {
+      const probe = cloneState(s);
+      if (advance(probe, 36).daysStepped >= 36) break;
+      advance(s, 1, { policy: answerDefaultsPolicy }); // 往后挪一天（顺手答掉待决的决策）再试
+    }
+    const rep = advanceOffline(s, msForDays(35));
+    expect(rep.stoppedBy).toBe('days');
+    expect(rep.daysStepped).toBe(35);
+    expect(rep.leftoverMs).toBeGreaterThan(0);
+    const short = advanceOffline(s, 1000);
+    expect(short.stoppedBy).toBe('none');
+    const t = createInitialState(1); // 合并决策待决
+    const blocked = advanceOffline(t, msForDays(30));
+    expect(blocked.daysStepped).toBe(0);
+    expect(blocked.stoppedBy).toBe('decision');
+  });
+
+  it('超过 3 个月的离线被截断', () => {
+    const s = started(23);
+    const rep = advanceOffline(s, msForDays(1000));
+    expect(rep.capped).toBe(true);
+    expect(rep.daysRequested).toBe(OFFLINE_MAX_DAYS);
+    expect(rep.daysStepped).toBeLessThanOrEqual(OFFLINE_MAX_DAYS);
+  });
+});
+
+describe('M3 地基：每日顺序', () => {
+  it('stepDayInPlace 仍是确定性的：同一状态推进两次结果相同', () => {
+    const a = started(31), b = cloneState(a);
+    for (let i = 0; i < 30; i++) { if (a.events.pending) break; stepDayInPlace(a); stepDayInPlace(b); }
+    expect(json(a)).toBe(json(b));
+  });
+});

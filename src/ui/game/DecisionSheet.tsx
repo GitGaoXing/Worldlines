@@ -10,6 +10,7 @@ import { gameStore, useGame } from './session';
 
 const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
   merger: '合并', board: '季度董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
+  forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
 };
 
 export function DecisionSheet() {

@@ -1,4 +1,4 @@
-// research.ts — 玩家 Grok 相对前沿的位置（M2）；科技树（M3）。
+// research.ts — 玩家 Grok 相对前沿的位置（M2）。科技树在 tech.ts（M3），研究线的钱仍由本模块统一花。
 //
 // 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading（前沿的算力与软件效率、研究提速）、world.params
 // （aL、aX、r、rhoHist、Smax、aR0、G_AR）。随机流：'grokBonus'（再训一轮的额外收获）。
@@ -29,7 +29,9 @@
 //     m_L(G)：世界层同一条式子 world.researchLaborMultiplier(params, G_p, lnL_h)（研究自动化之前是 1 / (1 − a_R)，之后受
 //     Amdahl 上限和 AI 研究员供给限制），按玩家自己的 G_p 取值，并且不超过前沿当前的 m_L（= researchSpeedup^(1/α_L)）。
 //     研究支出：每天 trySpend(spacex, researchUsdPerYear / 364, 'research')，钱不够就按实际花到的算。起点研究支出
-//     GROK_RESEARCH_USD_PER_YEAR_START（设定值）。研究支出为 0 时没有自己的研究，只剩扩散。
+//     GROK_RESEARCH_USD_PER_YEAR_START（设定值）；玩家用 setResearchSpend 改（M3）。研究支出为 0 时没有自己的研究，只剩扩散。
+//     M3：tech.ts 把同一笔 researchFundedPerYear 折算成科技树的研发人力（同一批人，不拆分）。
+//     扩散速度乘 techEffect(s, 'grokDiffusion')（科技，默认 1）。
 // - 已发布与训练中：G 是训练中的能力（每天更新，tick 每周把它传给世界层）；Grel 是已发布版本的能力，服务定价（compute）读它。
 //   模型发布决策（events 按 MODEL_RELEASE_INTERVAL_DAYS 排程）：现在发布 → Grel = G；再训一轮 → GROK_EXTRA_TRAIN_DAYS 天后
 //   自动发布，额外多走一步软件效率（GROK_EXTRA_TRAIN_BONUS_OOM 区间里均匀抽，'grokBonus' 流），期间服务按旧版本定价。
@@ -47,8 +49,9 @@ import { trySpend } from './economy';
 import { logEvent } from './events';
 import { uniform } from './random';
 import { researchLaborMultiplier } from './world';
+import { techEffect } from './tech';
 import type { Decision, DecisionDraft } from './events';
-import type { ActionResult } from './actions';
+import type { ActionResult, ResearchAction } from './actions';
 import type { GameState, InitContext } from './state';
 
 export interface GrokState {
@@ -78,8 +81,6 @@ export interface GrokState {
   releaseDueDay: number | null;
   /** 【隐藏到发布】再训一轮的额外软件效率，OOM。 */
   releaseBonusOOM: number;
-  /** M3：科技树节点进度（节点 id → 已完成工作量）。M2 为空对象。 */
-  tree: Record<string, number>;
 }
 
 /** 开局差距里软件部分、算力部分，OOM（正数）。 */
@@ -93,7 +94,7 @@ export function initGrok(ctx: InitContext): GrokState {
   return {
     G: G0, Grel: G0, G0, lnSp: 0, lnQp: 0, Cp0Flops: 0, trainFlopsSmooth: 0,
     researchUsdPerYear: GROK_RESEARCH_USD_PER_YEAR_START, researchFundedPerYear: 0,
-    isFrontier: false, overtakeDay: null, lastReleaseDay: 0, releaseDueDay: null, releaseBonusOOM: 0, tree: {},
+    isFrontier: false, overtakeDay: null, lastReleaseDay: 0, releaseDueDay: null, releaseBonusOOM: 0,
   };
 }
 
@@ -216,7 +217,7 @@ export function stepResearch(s: GameState): void {
 
   // ---- 扩散（只在落后时；精确松弛，不会越过前沿）
   const lag = rd.softwareOOM * LN10 - lnSpAbs(g);
-  if (lag > 0) g.lnSp += lag * (1 - Math.exp(-DIFFUSION_LAMBDA * dt));
+  if (lag > 0) g.lnSp += lag * (1 - Math.exp(-DIFFUSION_LAMBDA * techEffect(s, 'grokDiffusion') * dt));
 
   // ---- 能力
   g.G = grokGFromInputs(g, g.trainFlopsSmooth);
@@ -286,4 +287,10 @@ export function resolveResearchDecision(s: GameState, _d: Decision, optionId: st
     default:
       return { ok: false, code: 'invalid', message: '没有这个选项' };
   }
+}
+
+/** setResearchSpend：研究线的年支出目标（M3）。实际花到多少还受资本计划的研究线额度和现金限制。 */
+export function handleResearchAction(s: GameState, a: ResearchAction): ActionResult {
+  s.grok.researchUsdPerYear = a.usdPerYear;
+  return { ok: true };
 }

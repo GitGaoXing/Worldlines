@@ -47,6 +47,7 @@ import { lognormalRange } from './random';
 import { earn, entityDebtRate, formatUsdZh, lenderAddBack, mergePools, ocfPerYear, startBase, trySpend } from './economy';
 import { adjustCredibility, startExpensedBurnPerYear } from './projects';
 import { starshipStartFlightSpendPerYear } from './launch';
+import { techEffect } from './tech';
 import type { ActionResult, CompanyAction } from './actions';
 import type { GameState, InitContext } from './state';
 
@@ -460,7 +461,7 @@ export function stepCompanies(s: GameState): void {
   const kg = s.launch.cum.deliveredKg.starlink;
   if (kg > st.lastDeliveredKg) { const n = (kg - st.lastDeliveredKg) / starlinkSatelliteMassKg(); st.satellites += n; st.v3Satellites += n; st.lastDeliveredKg = kg; }
   const sp = starlinkGrowthParams();
-  let subs = starlinkSubscriberStep(st.subscribers, starlinkCapacityBps(st), sp, 1 / D);
+  let subs = starlinkSubscriberStep(st.subscribers, starlinkCapacityBps(st) * techEffect(s, 'starlinkCapacity'), sp, 1 / D);
   const tgt = c.targets.starlinkSubscribers;
   if (tgt !== null && subs > st.subscribers) { const cap = tgt > st.subscribers ? tgt : st.subscribers; if (subs > cap) subs = cap; }
   st.subscribers = subs;

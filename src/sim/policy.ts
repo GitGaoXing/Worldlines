@@ -22,6 +22,15 @@
 //
 // 【不做的事】不做公开承诺（项目节点只在关键项目上选“加急”）；不调算力三分（开局的服务 / 训练各半）；
 // 不设经营单元目标；不做关联交易（合并前两家各花各的）。
+//
+// 【M3：按业务域拆分（留给后面的实现包）】调度员（dispatcher.ts，每日步进的第 0 步）替玩家委托出去的业务域做日常操作，
+// 用的是 DOMAIN_POLICIES[域](s)：一个只管这个域的纯函数，返回的行动类型必须在 oversight.DOMAIN_ACTION_TYPES[域] 里
+// （dispatcher 会丢掉其余的）。对应关系：
+//   launchOps → 上面第 2 项的发射计划；production → 第 3 项的质量配比与年产目标、第 5 项的芯片订单；
+//   computeAlloc → 算力三分（默认策略现在不调，拆分时补一个按服务边际收入 vs 训练的规则）；buildout → 第 4 项的立项与资金档；
+//   autoResearch → 选研究节点（setResearchQueue，M3 新增）。融资（第 6 项）和决策回答（第 1 项）永远归玩家，不是业务域。
+// 拆分的做法：把 launchAndSatellites / projects / chipOrders 等改写成各域的函数，defaultPolicy 依次调用它们再加上决策与融资，
+// 这样自动玩家的行为不变（tests/pacing.test.ts 守着），调度员和自动玩家用的是同一套规则。地基里各域函数都返回空数组。
 
 import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
@@ -45,6 +54,7 @@ import { padFaaCap, padTurnaroundDays, starshipFlightsPerYearCap } from './launc
 import { currentSatTech, satSpec, specEffectiveW, type SatDesign } from './orbital';
 import type { Project } from './projects';
 import type { GameState } from './state';
+import type { DelegationDomain } from './oversight';
 
 export type Policy = (s: Readonly<GameState>) => Action[];
 
@@ -357,3 +367,22 @@ export const defaultPolicy: Policy = (s0) => {
 export function policyCashTight(s: GameState): boolean {
   return makeView(s).cashTight;
 }
+
+// ============================================================================
+// M3：按业务域拆出的日常操作（调度员用；见文件头）
+// ============================================================================
+
+/** 一个业务域的日常操作：纯函数，只读状态，只返回这个域允许的行动类型。 */
+export type DomainPolicy = (s: Readonly<GameState>) => Action[];
+
+/** 不做任何事的域函数（地基里各域的占位）。 */
+const noDomainActions: DomainPolicy = () => [];
+
+/** 各业务域的日常操作。【桩】地基里全部返回空数组；拆分 policy 的实现包把上面的日常操作搬进来。 */
+export const DOMAIN_POLICIES: Readonly<Record<DelegationDomain, DomainPolicy>> = {
+  launchOps: noDomainActions,
+  production: noDomainActions,
+  computeAlloc: noDomainActions,
+  buildout: noDomainActions,
+  autoResearch: noDomainActions,
+};

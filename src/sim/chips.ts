@@ -35,6 +35,7 @@ import {
 import { START } from '../data/start2027';
 import { creditRelatedSupply, spendable, trySpend } from './economy';
 import { logEvent } from './events';
+import { techEffect } from './tech';
 import { makePressure, type Pressure } from './ids';
 import type { ActionResult, ChipsAction } from './actions';
 import type { GameState, InitContext } from './state';
@@ -214,7 +215,7 @@ function satChipW(s: GameState): number {
 export function stepChips(s: GameState): void {
   const c = s.chips;
   c.deliveredTodayW = 0;
-  c.flopsPerJ = START.engineering.chipEfficiencyH100.value * Math.pow(10, s.world.state.eff);
+  c.flopsPerJ = START.engineering.chipEfficiencyH100.value * Math.pow(10, s.world.state.eff) * techEffect(s, 'chipEfficiency');
   c.quotaWPerYear = chipQuotaAt(s.day);
 
   // ---- Terafab 投产与良率

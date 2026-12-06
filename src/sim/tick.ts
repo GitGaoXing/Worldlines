@@ -4,6 +4,7 @@
 //
 // 【每日固定模块顺序】（不要调换；新模块只能插在文档写明的位置，并更新这张表）
 //   （一天开始前：玩家的行动 applyAction；它们记的流水进这一天、这一期——前一天的 stepEconomy 末尾已经收过账）
+//    0  dispatcher.stepDispatcher （M3）调度员：已委托的业务域到了询问日，用 policy 的域函数拿行动并 applyAction（不进回放日志）
 //    1  events.stepEvents        排程：董事会、租约到期、世界线事件、模型发布 → 可能开决策
 //    2  companies.stepCompanies   汽车/储能/Robotaxi、Starlink、Optimus、Neuralink、Boring 的经营现金流；合并审查期
 //    3  projects.stepProjects     拨款、推进、完工（写 completedToday）、承诺到期 → 信誉
@@ -11,12 +12,16 @@
 //    5  ground.stepGround         并网排队、新机房、装芯片
 //    6  launch.stepLaunch         飞行、复用、加注；写 launch.today（读昨天收盘的 orbital.manifest）
 //    7  orbital.stepOrbital       入轨记账、退化、造星进 manifest
-//    8  compute.stepCompute       算力合计与三分、租金、服务收入
-//    9  research.stepResearch     Grok：训练算力 → G_p、扩散、反超
+//    8  compute.stepCompute       算力合计与三分、租金、服务收入（M3 起服务收入移交 markets）
+//    8b markets.stepMarkets       （M3）六个市场的上限、玩家可卖份额、服务收入
+//    9  research.stepResearch     Grok：研究支出、训练算力 → G_p、扩散、反超
+//    9b tech.stepTech             （M3）科技树：研发人力 → 研究速度 → 节点进度；节点完成时重算效果键
+//    9c oversight.stepOversight   （M3）监督容量、占用、对齐风险 → 可能开对齐事故决策；治理与安全研究的支出
 //   10  economy.stepEconomy       利息、融资、关联交易、市值、资金压力；最后收账：清当天账，下一天是月初/季初/年初时滚账
 //                                 （年初清零关联交易的年度累计）
 //   11  phases.stepPhases         阶段门槛
 //   12  （每 7 天）世界层 stepWorldInPlace，WorldExo 带上玩家的在轨算力和 Grok 的 G
+//   12b signals.stepSignals       （M3）季度边界那天生成带噪声的读数（读的是刚更新的 world.reading）；年末那天开预测题决策
 //   13  day += 1；history.recordHistory；（可选）invariants.checkInvariants
 //
 // 一天内开出的决策不会打断当天剩下的模块；它阻塞的是下一天的开始（stepDayInPlace 在 pending 时拒绝推进）。
@@ -37,6 +42,11 @@ import { stepLaunch } from './launch';
 import { stepOrbital } from './orbital';
 import { stepCompute } from './compute';
 import { stepResearch } from './research';
+import { stepMarkets } from './markets';
+import { stepTech } from './tech';
+import { stepOversight } from './oversight';
+import { stepSignals } from './signals';
+import { stepDispatcher } from './dispatcher';
 import { stepPhases } from './phases';
 import { recordHistory } from './history';
 import { checkInvariants } from './invariants';
@@ -76,6 +86,7 @@ function stepWorldWeek(s: GameState, ctx: StepContext): void {
 /** 原地推进一天。有待决决策时抛 TimeBlockedError（时间不走）。 */
 export function stepDayInPlace(s: GameState, ctx: StepContext = DEFAULT_STEP_CONTEXT): void {
   if (s.events.pending !== null) throw new TimeBlockedError(s.events.pending.id);
+  stepDispatcher(s);
   stepEvents(s);
   stepCompanies(s);
   stepProjects(s);
@@ -84,10 +95,14 @@ export function stepDayInPlace(s: GameState, ctx: StepContext = DEFAULT_STEP_CON
   stepLaunch(s);
   stepOrbital(s);
   stepCompute(s);
+  stepMarkets(s);
   stepResearch(s);
+  stepTech(s);
+  stepOversight(s);
   stepEconomy(s);
   stepPhases(s);
   if (isWorldStepDay(s.day)) stepWorldWeek(s, ctx);
+  stepSignals(s);
   s.day++;
   s.stats.daysStepped++;
   recordHistory(s);
@@ -131,7 +146,7 @@ const MAX_POLICY_ROUNDS_PER_DAY = 16;
 
 /**
  * 原地快进最多 days 天。每天开始时：若有待决决策或到了询问日，询问策略并应用它返回的行动（成功的记进 log）；
- * 若仍有待决决策则停下（stoppedBy = 'decision'）。自动玩家、离线推进（M3：到下一个需要拍板的事件为止）都用它。
+ * 若仍有待决决策则停下（stoppedBy = 'decision'）。自动玩家、离线推进（src/save/offline.ts：不给策略，到下一个需要拍板的事件为止）都用它。
  * 策略返回的行动被拒绝时：决策回答被拒绝 → 停下（'policyError'）；其他行动被拒绝 → 忽略，继续。
  */
 export function advance(s: GameState, days: number, opts: AdvanceOptions = {}): AdvanceResult {

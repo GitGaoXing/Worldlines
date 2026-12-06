@@ -30,6 +30,9 @@
 //     （随认知类工作的已实现份额和世界产出增长；离前沿越近越高）
 //   实际收入 revenuePerYear = min(市场上限, 服务能力收入) —— 不变量 revenue ≤ cap 由构造保证。
 // - metrics.trainFlops 给 research.ts 算 G_p。
+//
+// 【M3 交接】服务收入（上面这一段和 compute.serve、earn 'grokServe'）由 markets.ts（实现包 A）接管：本模块保留算力三分的所有权和
+// metrics.serveFlops，交接方式见 markets.ts 的文件头。交接之前这里的逻辑不动。
 
 import {
   DAYS_PER_YEAR, GROK_TRAIN_SHARE_START, LEASE_DECISION_LEAD_DAYS, LEASE_RAISE_ACCEPT_MAX, LEASE_RAISE_ELASTICITY,

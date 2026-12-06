@@ -497,6 +497,8 @@ export interface WorldObservation {
   robotProduction: number;
   /** 一年平滑的 GWP 增速，nat/年。 */
   gwpGrowth: number;
+  /** GWP 相对起点的自然对数（状态里的当前值，纯读数；游戏层的市场上限用）。 */
+  lnY: number;
   /** 太空功率，W（未启动为 0）。 */
   spacePowerW: number;
   /** 本周电力建设速度是否封顶了算力增长。 */
@@ -526,6 +528,7 @@ export function observeWorld(s: WorldState, p: WorldParams, exo?: WorldExo, opts
     nRob: d.nRob,
     robotProduction: d.prod,
     gwpGrowth: d.gYsm,
+    lnY: s.lnY,
     spacePowerW: s.lnPspace === 0 ? 0 : SPACE_SEED_W * Math.exp(s.lnPspace),
     powerCapBinds: d.capBinds,
   };

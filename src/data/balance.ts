@@ -575,3 +575,77 @@ export const POLICY_RELEASE_MIN_STEP_OOM = 0.1;
 export const POLICY_RUSH_CRITICAL = true;
 /** 发射异常：发射不卡时选“彻底整改”，但飞行经验（飞行数 + 整改换来的等效飞行数）超过这个数以后收益太小，改回常规调查。 */
 export const POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS = 100;
+
+// ============================================================================
+// M3 各实现包的常数（每个包只往自己的小节里加；用 Edit 小范围追加，不要整文件重写）
+// 地基只放定契约时就需要的常数；标“初值”的数由对应实现包校准。
+// ============================================================================
+
+// ---- M3-A：六个市场（markets.ts）----
+
+/**
+ * 认知四类的“可卖份额”：玩家在第 j 类能卖的份额 = c_j(G_p)（世界层同一条 c_j 式子按玩家的 G 取值）
+ * 超过这个门槛的部分才算数（低于门槛时质量不够，客户不买）。初值，实现包 A 校准。
+ */
+export const MARKET_SALEABLE_FLOOR = 0;
+/** 服务价格相对被替代的人工工资的比例（市场上限 = 工资总额 × 已实现替代率 × 这个比例）。初值，实现包 A 用起点服务收入校准。 */
+export const MARKET_PRICE_SHARE_OF_WAGE = 0.1;
+/** 市场列表在 UI 和日志里的顺序同 priors.CATS；体力两类的销售渠道（M4 才接产量）。 */
+export const MARKET_PHYS_CHANNELS = { physStructured: 'optimus', physUnstructured: 'cybercab' } as const;
+
+// ---- M3-B：信号面板与年终预测题（signals.ts、forecast/signalPanel.ts）----
+// 读数的噪声大小是现实参数，不在这里，见 data/observations.ts 的 SIGNAL_NOISE。
+
+/** 读数间隔，游戏日（每季度一组）。 */
+export const SIGNAL_INTERVAL_DAYS = DAYS_PER_QUARTER;
+/** 状态里最多保留多少组读数（最旧的丢掉）。64 组 = 16 年。 */
+export const SIGNAL_LOG_CAP = 64;
+/** 状态里最多保留多少道预测题（已结算的最旧的先丢）。 */
+export const FORECAST_QUESTION_CAP = 64;
+/** 信号面板的候选世界线条数（forecast/signalPanel.ts）。 */
+export const SIGNAL_PANEL_CANDIDATES = 400;
+/** 信号面板显示的可信区间（下、上分位数）。 */
+export const SIGNAL_PANEL_INTERVAL: readonly [number, number] = [0.1, 0.9];
+
+// ---- M3-C：科技树（tech.ts、data/tech.ts）----
+
+/**
+ * 研发人力的折算：花在研究线上的钱 ÷ 这个数 = 研发人力（人年/年）。设定值：前沿实验室一名研究员的全口径年成本
+ * （薪酬、股权、办公与差旅），START 里没有人均成本，取 100 万美元/人年（与公开报道的顶级 AI 研究员薪酬量级一致，未核实）。
+ * 起点研究支出 GROK_RESEARCH_USD_PER_YEAR_START = 50 亿美元/年 → 5,000 人年/年。
+ */
+export const TECH_USD_PER_RESEARCHER_YEAR = 1e6;
+/** 研究队列最多几个节点。 */
+export const TECH_QUEUE_MAX = 8;
+
+// ---- M3-D：监督容量、对齐风险与调度员（oversight.ts、dispatcher.ts）----
+
+/** 创始人的注意力：固定的监督容量，格（PLAN「监督容量」）。 */
+export const OVERSIGHT_FOUNDER_SLOTS = 3;
+/** Neuralink 各等级（下标 0–4）给监督容量加的格数，和乘的倍数（PLAN 表：1 级 +1，2 级 +2，3 级 ×10）。 */
+export const NEURALINK_OVERSIGHT_SLOTS_ADD: readonly number[] = [0, 1, 2, 2, 2];
+export const NEURALINK_OVERSIGHT_MULT: readonly number[] = [1, 1, 1, 10, 10];
+/** Neuralink 各等级的信号噪声倍数（2 级起减半）。 */
+export const NEURALINK_SIGNAL_NOISE_FACTOR: readonly number[] = [1, 1, 0.5, 0.5, 0.5];
+/** 调度员的自主程度（0 = 不委托，1 = 建议后执行，2 = 常规自主，3 = 完全自主）各占几格监督容量（每个业务域）。初值，实现包 D 校准。 */
+export const DELEGATION_SLOTS_BY_AUTONOMY: readonly number[] = [0, 0.5, 1, 2];
+/** 调度员每隔多少个游戏日替已委托的业务域做一次日常操作（与默认策略的询问间隔相同）。 */
+export const DISPATCHER_INTERVAL_DAYS = POLICY_INTERVAL_DAYS;
+/** 对齐风险达到这个值开始出现对齐事故（决策事件）；到 ALIGNMENT_LOSS_RISK 进入失控。 */
+export const ALIGNMENT_INCIDENT_RISK = 0.5;
+export const ALIGNMENT_LOSS_RISK = 1;
+/** 每一格无人看管的自动化每周增加的对齐风险。初值，实现包 D 校准。 */
+export const ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK = 0.002;
+/** 每 10 亿美元/年的安全研究每周降低的对齐风险。初值，实现包 D 校准。 */
+export const ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK = 0.001;
+/** 治理团队：每 10 亿美元/年加几格监督容量。初值，实现包 D 校准。 */
+export const GOVERNANCE_SLOTS_PER_BUSD_YEAR = 0.5;
+
+// ---- M3-E：事件与离线推进（events.ts、save/offline.ts）----
+
+/** 离线推进的上限，游戏日（PLAN「UI/UX · 离线推进」：日历 3 个月；阶段四以后放宽，M5 再定）。 */
+export const OFFLINE_MAX_DAYS = 91;
+/** 离线推进按哪一档流速折算现实时间（PLAN：按 ×1）。 */
+export const OFFLINE_SPEED_MULTIPLIER = 1;
+/** 离线少于这么多现实毫秒不推进（切个标签页回来不弹离线报告）。初值，实现包 E 定。 */
+export const OFFLINE_MIN_MS = 60_000;
