@@ -9,7 +9,7 @@ import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
 // ============================================================================
 
 /** 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。 */
-export const MODEL_VERSION = 'v1.1';
+export const MODEL_VERSION = 'v1.2';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -144,9 +144,13 @@ export const PRIORS: readonly PriorSpec[] = [
   // v1.1：0.4–0.8 → 0.6–0.9（人力放大 1/(1−a_R0) = 2.5–10 倍，中位 4 倍）。依据是前沿实验室自己的数：METR 2026-11 对 Anthropic 的评估
   // （能力进展速度是 2025-10 之前的 1.9 倍，95% 区间 1.5–2.8，其中约八成归因于 AI）、Anthropic 披露合并的代码八成以上由 Claude 写、
   // 人均合并代码量约为 2024 年的 8 倍、员工自评中位约 4 倍；Google 披露约 75% 的新代码由 AI 生成；OpenAI 每个人类工作日对应 3.1 个 agent 工作日。
-  // 这些数多数是二手转述或自评（偏高的方向），所以区间下沿仍留在 0.6。中位 0.75 时起点的软件进步提速 4^0.4 ≈ 1.74 倍，
-  // 时间跨度翻倍约 115 天，与 2026 年的四个读数（105、107、110、116 天）一致；v1 的中位给 133 天，偏慢。
-  { key: 'aR0', kind: 'uniform', min: 0.6, max: 0.9, unit: '份额', label: '起点已自动化的研究任务', tier: 'B' },
+  // v1.2（R-22）：这批证据口径不齐，等级从 B 降到 C，下沿放宽到 0.5。METR 的 1.9 倍量的是能力指数的斜率，不是 m_L0^α_L 本身；
+  // 代码份额（八成以上由 Claude 写）不等于研究任务份额；员工自评中位约 4 倍本身就是主观估计。两头都取极端——METR 口径的下端
+  // （1.9 倍的 95% 区间下沿 1.5）配 α_L 先验的上端（0.65）——反推 m_L0 = 1.5^(1/0.65) ≈ 1.87，a_R0 ≈ 1 − 1/1.87 ≈ 0.46；下沿取 0.5。
+  // 上沿仍是 0.9（前沿实验室自己披露的数仍支持高位）。
+  // 中位 0.70 时起点的软件进步提速 3.33^0.4 ≈ 1.62 倍，参考线起点的时间跨度翻倍约 121 天（v1.1 的中位 0.75 约 117 天，v1 约 133 天；
+  // 2026 年的四个读数是 105、107、110、116 天）。
+  { key: 'aR0', kind: 'uniform', min: 0.5, max: 0.9, unit: '份额', label: '起点已自动化的研究任务', tier: 'C' },
   { key: 'nu', kind: 'lognormal', median: 1000, p5: 30, p95: 30000, unit: '× 人类研究队伍', label: '到 AR 时 AI 研究员数量', tier: 'C' },
   { key: 'Smax', kind: 'normal', mean: 10, p5: 6, p95: 14, clampLo: 3, clampHi: 16, unit: 'OOM', label: '软件效率剩余空间', tier: 'C' },
   // ---- 算力、能效与电力
@@ -223,7 +227,7 @@ export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: 
 
 /** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
-  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.75, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };

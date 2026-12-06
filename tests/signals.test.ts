@@ -166,8 +166,8 @@ describe('信号面板', () => {
       if (q.winter) winter++;
     }
     aR0.sort((a, b) => a - b);
-    expect(aR0[Math.floor(0.25 * n)]).toBeCloseTo(0.675, 1);
-    expect(aR0[Math.floor(0.75 * n)]).toBeCloseTo(0.825, 1);
+    expect(aR0[Math.floor(0.25 * n)]).toBeCloseTo(0.6, 1);
+    expect(aR0[Math.floor(0.75 * n)]).toBeCloseTo(0.8, 1);
     expect(winter / n).toBeCloseTo(0.25, 1);
   });
 

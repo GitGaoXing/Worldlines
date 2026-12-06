@@ -80,7 +80,7 @@ export function sampleParams(rng, over = {}) {
     gS0: logn(rng, 0.5, 0.3, 0.8),                            // 没有 AI 助力时的软件效率进步，OOM/年
     aL: clamp(norm(rng, 0.4, 0.15, 0.65), 0.05, 0.9),         // 研究投入里人力的指数
     aX: clamp(norm(rng, 0.35, 0.1, 0.6), 0.05, 0.9),          // 研究投入里实验算力的指数
-    aR0: 0.6 + (0.9 - 0.6) * rng(),                                 // 起点已自动化的研究任务份额（v1.1：0.6–0.9，人力放大 2.5–10 倍；依据见 priors.ts）
+    aR0: 0.5 + (0.9 - 0.5) * rng(),                                 // 起点已自动化的研究任务份额（v1.2：0.5–0.9，证据等级降到 C；依据见 priors.ts）
     nu: logn(rng, 1000, 30, 30000),                           // 到 AR 时 AI 研究员数量，相对起点人类研究队伍的倍数
     Smax: clamp(norm(rng, 10, 6, 14), 3, 16),                 // 软件效率的剩余空间，OOM
     // 算力、能效与电力
@@ -117,7 +117,7 @@ export function sampleParams(rng, over = {}) {
 
 // 先验中位数组成的参考世界线，--trace 用
 export const MEDIAN = {
-  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.75, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };

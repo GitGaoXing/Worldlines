@@ -213,7 +213,7 @@ export const INDICATORS: Indicator[] = [
   {
     id: 'aR2027', label: '2027 年初已自动化的研究任务', unit: '份额', actual: A.researchAutomation2027, logSpace: false, kind: 'consistency',
     model: (l) => l.atEnd.aR,
-    note: '与 2027 先验 a_R0（v1.1：0.6–0.9；v1 是 0.4–0.8）比；“实际值”本身是先验，不是观测。',
+    note: '与 2027 先验 a_R0（v1.2：0.5–0.9；v1.1 是 0.6–0.9；v1 是 0.4–0.8）比；“实际值”本身是先验，不是观测。',
   },
   {
     id: 'aCog2027', label: '2027 年初认知类已在用份额', unit: '份额', actual: A.cognitiveInUse2027, logSpace: true, kind: 'consistency',
@@ -223,7 +223,7 @@ export const INDICATORS: Indicator[] = [
   {
     id: 'speedup2027', label: '2027 年初研究提速倍数', unit: '×', actual: A.researchSpeedup2027, logSpace: false, kind: 'consistency',
     model: (l) => l.atEnd.researchSpeedup,
-    note: '模型的 m_L^α_L，与 2027 先验隐含的起点提速倍数比（v1.1：中位 1.72，八成区间 1.29–2.60；v1 是 1.4，1.2–1.9）。',
+    note: '模型的 m_L^α_L，与 2027 先验隐含的起点提速倍数比（v1.2：中位 1.59，八成区间 1.23–2.44；v1.1 是 1.72，1.29–2.60；v1 是 1.4，1.2–1.9）。',
   },
   {
     // 实际值是第三方估计而不是观测 → reference，不计入退出码（M2 第二波说明 B.1）。
