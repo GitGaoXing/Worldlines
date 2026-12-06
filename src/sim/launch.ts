@@ -12,14 +12,18 @@
 //   损失飞船，停飞 STARSHIP_STAND_DOWN_DAYS，开 'launchAnomaly' 决策（events.openDecision）。成功：载荷入轨。
 // - 复用：复飞解锁（项目 starshipReflight 完工）之前每次飞行消耗一艘飞船；之后飞船回收再飞，flights 加一，
 //   maxShipReflights = 机队中 max(flights − 1)。这是阶段一门槛之一。
-// - 在轨加注：项目 orbitalRefueling 完工后，一次加注任务 = REFUEL_TANKER_FLIGHTS 次油船飞行 + 一次成功对接，
-//   refuelsDone 加一（阶段一门槛之一）。
+// - 在轨加注：项目 orbitalRefueling 完工后，一次加注任务占用 REFUEL_MISSION_FLIGHTS 次不带载荷的飞行（目标船 + 油船），
+//   都成功则 refuelsDone 加一（阶段一门槛之一）。
 // - 载荷：按 manifest 份额在“算力卫星 / Starlink”之间分配每次的 payloadKg；算力卫星只能装 orbital.manifest
 //   里已经造好的；装不满的余量给 Starlink。companies 排在 launch 前面（顺序 2），它应读 cum.deliveredKg.starlink 的增量
 //   （自己记上次读到多少），不要读 today（那时还是前一天的值）。
 // - 成本：每次飞行花 launchCostPerKg × payloadKg（physics.launchCostPerKg，复用次数取实际），trySpend(spacex, 'launchOps')。
-//   START 的三个锚点（1,000 / 60 / 15 美元/kg，推进剂 8）用一组常数没法同时拟合，见报告；建议用 10 次与 100 次的
-//   锚点定 c_vehicle/m 与（refurb + prop + ops）/m，再把 N = 1 时多出来的部分记为低节奏的固定成本摊销。
+//   成本构成（全部从 START 读，不另设常数）：整箭造价 V = starshipVehicleCost；每次翻修 = launchRefurbishFraction × V；
+//   每次推进剂 = launchCostPropellantFloor × starshipPayloadTarget（论文按 200 吨算每 kg 8 美元）；发射场的固定成本
+//   按每个发射台每年 F 计，F 由起点反推：(starshipCostPerFlight − V − 翻修 − 推进剂) × starshipFlightsPerYear，
+//   这样起点（不复用、1 个台、一年 6 飞、运力 100 吨）正好是 START 的每次约 1 亿美元、约 1,000 美元/kg。
+//   每次成本 = V / N + 翻修 + 推进剂 + F × 发射台数 / 年飞行次数；每 kg 成本 = 每次成本 / payloadKg。
+//   运力取论文的 200 吨、频次很高时，N = 1、10、100 给出约 462、58、17 美元/kg，对上论文的 460、≤60、<15（最后一个略高）。
 // - 压力 pressure：demand = 待发射质量折年 + 计划的 Starlink 质量，supply = 年发射能力 × payloadKg（kg/年）。
 // - setLaunchPlan 行动：校验 targetFlightsPerYear ≥ 0、manifest 份额之和为 1。
 

@@ -18,7 +18,7 @@ import { GROK_TRAIN_SHARE_START } from '../data/balance';
 import { START } from '../data/start2027';
 import { isoToDay } from './calendar';
 import type { ActionResult, ComputeAction } from './actions';
-import type { Decision } from './events';
+import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
 
 export interface Lease {
@@ -120,6 +120,24 @@ export function handleComputeAction(s: GameState, a: ComputeAction): ActionResul
   if (Math.abs(sum - 1) > 1e-6) return { ok: false, code: 'invalid', message: '出租、服务、训练三项之和必须是 100%' };
   s.compute.alloc = { lease: a.lease, serve: a.serve, train: a.train };
   return { ok: true };
+}
+
+/**
+ * 【STUB】租约到期的决策草稿（events.ts 在到期前 LEASE_DECISION_LEAD_DAYS 调用，再交给 events.openDecision）。
+ * 实现者：选项是续约、涨价（租户可能拒绝）、收回自用；ref 是租约 id；body 里写这份租约的月租和占用功率。
+ */
+export function makeLeaseExpiryDecision(_s: GameState, lease: Lease): DecisionDraft {
+  return {
+    kind: 'leaseExpiry',
+    title: `${lease.tenant} 的算力租约即将到期`,
+    body: '租约到期后，这部分算力可以续租，也可以收回自用。',
+    options: [
+      { id: 'renew', label: '续约', detail: '按现在的市场价续租。' },
+      { id: 'reclaim', label: '收回自用', detail: '算力回到自己手里，租金停止。' },
+    ],
+    defaultOptionId: 'renew',
+    ref: lease.id,
+  };
 }
 
 /** 【STUB】'leaseExpiry' 决策的处理（续约 / 涨价 / 收回自用）。 */

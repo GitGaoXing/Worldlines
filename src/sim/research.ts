@@ -22,7 +22,7 @@
 
 import { LN10 } from '../data/priors';
 import { START } from '../data/start2027';
-import type { Decision } from './events';
+import type { Decision, DecisionDraft } from './events';
 import type { ActionResult } from './actions';
 import type { GameState, InitContext } from './state';
 
@@ -84,6 +84,21 @@ export function gapMonths(s: GameState): number | null {
 /** 【STUB】每日 Grok 更新（tick 顺序 9）。现在什么都不做（G 保持起点值）。M2 应做的见文件头。 */
 export function stepResearch(_s: GameState): void {
   // 实现者：研究投入、扩散、G_p、反超。
+}
+
+/**
+ * 【STUB】模型发布的决策草稿（events.ts 按 MODEL_RELEASE_INTERVAL_DAYS 调用，再交给 events.openDecision）。
+ * 实现者：选项要有真实的取舍（例如现在发布、还是再训一轮换更大的一步），body 里写当前与前沿的差距。
+ */
+export function makeModelReleaseDecision(_s: GameState): DecisionDraft {
+  return {
+    kind: 'modelRelease',
+    title: 'Grok 新版本可以发布了',
+    body: '新一版模型训练完成。',
+    options: [{ id: 'release', label: '发布', detail: '把新版本推给用户。' }],
+    defaultOptionId: 'release',
+    ref: null,
+  };
 }
 
 /** 【STUB】'modelRelease' 决策的处理。 */

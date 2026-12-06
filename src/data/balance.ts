@@ -3,8 +3,7 @@
 // 硬规则 1：这里只放“调节奏用”的数。起点数据在 start2027.ts，世界线先验在 priors.ts，物理常数在 physics.ts。
 // 调节奏只改这个文件，不许动现实参数。每个常数写明含义和单位；数值是 M2 的第一版猜测，交给自动玩家调。
 //
-// 文件末尾有一节「PROVISIONAL_ENGINEERING」：那是本该进 start2027.ts、但数据表里还没有的工程数（缺口已报告），
-// 暂放这里以免散落成魔法数。研究任务补齐 START 之后把它们迁走，届时那一节删掉。不要用它们调节奏。
+// 工程数（芯片单价、散热板发射率、计算载荷比功率、自建电源造价等）都在 start2027.ts 里，带来源；没有来源的在那里标成设定值。
 
 // ============================================================================
 // 日历与流速
@@ -73,20 +72,18 @@ export const PACING_TOLERANCE = 0.25;
 // ============================================================================
 
 /**
- * 拖期系数的类别。分布的 90% 区间来自 START「“Elon 时间”」（mature = 硬件 2–4 倍，novel = Starship 入轨 7–14 倍，
- * autonomy = 自动驾驶 8 倍以上），在 projects.ts 里读取；这里只放分布形状和下限这类游戏性设定。
- * 'routine' 是成熟工程（盖机房、建发射台），START 没有对应数据，取游戏性设定。
+ * 拖期系数的类别。分布的 90% 区间来自 START「“Elon 时间”」（mature = 硬件 2–4 倍，novel = Starship 入轨 7–14 倍），
+ * 在 projects.ts 里读取，不打折。'routine' 是做过的事再做一遍（盖机房、第二个发射台、产线扩产），START 没有对应数据，
+ * 取游戏性设定。可重复的模板第一次按模板自己的类别抽，之后一律按 routine。
+ *
+ * 游戏里的“计划工期”就是公开承诺的那个日期（Elon 时间的分母），所以它本身偏乐观；调节奏改各模板的 plannedDays，
+ * 不改拖期分布。
  */
 export type SlipClass = 'routine' | 'mature' | 'novel';
 /** routine 类拖期系数的 90% 区间（游戏性设定）。 */
 export const SLIP_ROUTINE_RANGE: readonly [number, number] = [1.1, 1.8];
 /** 拖期系数的下限（不会比计划更快）。 */
 export const SLIP_FLOOR = 1.0;
-/**
- * 每类项目的计划工期再乘的“公开计划折算”：START 的 Elon 时间是“实际 / 公开承诺”，而游戏里显示的计划工期
- * 已经是内部计划；这个系数把拖期压到游戏能玩的范围（1 = 照搬 Elon 时间）。调节奏用。
- */
-export const SLIP_SCALE: Readonly<Record<SlipClass, number>> = { routine: 1, mature: 0.6, novel: 0.35 };
 /** 进度过半之后，公开的工期区间才明显收窄（PLAN「区间收窄」）。 */
 export const ETA_NARROW_AFTER_PROGRESS = 0.5;
 
@@ -132,9 +129,13 @@ export type ProjectTemplateId =
   | 'satelliteLine'      // 算力卫星产线（size = 年产颗数）
   | 'terafab';           // Terafab 一期（建设期读 START.tesla.terafabBuildMonths）
 
+/** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
+export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
+
 export interface ProjectTemplateBalance {
   label: string;
   slip: SlipClass;
+  costLine: ProjectCostLine;
   /** 计划工期，天。null = 由 projects.ts 从 START 读（Terafab）。 */
   plannedDays: number | null;
   /** 正常档总费用，美元；null = 按 size 算（单价在 costPerSize 或 START）。 */
@@ -148,14 +149,28 @@ export interface ProjectTemplateBalance {
 }
 
 export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTemplateBalance>> = {
-  groundDataCenter: { label: '地面数据中心', slip: 'routine', plannedDays: 364, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
-  selfPower: { label: '储能配自建电源', slip: 'routine', plannedDays: 273, costUsd: null, costPerSize: null, repeatable: true, unit: 'auto' },
-  starshipReflight: { label: '飞船复飞', slip: 'mature', plannedDays: 182, costUsd: 2e9, costPerSize: null, repeatable: false, unit: 'launch' },
-  orbitalRefueling: { label: '在轨加注', slip: 'novel', plannedDays: 273, costUsd: 4e9, costPerSize: null, repeatable: false, unit: 'launch' },
-  launchPad: { label: 'Starship 发射台', slip: 'mature', plannedDays: 364, costUsd: 1.5e9, costPerSize: null, repeatable: true, unit: 'launch' },
-  satelliteLine: { label: '算力卫星产线', slip: 'mature', plannedDays: 273, costUsd: null, costPerSize: 2e7, repeatable: true, unit: 'starlink' },
-  terafab: { label: 'Terafab 一期', slip: 'mature', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab' },
+  groundDataCenter: { label: '地面数据中心', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
+  selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'auto' },
+  starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'launchOps', plannedDays: 91, costUsd: 2e9, costPerSize: null, repeatable: false, unit: 'launch' },
+  orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'launchOps', plannedDays: 61, costUsd: 4e9, costPerSize: null, repeatable: false, unit: 'launch' },
+  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'launchOps', plannedDays: 150, costUsd: 1.5e9, costPerSize: null, repeatable: true, unit: 'launch' },
+  satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'orbitalCapex', plannedDays: 120, costUsd: null, costPerSize: 2e7, repeatable: true, unit: 'starlink' },
+  terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'chips', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab' },
 };
+
+/**
+ * 开局就在建的项目（设定值）。现实里这几件事 2026 年底都在做：飞船复飞和在轨加注是 Starship 的下两个节点，
+ * AI1 的首飞目标是 2027 年 Q4（要有一条小产线），Colossus 还在扩建（规模没有公开数字，这里取 1 GW、自带电源）。
+ * progress 是开局时已完成的计划工作量比例（0–1）。拖期系数照常在开局抽样、隐藏。
+ */
+export const PROJECTS_AT_START: readonly {
+  template: ProjectTemplateId; size: number; powerSource: 'grid' | 'self' | null; progress: number;
+}[] = [
+  { template: 'starshipReflight', size: 1, powerSource: null, progress: 0 },
+  { template: 'orbitalRefueling', size: 1, powerSource: null, progress: 0 },
+  { template: 'satelliteLine', size: 200, powerSource: null, progress: 0 },
+  { template: 'groundDataCenter', size: 1e9, powerSource: 'self', progress: 0.4 },
+];
 
 // ============================================================================
 // 地面算力与并网
@@ -163,8 +178,8 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
 
 /** 并网排队时长的 90% 区间相对中位数（START.world.gridQueueMedianYears）的倍数。 */
 export const GRID_QUEUE_SPREAD: readonly [number, number] = [0.4, 2.0];
-/** 数据中心总造价里芯片以外部分的比例（剩下的是芯片，芯片另买）。游戏性拆分，待 START 补芯片价格后改。 */
-export const DC_NON_CHIP_COST_SHARE = 0.4;
+/** 自建电源每瓦配多少小时的储能（造价 = 燃气电厂每瓦造价 + 这个小时数 × Megapack 每 Wh 价格，两个价格在 START）。 */
+export const SELF_POWER_STORAGE_HOURS = 1;
 
 // ============================================================================
 // 发射
@@ -185,17 +200,23 @@ export const STARSHIP_FAILURE_HALF_FLIGHTS = 20;
 export const STARSHIP_STAND_DOWN_DAYS = 60;
 /** 一艘飞船的设计复用上限（达到后退役）。 */
 export const STARSHIP_MAX_FLIGHTS = 100;
-/** 每次加注任务需要的加注飞行次数（油船）。 */
-export const REFUEL_TANKER_FLIGHTS = 4;
+/**
+ * 一次在轨加注任务占用的飞行次数（都不带载荷）。阶段一要的是船对船的转移演示：一艘目标船加一艘油船，共 2 次。
+ * 灌满一艘登月飞船要的油船次数各方说法是 4–22 次，留给以后的阶段。
+ */
+export const REFUEL_MISSION_FLIGHTS = 2;
 
 // ============================================================================
 // 在轨算力（卫星质量配比）
 // ============================================================================
 
-/** 默认卫星设计的质量配比：太阳翼 / 散热板 / 计算载荷，三者之和为 1（平台质量另计）。 */
-export const SAT_DEFAULT_SHARES = { panel: 0.55, radiator: 0.25, compute: 0.20 } as const;
-/** 平台（结构、姿控、通信）占整星质量的比例。 */
+/** 平台（结构、姿控、通信）占整星质量的比例（设定值，没有公开数据）。默认卫星设计由 orbital.ts 从 START 的 AI1 数字推出。 */
 export const SAT_BUS_MASS_SHARE = 0.15;
+/**
+ * 卫星平台成本的学习率（Wright 定律，累计产量每翻一倍降多少）。设定值，取锂电的 20%。
+ * 第一颗的平台成本不在这里：它由“起点时在轨算力的造价约为地面的 4 倍”（START.world.spaceComputeCostRatio）反推。
+ */
+export const SAT_BUS_LEARNING_RATE = 0.2;
 /** 配比滑杆的最小份额（防止某项为零）。 */
 export const SAT_MIN_SHARE = 0.05;
 /** 卫星年退化率（辐射、故障），1/年。 */
@@ -222,6 +243,11 @@ export const TERAFAB_TESLA_SHARE = 0.5;
 export const GROK_TRAIN_SHARE_START = 0.5;
 /** 扩散速度 λ：落后者每年追回差距的比例，1/年（PLAN「玩家的 Grok 与前沿」）。 */
 export const DIFFUSION_LAMBDA = 1.0;
+/**
+ * 开局落后前沿的那 1 个量级（START.spacex.grokGapToFrontier）里，有多少算在软件效率上。
+ * 软件上的差距靠扩散每年追回 λ 倍；其余算在训练算力的规模上，只能靠多投训练算力追。
+ */
+export const GROK_GAP_SOFTWARE_SHARE = 0.5;
 /** 落后前沿时的价格折扣：每落后 1 个量级，价格乘这个数。 */
 export const PRICE_FACTOR_PER_OOM_BEHIND = 0.5;
 /** 车队和机器人数据把通用机器人门槛对自己降低的最大量级（PLAN「协同机制」数据飞轮）。 */
@@ -243,9 +269,6 @@ export const EQUITY_DISCOUNT_BASE = 0.05;
 export const EQUITY_DISCOUNT_PER_CRED_POINT = 0.002;
 /** 单季度增发上限占市值的比例。 */
 export const EQUITY_MAX_PER_QUARTER_SHARE = 0.03;
-/** 发债利率：信誉 100 时、信誉 0 时（年利率）。 */
-export const DEBT_RATE_AT_CRED_100 = 0.045;
-export const DEBT_RATE_AT_CRED_0 = 0.12;
 /** 债务上限占市值的比例。 */
 export const DEBT_MAX_SHARE_OF_MARKET_CAP = 0.15;
 /** 私募轮（Neuralink、Boring）单轮上限占估值的比例。 */
@@ -269,27 +292,6 @@ export const BOARD_INTERVAL_DAYS = DAYS_PER_QUARTER;
 export const MODEL_RELEASE_INTERVAL_DAYS = 120;
 /** 目标决策密度：现实分钟/个（PLAN：每 1–2 分钟一个）。 */
 export const DECISION_DENSITY_MINUTES: readonly [number, number] = [1, 2];
-
-// ============================================================================
-// PROVISIONAL_ENGINEERING —— 本该在 start2027.ts、数据表里缺的工程数（已报告缺口）。迁走前不要调。
-// ============================================================================
-
-export const PROVISIONAL_ENGINEERING = {
-  /** 散热板发射率（START_2027.md 的散热行用 ε = 0.9，但没有单列成数据项）。 */
-  radiatorEmissivity: 0.9,
-  /** 散热板工作温度，K（PLAN：AI1 板温 320–340 K，取中点）。 */
-  radiatorTempK: 330,
-  /** 太阳翼光电转换效率（用于由功率反推面积；START 只有 W/kg）。 */
-  solarEfficiency: 0.3,
-  /** 计算载荷的比功率：每 kg 计算载荷（芯片、板卡、配电）的额定芯片功率，W/kg。START 缺。 */
-  computePayloadWPerKg: 400,
-  /** 芯片单价，美元/W（额定功率）。START 只有数据中心总造价 38 美元/W。 */
-  chipCostUsdPerW: 23,
-  /** 卫星平台成本，美元/W。START 缺（PLAN 说按“地面 4 倍”和“200 美元/kg 持平”反推）。 */
-  satelliteBusCostUsdPerW: 10,
-  /** 储能配自建电源的造价，美元/W。START 缺。 */
-  selfPowerCostUsdPerW: 1.5,
-} as const;
 
 // ============================================================================
 // 开局设定（游戏性；起点的现实数据在 start2027.ts）

@@ -20,14 +20,12 @@
 //
 // 【不变量】所有现金池 ≥ 0 且有限；债务 ≥ 0。trySpend 保证前者。
 
-import {
-  CAPITAL_ALLOCATION_START, CREDIBILITY_MAX, DEBT_RATE_AT_CRED_0, DEBT_RATE_AT_CRED_100, FUNDING_SMOOTH_DAYS,
-} from '../data/balance';
+import { CAPITAL_ALLOCATION_START, CREDIBILITY_MAX, FUNDING_SMOOTH_DAYS } from '../data/balance';
 import { START } from '../data/start2027';
 import { isMonthStart, isYearStart } from './calendar';
 import { POOL_IDS, makePressure, type EntityId, type PoolId, type Pressure, type PublicEntityId } from './ids';
 import type { ActionResult, EconomyAction } from './actions';
-import type { Decision } from './events';
+import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
 
 // ============================================================================
@@ -113,17 +111,17 @@ export function initFinance(_ctx: InitContext): FinanceState {
   const pools = {} as Record<PoolId, number>;
   for (const p of POOL_IDS) pools[p] = 0;
   pools.tesla = START.tesla.cash.value;
-  // 【缺口】START 没有 SpaceX、Neuralink、Boring 的现金；暂用最近一次募资额作代理（见报告）。
-  pools.spacex = START.spacex.ipoProceeds.value;
+  pools.spacex = START.spacex.cash.value;
+  // 【缺口】START 没有 Neuralink、Boring 的现金；用最近一次募资额作代理。
   pools.neuralink = START.neuralink.lastRoundSize.value;
   pools.boring = START.boring.seriesDRaise.value;
-  const ent = (cap: number, credit: number): EntityFinance => ({ marketCapUsd: cap, debtUsd: 0, creditLineUsd: credit, raisedThisQuarterUsd: 0 });
+  const ent = (cap: number, credit: number, debt = 0): EntityFinance => ({ marketCapUsd: cap, debtUsd: debt, creditLineUsd: credit, raisedThisQuarterUsd: 0 });
   return {
     pools,
     merged: false,
     entities: {
-      tesla: ent(START.tesla.marketCap.value, START.tesla.undrawnCredit.value),
-      spacex: ent(START.spacex.marketCap.value, 0),
+      tesla: ent(START.tesla.marketCap.value, START.tesla.undrawnCredit.value, START.tesla.debt.value),
+      spacex: ent(START.spacex.marketCap.value, 0, START.spacex.debt.value),
       neuralink: ent(START.neuralink.valuation.value, 0),
       boring: ent(START.boring.seriesDValuation.value, 0),
     },
@@ -207,10 +205,14 @@ export function mergePools(s: GameState): void {
 // 纯查询
 // ============================================================================
 
-/** 按信誉插值的发债年利率。 */
+/**
+ * 按信誉插值的发债年利率。两端取 START 的现实利率：信誉 100 时是美国投资级公司债收益率，
+ * 信誉 0 时是 XAI 担保优先票据的票面利率。
+ */
 export function debtRate(credibility: number): number {
   const x = credibility / CREDIBILITY_MAX;
-  return DEBT_RATE_AT_CRED_0 + (DEBT_RATE_AT_CRED_100 - DEBT_RATE_AT_CRED_0) * x;
+  const lo = START.world.usIgYield.value, hi = START.spacex.xaiNotesRate.value;
+  return hi + (lo - hi) * x;
 }
 
 /** 经营现金流（收入减支出，不含融资），美元，取自某本账。 */
@@ -276,6 +278,21 @@ export function handleEconomyAction(s: GameState, a: EconomyAction): ActionResul
     case 'relatedPartyTransfer':
       return { ok: false, code: 'unsupported', message: '这项操作还没有实现（M2 economy 包）' };
   }
+}
+
+/**
+ * 【STUB】季度董事会的决策草稿（events.ts 在每个季度初调用，再交给 events.openDecision）。
+ * 实现者：选项是几套资本计划（各投资线的份额 + 资本开支上限的松紧），外加“维持现状”；body 里写上季度的现金流和余额。
+ */
+export function makeBoardDecision(_s: GameState): DecisionDraft {
+  return {
+    kind: 'board',
+    title: '季度董事会',
+    body: '董事会审议下一季度的资本计划。',
+    options: [{ id: 'keep', label: '维持现状', detail: '各投资线的份额不变。' }],
+    defaultOptionId: 'keep',
+    ref: null,
+  };
 }
 
 /** 【STUB】季度董事会等经济类决策的处理。返回 ok 即视为已处理。 */

@@ -22,7 +22,7 @@
 
 import {
   CREDIBILITY_MAX, CREDIBILITY_MIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_NARROW_AFTER_PROGRESS, PROJECT_TEMPLATES,
-  PROVISIONAL_ENGINEERING, SLIP_ROUTINE_RANGE, SLIP_SCALE, DC_NON_CHIP_COST_SHARE,
+  SELF_POWER_STORAGE_HOURS, SLIP_ROUTINE_RANGE,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -102,15 +102,13 @@ export function adjustCredibility(s: GameState, delta: number, reason: string): 
 // 纯查询
 // ============================================================================
 
-/** 拖期系数的 90% 区间（mature、novel 读 START「Elon 时间」，routine 是游戏性设定），已乘 SLIP_SCALE 并保证 ≥ 1。 */
+/** 拖期系数的 90% 区间：mature、novel 照搬 START「Elon 时间」（实际用时 / 公开承诺），routine 是游戏性设定。 */
 export function slipRange(cls: SlipClass): [number, number] {
   const raw: readonly [number, number] =
     cls === 'mature' ? (START.engineering.elonTimeHardware.range as [number, number])
     : cls === 'novel' ? (START.engineering.elonTimeStarshipOrbit.range as [number, number])
     : SLIP_ROUTINE_RANGE;
-  const k = SLIP_SCALE[cls];
-  // 缩放的是“超出计划的部分”：1 + (raw − 1) × k。
-  return [1 + (raw[0] - 1) * k, 1 + (raw[1] - 1) * k];
+  return [raw[0], raw[1]];
 }
 
 /** 模板的计划工期，天。Terafab 读 START（建设期区间中点，月 → 天）。 */
@@ -126,9 +124,10 @@ export function templateCostUsd(t: ProjectTemplateId, size: number): number {
   if (tb.costUsd !== null) return tb.costUsd;
   if (tb.costPerSize !== null) return tb.costPerSize * size;
   switch (t) {
-    // 机房总造价按 START 的每瓦造价；芯片另买，所以只算非芯片部分。
-    case 'groundDataCenter': return START.world.dataCenterCostPerWatt.value * DC_NON_CHIP_COST_SHARE * size;
-    case 'selfPower': return PROVISIONAL_ENGINEERING.selfPowerCostUsdPerW * size;
+    // 机房总造价按 START 的每瓦造价；芯片（服务器）另买，所以只算其余部分。
+    case 'groundDataCenter': return START.world.dataCenterCostPerWatt.value * (1 - START.world.dataCenterServerCostShare.value) * size;
+    // 自建电源 = 燃气电厂 + 配套储能。
+    case 'selfPower': return (START.world.gasPlantCostPerWatt.value + SELF_POWER_STORAGE_HOURS * START.world.megapackPricePerWh.value) * size;
     case 'terafab': return START.tesla.terafabPhaseOneInvestment.value;
     default: throw new Error(`projects: 模板 ${t} 没有费用定义`);
   }

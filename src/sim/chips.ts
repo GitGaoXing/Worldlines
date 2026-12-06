@@ -14,7 +14,7 @@
 //   剩下的先到先得。
 // - 压力 pressure：demand = 地面机房和卫星产线想要的芯片（W/年），supply = 到货能力（W/年）。
 
-import { CHIP_SPLIT_START, PROVISIONAL_ENGINEERING } from '../data/balance';
+import { CHIP_SPLIT_START } from '../data/balance';
 import { START } from '../data/start2027';
 import { makePressure, type Pressure } from './ids';
 import type { ActionResult, ChipsAction } from './actions';
@@ -49,6 +49,11 @@ export interface ChipsState {
   pressure: Pressure;
 }
 
+/** 起点的芯片（服务器）单价，美元/W：数据中心每瓦造价 × 服务器占比（都在 START）。 */
+export function chipPriceStartUsdPerW(): number {
+  return START.world.dataCenterCostPerWatt.value * START.world.dataCenterServerCostShare.value;
+}
+
 export function initChips(_ctx: InitContext): ChipsState {
   const X = START.spacex;
   const quota = X.computePower.value - X.computePowerYearAgo.value;
@@ -58,7 +63,7 @@ export function initChips(_ctx: InitContext): ChipsState {
     quotaWPerYear: quota,
     orderWPerYear: quota,
     split: { ...CHIP_SPLIT_START },
-    priceUsdPerW: PROVISIONAL_ENGINEERING.chipCostUsdPerW,
+    priceUsdPerW: chipPriceStartUsdPerW(),
     flopsPerJ: START.engineering.chipEfficiencyH100.value,
     terafab: { built: START.tesla.terafabBuilt.value > 0, capacityWPerYear: 0, onlineDay: null, yieldFactor: 0 },
     cumDeliveredW: 0,

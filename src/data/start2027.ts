@@ -11,8 +11,9 @@
  * - 「设定值」「推算值」在 note 里写明；value 与现实值不同（取整、取保守）时，现实值写在 real。
  * - 日期类数据用 Datum<string>，ISO 字符串；季度或“年中”落到季度首月或月份，原话写在 note。
  * - 「物理与工程常数」里没有日期的行，asOf 取来源的发表年份（或 2026，即整理年份）。
- * - verified 只出现在五个需要核对原始出处的条目上：true 表示已打开权威页面确认，
- *   false 表示没找到或只有二手转述（原因在 note）。
+ * - verified 只出现在需要核对原始出处的条目上：true 表示已打开权威页面确认，
+ *   false 表示没找到或只有二手转述（原因在 note）。M0 核对了五项；M2 补的工程数里凡是只有二手转述的也标 false。
+ * - TESLA_COMP_PLAN 是一张表（12 档门槛），不是单个 Datum，放在文件末尾，asOf 和 source 写在表上。
  */
 
 export interface Datum<T = number> {
@@ -40,6 +41,10 @@ type Group = Record<string, Datum<number | string>>;
 const Q3_LETTER = 'https://www.sec.gov/Archives/edgar/data/1318605/000162828026066738/exhibit9914.htm';
 const SPCX_10Q = 'https://www.sec.gov/Archives/edgar/data/1181412/000162828026066880/spcx-20260930.htm';
 const WIKI_STARSHIP = 'https://en.wikipedia.org/wiki/List_of_Starship_launches';
+const SUNCATCHER = 'https://arxiv.org/html/2511.19468v2';
+const FCC_STARMIND = 'https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt';
+const EPOCH_DC_COST = 'https://epoch.ai/data-insights/ai-datacenter-cost-breakdown';
+const SEMIANALYSIS_SPACE = 'https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters';
 
 const tesla = {
   cash: {
@@ -51,8 +56,37 @@ const tesla = {
     value: 300e8, unit: 'USD', label: 'Tesla 未动用授信', asOf: '2026-09-30',
     source: 'https://electrek.co/2026/10/22/tesla-cuts-2026-capex-guidance-q3-cash-flow/',
   },
+  debt: {
+    value: 95e8, unit: 'USD', label: 'Tesla 债务与融资租赁', asOf: '2026-09-30', source: Q3_LETTER,
+    real: '资产负债表合计 95.23 亿美元，其中无追索权债务 92.65 亿',
+  },
   revenue9m2026: {
     value: 787e8, unit: 'USD', label: 'Tesla 2026 前三季度营收', asOf: '2026-09-30', source: Q3_LETTER,
+  },
+  revenueAutomotive9m2026: {
+    value: 573.1e8, unit: 'USD', label: 'Tesla 2026 前三季度汽车营收', asOf: '2026-09-30', source: Q3_LETTER,
+    note: '含租赁、监管积分和 FSD 订阅',
+  },
+  revenueEnergy9m2026: {
+    value: 84.28e8, unit: 'USD', label: 'Tesla 2026 前三季度能源营收', asOf: '2026-09-30', source: Q3_LETTER,
+    note: '储能加光伏',
+  },
+  revenueServices9m2026: {
+    value: 129.31e8, unit: 'USD', label: 'Tesla 2026 前三季度服务及其他营收', asOf: '2026-09-30', source: Q3_LETTER,
+  },
+  opexRd9m2026: {
+    value: 70.78e8, unit: 'USD', label: 'Tesla 2026 前三季度研发费用', asOf: '2026-09-30', source: Q3_LETTER,
+  },
+  opexSga9m2026: {
+    value: 58.3e8, unit: 'USD', label: 'Tesla 2026 前三季度销售与管理费用', asOf: '2026-09-30', source: Q3_LETTER,
+  },
+  autoRevenuePerVehicle: {
+    value: 4.33e4, unit: 'USD', label: '每辆车对应的汽车营收（推算）', asOf: '2026-09-30', source: Q3_LETTER,
+    real: '573.1 亿美元 ÷ 132.5 万辆 ≈ 43,300 美元', note: '推算值；汽车营收里含租赁、监管积分和 FSD 订阅，不是整车售价',
+  },
+  energyRevenuePerWh: {
+    value: 0.234, unit: 'USD/Wh', label: '每 Wh 储能部署对应的能源营收（推算）', asOf: '2026-09-30', source: Q3_LETTER,
+    real: '84.28 亿美元 ÷ 36.0 GWh ≈ 0.234 美元/Wh', note: '推算值；能源营收里含光伏',
   },
   revenueAnnual: {
     value: 1050e8, unit: 'USD/yr', label: 'Tesla 年营收', asOf: '2026-09-30', source: Q3_LETTER,
@@ -223,6 +257,53 @@ const spacex = {
   marketCap: {
     value: 1.79e12, unit: 'USD', label: 'SpaceX 市值', asOf: '2026-12-04', source: 'https://stockanalysis.com/stocks/spcx/',
   },
+  cash: {
+    value: 900e8, unit: 'USD', label: 'SpaceX 现金与有价证券', asOf: '2026-09-30', source: SPCX_10Q,
+    real: '现金及等价物 512.94 亿美元，有价证券 385.61 亿美元，合计 898.55 亿',
+  },
+  debt: {
+    value: 388e8, unit: 'USD', label: 'SpaceX 债务与融资租赁', asOf: '2026-09-30', source: SPCX_10Q,
+    real: '流动部分 26.98 亿美元，非流动部分 361.46 亿美元，合计 388.44 亿',
+    note: '各项债务的本金、利率和未动用授信没有查到',
+  },
+  xaiNotesRate: {
+    value: 0.125, unit: 'ratio/yr', label: 'XAI 担保优先票据的票面利率', asOf: '2026-09-30', source: SPCX_10Q,
+    real: '12.5%', note: '10-Q 里债务工具的名称带利率；游戏里用作信誉最低时的发债利率',
+  },
+  revenue9m2026: {
+    value: 270.83e8, unit: 'USD', label: 'SpaceX 2026 前三季度营收', asOf: '2026-09-30', source: SPCX_10Q,
+  },
+  operatingCashFlow9m2026: {
+    value: 130.97e8, unit: 'USD', label: 'SpaceX 2026 前三季度经营现金流', asOf: '2026-09-30', source: SPCX_10Q,
+  },
+  capex9m2026: {
+    value: 480.69e8, unit: 'USD', label: 'SpaceX 2026 前三季度购置固定资产', asOf: '2026-09-30', source: SPCX_10Q,
+  },
+  depreciation9m2026: {
+    value: 89.34e8, unit: 'USD', label: 'SpaceX 2026 前三季度折旧与摊销', asOf: '2026-09-30', source: SPCX_10Q,
+  },
+  operatingIncomeQ3: {
+    value: 27.91e8, unit: 'USD', label: 'SpaceX 2026 Q3 营业利润', asOf: '2026-09-30', source: SPCX_10Q,
+    real: 'Q3 营业利润 27.91 亿美元；前三季度合计 7.05 亿',
+  },
+  operatingCashMargin: {
+    value: 0.48, unit: 'ratio', label: 'SpaceX 经营现金流占营收（推算）', asOf: '2026-09-30', source: SPCX_10Q,
+    real: '130.97 亿 ÷ 270.83 亿 ≈ 48%', note: '推算值；用来定起点的经营成本',
+  },
+  revenueSpaceQ3: {
+    value: 17.67e8, unit: 'USD', label: 'SpaceX 2026 Q3 发射与航天板块营收', asOf: '2026-09-30', source: SPCX_10Q,
+  },
+  revenueConnectivityQ3: {
+    value: 52.48e8, unit: 'USD', label: 'SpaceX 2026 Q3 通信板块营收', asOf: '2026-09-30', source: SPCX_10Q,
+    note: 'Starlink 订阅之外还有终端销售、企业与政府业务',
+  },
+  aiSolutionsRevenueQ3: {
+    value: 70.22e8, unit: 'USD', label: 'SpaceX 2026 Q3 AI 板块：解决方案与基础设施', asOf: '2026-09-30', source: SPCX_10Q,
+    note: '算力出租和 Grok 的订阅、接口收入合在这一项里，没有分开披露；Google 的租约 2026-10 才开始，不在 Q3 里',
+  },
+  aiAdvertisingRevenueQ3: {
+    value: 5.38e8, unit: 'USD', label: 'SpaceX 2026 Q3 AI 板块：广告', asOf: '2026-09-30', source: SPCX_10Q,
+  },
   revenueQ1: { value: 46.9e8, unit: 'USD', label: 'SpaceX 2026 Q1 营收', asOf: '2026-03-31', source: SPCX_10Q },
   revenueQ2: { value: 78e8, unit: 'USD', label: 'SpaceX 2026 Q2 营收', asOf: '2026-06-30', source: SPCX_10Q },
   revenueQ3: { value: 146e8, unit: 'USD', label: 'SpaceX 2026 Q3 营收', asOf: '2026-09-30', source: SPCX_10Q },
@@ -305,7 +386,26 @@ const spacex = {
   },
   starshipCostPerKg: {
     value: 1000, unit: 'USD/kg', label: 'Starship 入轨成本', asOf: '2026-12-04', source: WIKI_STARSHIP,
-    note: '约数；与 engineering.launchCostStarshipNow 同一数据表数字',
+    note: '约数：每次约 1 亿美元 ÷ 运力 100 吨，不复用、一年 6 飞。论文的不复用基线见 engineering.launchCostNoReuse',
+  },
+  starshipPayload: {
+    value: 100e3, unit: 'kg', label: 'Starship 单次运力（游戏初值）', asOf: '2026-12-04', source: WIKI_STARSHIP,
+    real: 'V3 的公开说法在 100–200 吨之间，没有官方数字', note: '设定值：每次约 1 亿美元 ÷ 约 1,000 美元/kg',
+    range: [100e3, 200e3], verified: false,
+  },
+  starshipPayloadTarget: {
+    value: 200e3, unit: 'kg', label: 'Starship 目标运力（Google 论文采用）', asOf: '2025-11', source: SUNCATCHER,
+    real: '论文按 200 吨算',
+  },
+  starshipVehicleCost: {
+    value: 90e6, unit: 'USD', label: 'Starship 整箭造价（游戏初值）', asOf: '2025-11',
+    source: SUNCATCHER + '; https://payloadspace.com/payload-research-starships-progress-and-exploring-expendable-configuration/',
+    real: '论文：不复用约 460 美元/kg、运力 200 吨，折合每次约 9,200 万美元；Payload Research 估计整箭约 9,000 万美元',
+    note: '设定值：论文没有给整箭造价，这里由它的不复用成本乘运力反推；Payload Research 的数字只有二手转述', verified: false,
+  },
+  starshipFlightFailures: {
+    value: 5, unit: 'count', label: 'Starship 15 次综合飞行里失败的次数', asOf: '2026-11-13', source: WIKI_STARSHIP,
+    real: '10 次成功（其中 3 次损失了助推器或飞船），5 次失败；最近 6 次都成功',
   },
   starshipFaaCapStarbase: {
     value: 25, unit: 'count/yr', label: 'FAA 年发射上限：Starbase', asOf: '2025-05',
@@ -414,6 +514,10 @@ const spacex = {
   fccFirstSatelliteDeadline: {
     value: '2033-11-25', unit: 'date', label: 'FCC 首星入轨期限', asOf: '2026-11-25',
     source: 'https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt',
+  },
+  fccAuthorizedSatellites: {
+    value: 1e6, unit: 'count', label: 'FCC 批准的 Starmind 卫星数', asOf: '2026-11-25', source: FCC_STARMIND,
+    real: '100 万颗，轨道高度 500–1,002 km', note: '批文没有给卫星质量、散热板温度、电池类型和单次发射颗数',
   },
   fccDeploy10pctDeadline: {
     value: '2035', unit: 'year', label: 'FCC 部署 10% 期限', asOf: '2026-11-25',
@@ -589,6 +693,18 @@ const world = {
   laborShare: {
     value: 0.523, unit: 'ratio', label: '劳动报酬占比', asOf: '2026-10', source: 'IMF《世界经济展望》2026 年 10 月',
   },
+  usIgYield: {
+    value: 0.0599, unit: 'ratio/yr', label: '美国投资级公司债收益率', asOf: '2026-12-03',
+    source: 'https://fred.stlouisfed.org/series/BAMLC0A0CMEY', real: '5.99%', note: '游戏里用作信誉最高时的发债利率',
+  },
+  usHyYield: {
+    value: 0.0842, unit: 'ratio/yr', label: '美国高收益债收益率', asOf: '2026-12-03',
+    source: 'https://fred.stlouisfed.org/series/BAMLH0A0HYM2EY', real: '8.42%',
+  },
+  fedFundsUpper: {
+    value: 0.04, unit: 'ratio/yr', label: '联邦基金目标利率上限', asOf: '2026-10-28',
+    source: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm', range: [0.0375, 0.04], real: '3.75%–4.00%',
+  },
   primaryEnergy: {
     value: 600e18, unit: 'J/yr', label: '世界一次能源消费', asOf: '2025',
     source: '调研汇总，M0 核对原始出处',
@@ -685,6 +801,33 @@ const world = {
     value: 4, unit: 'ratio', label: '太空算力成本 / 地面（SemiAnalysis 估计）', asOf: '2026',
     source: 'https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters',
   },
+  spaceComputeLifetimeYears: {
+    value: 5, unit: 'yr', label: '在轨算力设备的寿命（SemiAnalysis 的假设）', asOf: '2026', source: SEMIANALYSIS_SPACE,
+    real: '假设可用 5 年，辐射造成的可用率 95%，冗余约 20%',
+  },
+  dataCenterServerCostShare: {
+    value: 0.56, unit: 'ratio', label: '数据中心造价里服务器的占比', asOf: '2026', source: EPOCH_DC_COST,
+    real: '服务器 56%，设施约 30%，网络约 13%', note: '游戏里芯片单价 = 每瓦造价 × 这个占比，机房造价是其余部分',
+  },
+  dataCenterTcoPerWattYear: {
+    value: 8.5, unit: 'USD/W/yr', label: '数据中心的年化总成本（每瓦 IT 功率）', asOf: '2026', source: EPOCH_DC_COST,
+    real: '1 GW 的年化总成本约 85 亿美元：服务器约 60%，设施 16%，网络 14%，能源 7%', note: '推算值：85 亿美元 ÷ 1 GW；用作算力现货租金的成本底',
+  },
+  gasPlantCostPerWatt: {
+    value: 1.6, unit: 'USD/W', label: '燃气电厂造价（区间中点）', asOf: '2026-04',
+    source: 'https://www.bloomberg.com/news/articles/2026-04-01/gas-turbine-prices-surge-crimping-efforts-to-power-data-centers',
+    range: [1.116, 2.157], real: '联合循环全项目 1,116–2,157 美元/kW；新机组交期 2–6 年',
+    note: '二手转述（Wood Mackenzie、BloombergNEF、GridLab 的数字经搜索摘要），没有打开原文', verified: false,
+  },
+  megapackPricePerWh: {
+    value: 0.3, unit: 'USD/Wh', label: 'Megapack 价格（区间中点）', asOf: '2026', source: 'https://www.teslarati.com/?p=255029',
+    range: [0.261, 0.332], real: '261–332 美元/kWh，不含安装', note: '二手转述，没有找到官方报价', verified: false,
+  },
+  colossus1BuildDays: {
+    value: 122, unit: 'day', label: 'Colossus 1 从开工到通电（xAI 自述）', asOf: '2024-09',
+    source: 'https://cleanview.co/reports/behind-the-meter-data-centers/full-report/colossus',
+    note: '二手转述，没有打开原文', verified: false,
+  },
   spaceComputeParityYear: {
     value: '2040', unit: 'year', label: '太空算力与地面成本持平年份（SemiAnalysis 估计）', asOf: '2026',
     source: 'https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters', note: '原文“2040 年前后”',
@@ -733,6 +876,22 @@ const engineering = {
     value: 250, unit: 'W/kg', label: '整星比功率：Starcloud 白皮书隐含（下限）', asOf: '2026',
     source: 'https://arxiv.org/abs/2604.27197; https://starcloudinc.github.io/wp.pdf', real: '隐含 250 W/kg 以上', note: '下限',
   },
+  radiatorEmissivity: {
+    value: 0.9, unit: 'ratio', label: '散热板发射率', asOf: '2026-04',
+    source: 'https://ntrs.nasa.gov/api/citations/20260002733/downloads/20260002733%20TM%20Final.pdf',
+    range: [0.8, 0.9], real: '白漆涂层 0.80–0.90', note: '二手转述，没有打开 NASA 技术备忘录原文', verified: false,
+  },
+  radiatorTempAi1: {
+    value: 330, unit: 'K', label: 'AI1 散热板工作温度（推算，区间中点）', asOf: '2026-11-25',
+    source: 'Stefan–Boltzmann 定律，自行计算', range: [322, 337],
+    note: '推算值：160 m² 的双面散热板（ε = 0.9）散掉 175 kW 要 322 K，散掉 210 kW 要 337 K',
+  },
+  computePayloadSpecificPower: {
+    value: 400, unit: 'W/kg', label: '计算载荷比功率（设定）', asOf: '2026',
+    source: 'https://www.hpe.com/int/en/collaterals/collateral.a50009224enw.html',
+    real: '地面的 GB200 NVL72 整柜约 1,360–1,470 kg、132 kW，约 90–97 W/kg',
+    note: '设定值：在轨载荷不带机柜钢结构和液冷管路，按地面整柜的约 4 倍取，没有公开数据；整柜数字是二手转述', verified: false,
+  },
   satelliteSpecificPowerStart: {
     value: 60, unit: 'W/kg', label: '整星比功率（游戏初值）', asOf: '2026-12',
     source: 'https://arxiv.org/abs/2604.27197; https://starcloudinc.github.io/wp.pdf', real: '分歧很大：17–29（批评方）、55–90（AI1）、250+（Starcloud）',
@@ -762,17 +921,22 @@ const engineering = {
     value: 0.06, unit: 'ratio/doubling', label: '学习率：同一火箭家族内的发射', asOf: '2026',
     source: 'https://ourworldindata.org/learning-curve; https://dspace.mit.edu/handle/1721.1/132660; https://doi.org/10.1093/pnasnexus/pgag217', real: '同一火箭家族内只有约 6%',
   },
-  launchCostStarshipNow: {
-    value: 1000, unit: 'USD/kg', label: '入轨成本：Starship 目前', asOf: '2025-11', source: 'https://arxiv.org/abs/2511.19468', real: '约 1,000 美元/kg',
+  launchCostNoReuse: {
+    value: 460, unit: 'USD/kg', label: '入轨成本：不复用（论文，运力 200 吨）', asOf: '2025-11', source: SUNCATCHER, real: '约 460 美元/kg',
+    note: '论文里的现价用的是 Falcon 9 的 3,600 美元/kg，没有给 Starship 的现价',
   },
   launchCostReuse10: {
-    value: 60, unit: 'USD/kg', label: '入轨成本：复用 10 次', asOf: '2025-11', source: 'https://arxiv.org/abs/2511.19468', real: '约 60 美元/kg',
+    value: 60, unit: 'USD/kg', label: '入轨成本：复用 10 次（论文，运力 200 吨）', asOf: '2025-11', source: SUNCATCHER, real: '不高于约 60 美元/kg',
   },
   launchCostReuse100: {
-    value: 15, unit: 'USD/kg', label: '入轨成本：复用 100 次', asOf: '2025-11', source: 'https://arxiv.org/abs/2511.19468', real: '约 15 美元/kg',
+    value: 15, unit: 'USD/kg', label: '入轨成本：复用 100 次（论文，运力 200 吨）', asOf: '2025-11', source: SUNCATCHER, real: '低于约 15 美元/kg',
   },
   launchCostPropellantFloor: {
-    value: 8, unit: 'USD/kg', label: '入轨成本的地板：推进剂', asOf: '2025-11', source: 'https://arxiv.org/abs/2511.19468', real: '其中推进剂约 8 美元/kg',
+    value: 8, unit: 'USD/kg', label: '入轨成本的地板：推进剂（论文，运力 200 吨）', asOf: '2025-11', source: SUNCATCHER, real: '推进剂约 8 美元/kg',
+  },
+  launchRefurbishFraction: {
+    value: 0.01, unit: 'ratio', label: '每次翻修成本占整箭造价（论文基线）', asOf: '2025-11', source: SUNCATCHER,
+    real: '约 1%；敏感性分析取 15% 时，复用 100 次的成本升到 38 美元/kg',
   },
   selfReplicationSeedMass: {
     value: 100e3, unit: 'kg', label: 'NASA 1980 种子工厂质量', asOf: '1980',
@@ -821,3 +985,20 @@ const engineering = {
 } satisfies Group;
 
 export const START = { tesla, spacex, neuralink, boring, world, engineering } as const;
+
+/**
+ * Tesla 2025 年 CEO 薪酬方案的 12 档。每解锁一档要同时满足一个市值门槛和一个还没用过的经营目标
+ * （经营目标共 12 个，是一个池子：4 个产品目标加 8 个调整后 EBITDA 门槛，不和市值门槛一一对应）。
+ * 第 11、12 档另外要求先满足 CEO 继任安排。每档 35,311,992 股。
+ */
+export const TESLA_COMP_PLAN = {
+  asOf: '2025',
+  source: 'https://www.sec.gov/Archives/edgar/data/1318605/000110465925087598/tm252289-4_pre14a.htm',
+  /** 12 个市值门槛，美元。 */
+  marketCapMilestonesUsd: [2.0e12, 2.5e12, 3.0e12, 3.5e12, 4.0e12, 4.5e12, 5.0e12, 5.5e12, 6.0e12, 6.5e12, 7.5e12, 8.5e12],
+  /** 8 个调整后 EBITDA 门槛，美元/年（4,000 亿出现三次，照委托书原样）。 */
+  adjustedEbitdaMilestonesUsd: [50e9, 80e9, 130e9, 210e9, 300e9, 400e9, 400e9, 400e9],
+  /** 4 个产品目标。 */
+  productGoals: { vehiclesDelivered: 20e6, fsdSubscriptions: 10e6, botsDelivered: 1e6, robotaxisOperating: 1e6 },
+  sharesPerTranche: 35_311_992,
+} as const;
