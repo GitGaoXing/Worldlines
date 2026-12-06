@@ -150,7 +150,7 @@ export interface ProjectTemplateBalance {
 
 export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTemplateBalance>> = {
   groundDataCenter: { label: '地面数据中心', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
-  selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'auto' },
+  selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
   starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'launchOps', plannedDays: 91, costUsd: 2e9, costPerSize: null, repeatable: false, unit: 'launch' },
   orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'launchOps', plannedDays: 61, costUsd: 4e9, costPerSize: null, repeatable: false, unit: 'launch' },
   launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'launchOps', plannedDays: 150, costUsd: 1.5e9, costPerSize: null, repeatable: true, unit: 'launch' },
@@ -309,3 +309,15 @@ export const NEURALINK_START_LEVEL = 1;
 export const FUNDING_SMOOTH_DAYS = 30;
 /** 瓶颈提示：利用率达到这个值才算“正在卡”。 */
 export const BOTTLENECK_BIND_UTILIZATION = 0.9;
+
+// ============================================================================
+// M2 各实现包新增的常数（每个包只往自己的小节里加；用 Edit 小范围追加，不要整文件重写）
+// ============================================================================
+
+// ---- S1：经济、公司、事件 ----
+
+// ---- S2：项目、发射、在轨 ----
+
+// ---- S3：芯片、地面、算力、Grok ----
+
+// ---- 策略与节奏（第二波）----

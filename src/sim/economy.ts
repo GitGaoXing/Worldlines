@@ -175,6 +175,34 @@ export function trySpend(s: GameState, e: EntityId, usd: number, line: CostLine)
   return amt;
 }
 
+/**
+ * 这条支出线现在最多还能花多少，美元。离散的大额支出（一次发射、一颗卫星）先问这个，够了再花。
+ * 【STUB】现在只看现金；实现者加上资本计划对各投资线的限额。
+ */
+export function spendable(s: GameState, e: EntityId, _line: CostLine): number {
+  return cashOf(s, e);
+}
+
+/**
+ * 整笔支出：钱（和预算）够就全额花掉并返回 true；不够就一分不花、返回 false，同时把这笔记成“想花没花到”（资金压力）。
+ */
+export function trySpendExact(s: GameState, e: EntityId, usd: number, line: CostLine): boolean {
+  if (!(usd > 0) || !Number.isFinite(usd)) return false;
+  if (spendable(s, e, line) < usd) { s.finance.funding.requestedToday += usd; return false; }
+  trySpend(s, e, usd, line);
+  return true;
+}
+
+/**
+ * 关联供货入账：付款方已经用 trySpend 付过钱，这里把其中属于集团内另一家公司的那部分记成它的收入
+ * （例如自建电源里的 Megapack 由 Tesla 供货）。未合并时计入关联交易的年度累计。
+ */
+export function creditRelatedSupply(s: GameState, to: EntityId, usd: number, line: RevenueLine): void {
+  if (!(usd > 0) || !Number.isFinite(usd)) return;
+  earn(s, to, usd, line);
+  if (!s.finance.merged) s.finance.relatedParty.yearUsd += usd;
+}
+
 /** 记一笔收入，进实体的现金池。 */
 export function earn(s: GameState, e: EntityId, usd: number, line: RevenueLine): void {
   if (!(usd > 0) || !Number.isFinite(usd)) return;
