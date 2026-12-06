@@ -41,6 +41,8 @@ const FLAG_LABELS: Readonly<Record<TechFlag, string>> = {
   autoResearch: '可以委托“自动研究”这个业务域',
   neuralinkL2: 'Neuralink 2 级：监督容量 +2 格、信号读数噪声减半',
   neuralinkL3: 'Neuralink 3 级：监督容量 ×10',
+  physUnstructuredMarket: '可以把 Optimus 卖进非结构化体力市场（阶段二起生效）',
+  padCapMultiDaily: '发射台年上限的“一天多次”档（还要环评扩容项目）',
   neuralinkL4: 'Neuralink 4 级：人机共生结局的前提',
 };
 

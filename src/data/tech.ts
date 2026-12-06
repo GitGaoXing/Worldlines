@@ -58,6 +58,12 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - physSaleableShare   体力市场可卖份额的倍数。markets（C，5.6 / 8.2）
  * - researcherCost      研究人力单价的倍数（越小越好：同样的钱买更多人年）。tech.researchLaborFromSpend（G，8.2）
  * - terafabRamp         Terafab 良率爬坡天数的倍数（越小越好）。chips（B，5.4）
+ *
+ * M4 一波开工前由调度方补上（设计 8.3 表里要的读点，地基漏了；同样恒为 1、还没有节点给效果）：
+ * - optimusLineCap      单条 Optimus 产线年产上限的倍数（millionLine）。optimus（C，5.5 / 8.3）
+ * - optimusRecallRate   Optimus 召回概率的倍数（越小越好；optimusReliability）。optimus（C，5.5 / 8.3）
+ * - optimusLabor        每台工厂 Optimus 提供的人年数的倍数（factoryDuty；阶段一节点，读点处只在阶段 ≥ 2 生效）。optimus（C，8.3）
+ * - cybercabLineCap     Cybercab 单线年产上限的倍数（cybercabMass；阶段一节点，读点处只在阶段 ≥ 2 生效）。companies / markets（C，8.3）
  */
 export const TECH_EFFECT_KEYS = [
   'padTurnaround', 'flightCost', 'launchFailure',
@@ -67,6 +73,7 @@ export const TECH_EFFECT_KEYS = [
   // M4
   'satRadHardening', 'shellCapacity', 'kesslerRisk', 'cislunarMultiplier', 'teleopProductivity', 'lunarProductivity',
   'physSaleableShare', 'researcherCost', 'terafabRamp',
+  'optimusLineCap', 'optimusRecallRate', 'optimusLabor', 'cybercabLineCap',
 ] as const;
 export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
 
@@ -85,8 +92,14 @@ export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
  * - neuralinkL2    Neuralink 2 级（感知写入）：监督容量 +2 格、信号噪声减半。oversight.neuralinkLevel
  * - neuralinkL3    Neuralink 3 级（高带宽双向接口）：监督容量 ×10。阶段四以后（M3 锁定）
  * - neuralinkL4    Neuralink 4 级（全脑接口）：人机共生结局的前提。阶段四以后（M3 锁定）
+ * M4 一波开工前由调度方补上（设计 8.3；还没有节点解锁它们）：
+ * - physUnstructuredMarket  可以把 Optimus 卖进非结构化体力市场（dexterousHand；阶段一节点，读点处只在阶段 ≥ 2 生效）。markets（C，5.6）
+ * - padCapMultiDaily        发射台年上限的“一天多次”档（multiDailyLaunch；还要环评扩容项目，调度方 R-2 的双解锁）。launch（E，5.9）
  */
-export const TECH_FLAGS = ['dispatcher', 'autoResearch', 'neuralinkL2', 'neuralinkL3', 'neuralinkL4'] as const;
+export const TECH_FLAGS = [
+  'dispatcher', 'autoResearch', 'neuralinkL2', 'neuralinkL3', 'neuralinkL4',
+  'physUnstructuredMarket', 'padCapMultiDaily',
+] as const;
 export type TechFlag = (typeof TECH_FLAGS)[number];
 
 export type TechCarrier = { kind: 'research' } | { kind: 'project'; template: ProjectTemplateId };
