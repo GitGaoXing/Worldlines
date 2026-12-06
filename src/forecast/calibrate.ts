@@ -9,7 +9,7 @@
 //   模型读数不合法（≤ 0 却要取对数、NaN、+∞）时似然为 0（对数似然 −∞）。
 
 import { startCogShare, T0 } from '../data/priors';
-import { DISTRIBUTION_BY_QUANTITY, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES } from '../data/observations';
+import { DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES } from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
 import { DAYS_PER_YEAR } from './montecarlo';
@@ -25,6 +25,11 @@ export type ObservationQuantity =
   | 'horizonHours'
   /** 时间跨度在窗口 [tStart, t] 上的翻倍时间，天。 */
   | 'horizonDoublingDays'
+  /**
+   * Epoch 能力指数（ECI）的前沿纪录，分（时刻 t）。代理：起点的前沿 ECI + 每次时间跨度翻倍对应的分数 × 时间跨度相对起点的翻倍次数
+   * （observations.ts 的 ECI_FRONTIER_START、ECI_POINTS_PER_DOUBLING）。只取时间跨度的增量，所以与 H0 的取值无关。
+   */
+  | 'eciFrontier'
   /** 全球 AI 数据中心 IT 功率，GW。 */
   | 'aiPowerGW'
   /** 认知工作已替代份额（0–1）。 */
@@ -42,6 +47,7 @@ export { OBSERVATION_QUANTITIES, DISTRIBUTION_BY_QUANTITY };
 export const QUANTITY_LABELS: Readonly<Record<ObservationQuantity, { label: string; unit: string }>> = {
   horizonHours: { label: '时间跨度', unit: '小时' },
   horizonDoublingDays: { label: '时间跨度翻倍时间', unit: '天' },
+  eciFrontier: { label: '前沿能力指数（Epoch ECI）', unit: '分' },
   aiPowerGW: { label: 'AI 用电', unit: 'GW' },
   cogShareInUse: { label: '认知工作已替代份额', unit: '份额' },
   researchSpeedup: { label: '研究提速倍数', unit: '倍' },
@@ -132,6 +138,12 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
         out[i] = dl > 0 ? (DAYS_PER_YEAR * Math.log10(2) * (obs.t - t0)) / dl : Infinity;
       }
       return out;
+    }
+    case 'eciFrontier': {
+      // ECI(t) = 起点 ECI + 每次翻倍的分数 × log2(H(t)/H(T0))。
+      const a = interpStored(e, 'log10HorizonH', T0), b = interpStored(e, 'log10HorizonH', obs.t);
+      const perLog10 = ECI_POINTS_PER_DOUBLING / Math.log10(2);
+      return b.map((x, i) => ECI_FRONTIER_START + perLog10 * (x - a[i]));
     }
     case 'aiPowerGW': return pow10(interpStored(e, 'log10AiPowerGW', obs.t));
     case 'cogShareInUse': return interpStored(e, 'aCog', obs.t);

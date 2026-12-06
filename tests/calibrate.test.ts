@@ -5,7 +5,10 @@ import {
 } from '../src/forecast/calibrate';
 import { runEnsemble, simulateEnsemble, sampleEnsemble } from '../src/forecast/ensemble';
 import { effectiveSampleSize, weightedQuantile } from '../src/forecast/stats';
-import { ANCHORS, decimalYear, HYPOTHETICAL_READINGS, LAB_REVENUE_START_USD, READINGS, validateReading } from '../src/data/observations';
+import {
+  ANCHORS, decimalYear, ECI_FRONTIER_START, ECI_IMPLIED_DOUBLING_DAYS_2026, ECI_POINTS_PER_DOUBLING, HYPOTHETICAL_READINGS, LAB_REVENUE_START_USD,
+  READINGS, validateReading,
+} from '../src/data/observations';
 import { initWorld, horizonHours, stepWorldInPlace } from '../src/sim/world';
 import { P0_GW } from '../src/data/priors';
 
@@ -51,6 +54,22 @@ describe('predict', () => {
     expect(rel(dbl, expected)).toBeLessThan(1e-4);
     expect(() => predict(ens, obs({ quantity: 'horizonDoublingDays', t: 2028, value: 100 }))).toThrow();
     expect(() => predict(ens, obs({ quantity: 'horizonHours', t: 2040, value: 1 }))).toThrow();
+  });
+
+  it('ECI proxy: the start record at T0, plus points-per-doubling × horizon doublings since the start', () => {
+    const at = (t: number): number => predict(ens, obs({ quantity: 'eciFrontier', t, value: 180, distribution: 'normal' }))[RUN];
+    expect(at(2027)).toBeCloseTo(ECI_FRONTIER_START, 6);
+    const doublings = Math.log2(horizonHours(p, rows[52].G) / horizonHours(p, rows[0].G));
+    expect(at(2028)).toBeCloseTo(ECI_FRONTIER_START + ECI_POINTS_PER_DOUBLING * doublings, 3);
+    // 起点值不随 H0 变：每条世界线在 T0 都是同一个数
+    const all = predict(ens, obs({ quantity: 'eciFrontier', t: 2027, value: 180, distribution: 'normal' }));
+    for (let i = 0; i < all.length; i++) expect(all[i]).toBeCloseTo(ECI_FRONTIER_START, 6);
+    // 由 ECI 推算的 2026 年翻倍时间约 107 天
+    expect(ECI_IMPLIED_DOUBLING_DAYS_2026).toBeGreaterThan(104);
+    expect(ECI_IMPLIED_DOUBLING_DAYS_2026).toBeLessThan(110);
+    // 用户输入：能力指数用标准差（线性刻度），不能用对数标准差
+    expect(validateReading({ quantity: 'eciFrontier', value: 185, t: 2027.5, sd: 3 }).ok).toBe(true);
+    expect(validateReading({ quantity: 'eciFrontier', value: 185, t: 2027.5, logSd: 0.1 }).ok).toBe(false);
   });
 
   it('revenue proxy: start share (about 2.45% with v1 weights) ↔ the two labs’ run-rate', () => {

@@ -19,7 +19,10 @@ const LN10 = Math.log(10), LN2 = Math.log(2);
 const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
 
 // ---- 起点观测值
-const H0_MEDIAN = 40;             // 前沿模型 50% 时间跨度，小时（METR，2026-11-20）
+// 2027 年初前沿模型 50% 时间跨度的估计，小时（v1.1）。METR 2026-11-20 实测的是 9 月发布的两款（GPT-6 Astra 40 h、Opus 5.5 39 h）；
+// 到年底前沿已是 11 月发布的 Fable 5.2、GPT-6.2 Astra、Gemini 4 Neon，Epoch ECI 比 9 月那批高 2.5–4 分（约每 5 分一次翻倍，折 56–70 h），
+// METR 自己的趋势线（110 天翻倍、2027 年 7 月到 200 h）在 2027 年初约 53–63 h。取 60。
+const H0_MEDIAN = 60;
 const P0_GW = 35;                 // 全球 AI 数据中心 IT 功率，GW（由 Epoch 2026-12 数据推算）
 const Y0_USD = 128.0e12;          // 世界年产出（名义），美元/年（IMF《世界经济展望》2026 年 10 月）
 const AI_CAPEX_USD_PER_W = 38;    // AI 数据中心每瓦 IT 功率的全部造价（含芯片），美元/W（Epoch 造价拆分，2026；其他估计约 35–60）
@@ -67,7 +70,7 @@ export function sampleParams(rng, over = {}) {
   const z = gauss(rng);
   const p = {
     // 能力与研发反馈
-    H0: H0_MEDIAN * Math.pow(10, (z < 0 ? 0.25 : 0.5) * z),   // 起点时间跨度，测量误差上宽下窄
+    H0: H0_MEDIAN * Math.pow(10, (z < 0 ? 0.25 : 0.4) * z),   // 起点时间跨度，测量误差上宽下窄（v1.1：90% 区间 23–272 h，上沿与 v1 的 265 h 基本不变）
     kappa: clamp(norm(rng, 0.75, 0.55, 0.95), 0.4, 1.2),      // 有效算力每涨 1 个量级，时间跨度涨多少量级
     H_AR: logn(rng, 20000, 800, 500000),                      // AI 研究基本自动化所需的 50% 时间跨度，小时
     stall: rng() < 0.12 ? 1.5 + 1.5 * rng() : 1,              // 12% 的世界线里现有范式撞墙，门槛乘 1.5–3
@@ -77,7 +80,7 @@ export function sampleParams(rng, over = {}) {
     gS0: logn(rng, 0.5, 0.3, 0.8),                            // 没有 AI 助力时的软件效率进步，OOM/年
     aL: clamp(norm(rng, 0.4, 0.15, 0.65), 0.05, 0.9),         // 研究投入里人力的指数
     aX: clamp(norm(rng, 0.35, 0.1, 0.6), 0.05, 0.9),          // 研究投入里实验算力的指数
-    aR0: 0.4 + 0.4 * rng(),                                   // 起点已自动化的研究任务份额
+    aR0: 0.6 + (0.9 - 0.6) * rng(),                                 // 起点已自动化的研究任务份额（v1.1：0.6–0.9，人力放大 2.5–10 倍；依据见 priors.ts）
     nu: logn(rng, 1000, 30, 30000),                           // 到 AR 时 AI 研究员数量，相对起点人类研究队伍的倍数
     Smax: clamp(norm(rng, 10, 6, 14), 3, 16),                 // 软件效率的剩余空间，OOM
     // 算力、能效与电力
@@ -114,7 +117,7 @@ export function sampleParams(rng, over = {}) {
 
 // 先验中位数组成的参考世界线，--trace 用
 export const MEDIAN = {
-  H0: 40, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.6, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.75, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };
@@ -358,8 +361,8 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
     ['翻倍时间短于 120 天', (r) => dbl(r) < 120],
     ['翻倍时间 120–160 天', (r) => dbl(r) >= 120 && dbl(r) <= 160],
     ['翻倍时间长于 160 天', (r) => dbl(r) > 160],
-    ['年底时间跨度超过 800 h', (r) => hz(r, 'G2028') > 800],
-    ['年底时间跨度不到 150 h', (r) => hz(r, 'G2028') < 150],
+    ['年底时间跨度超过 1,200 h', (r) => hz(r, 'G2028') > 1200],   // v1.1：门槛随起点中位（40 → 60 h）同比例上移，仍是起点的 20 倍
+    ['年底时间跨度不到 225 h', (r) => hz(r, 'G2028') < 225],      // 起点的 3.75 倍
   ];
   out.signpostTable = {};
   console.log('\n路标分组表（2027 年的读数 → 占世界线 / AR 在 2030 年前的概率 / AR 中位 / COG50 中位）');

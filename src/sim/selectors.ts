@@ -25,7 +25,7 @@ import {
 import { gapMonths, gapOOM } from './research';
 import { MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
 import { currentSatTech, manifestKg, satSpec, specBinding, specEffectiveW } from './orbital';
-import { starlinkCapacitySats, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
+import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
 import {
   padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFlightRate, starshipFlightsPerYearCap,
   starshipStartCostInputs, verifiedReuses,
@@ -718,9 +718,9 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
   const satKg = starlinkSatelliteMassKg();
   const satsPerFlight = satKg > 0 ? st.payloadKg / satKg : 0;
   const sl = s.companies.starlink;
-  const capNow = starlinkCapacitySats(sl);
-  const capAfter = starlinkCapacitySats({ satellites: sl.satellites + satsPerFlight, v3Satellites: sl.v3Satellites + satsPerFlight });
-  const subsCapPerFlight = (capAfter - capNow) * starlinkGrowthParams().subsPerSatellite;
+  const capNow = starlinkCapacityBps(sl);
+  const capAfter = starlinkCapacityBps({ v3Satellites: sl.v3Satellites + satsPerFlight });
+  const subsCapPerFlight = (capAfter - capNow) * starlinkGrowthParams().k;
   const waitingCount = s.orbital.manifest.reduce((a, m) => a + m.count, 0);
   return {
     pads: st.pads, padList, padTurnaroundDays: turn, targetFlightsPerYear: st.targetFlightsPerYear,

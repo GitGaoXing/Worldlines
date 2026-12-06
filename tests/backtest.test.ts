@@ -6,16 +6,18 @@ import {
 } from '../src/sim/world';
 import {
   ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, STANDALONE_SEED_SALT,
-  STARLINK_BACKTEST, STARLINK_OPERATING_SATS, STARLINK_SUBSCRIBERS_TABLE, START_2019, worldStart2019Spec,
+  STARLINK_BACKTEST, STARLINK_CAPACITY_BACKTEST, STARLINK_LAUNCHED_BY_GEN, STARLINK_OPERATING_SATS, STARLINK_SUBSCRIBERS_TABLE, START_2019,
+  worldStart2019Spec,
 } from '../src/data/backtest2019';
 import {
-  anyObservedMiss, drawRange, evaluateIndicators, falconCostInputs, falconMidDraw, fitStarlinkBeforeCutoff, INDICATOR_CLASSES, INDICATORS,
-  launchCostSample, projectStarlink, rangeMid, starlinkPointForecast, starlinkSample, summarizeClass, judge, quantileOf, rankOf, runBacktest,
-  sensitivitySetup, START_2019_WORLD,
+  anyObservedMiss, drawRange, evaluateIndicators, falconCostInputs, falconMidDraw, fitStarlinkByCount, INDICATOR_CLASSES, INDICATORS,
+  launchCostSample, projectStarlinkByCount, rangeMid, starlinkByCountPointForecast, starlinkByCountSample, summarizeClass, judge, quantileOf, rankOf, runBacktest,
+  sensitivitySetup, START_2019_WORLD, fitStarlinkCapacity, linearAt, projectStarlinkCapacity, starlinkCapacityIndexAt,
+  starlinkCapacityPointForecast, starlinkCapacitySample, starlinkCapacitySetups,
   type IndicatorResult,
 } from '../src/forecast/backtest';
 import { starshipCostPerKgFrom } from '../src/sim/launch';
-import { fitLogisticFromSeries, seriesValueAt } from '../src/sim/companies';
+import { fitLogisticFromSeries, fitLogisticWithCapacity, seriesValueAt } from '../src/sim/companies';
 import { START } from '../src/data/start2027';
 
 const ASOF_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
@@ -108,7 +110,7 @@ describe('2019 backtest run', () => {
     // Starlink 订户的实际值是观测 → observed；入轨成本的实际值是第三方估计 → reference
     expect(byClass('observed')).toEqual(['horizon', 'computeStock', 'capex', 'aiPower2027', 'starlink']);
     expect(byClass('consistency')).toEqual(['aR2027', 'aCog2027', 'speedup2027']);
-    expect(byClass('reference')).toEqual(['trainingRun', 'launchCost']);
+    expect(byClass('reference')).toEqual(['trainingRun', 'launchCost', 'starlinkByCount']);
     expect(byClass('pending')).toEqual([]);
     expect(INDICATOR_CLASSES.map((c) => c.cls)).toEqual(['observed', 'consistency', 'reference', 'pending']);
     for (const c of INDICATOR_CLASSES) expect(c.explain.length).toBeGreaterThan(10);
@@ -255,7 +257,7 @@ describe('M2 backtest: Falcon 9 launch cost (reference)', () => {
   });
 });
 
-describe('M2 backtest: Starlink subscribers (observed, out of sample)', () => {
+describe('M2 backtest: Starlink subscribers by satellite count (superseded, kept as reference)', () => {
   it('series are sorted, positive and carry sources; the cutoff follows the declared rule', () => {
     for (const series of [STARLINK_SUBSCRIBERS_TABLE, STARLINK_OPERATING_SATS]) {
       for (let i = 0; i < series.length; i++) {
@@ -280,9 +282,9 @@ describe('M2 backtest: Starlink subscribers (observed, out of sample)', () => {
   });
 
   it('the fit uses only points before the cutoff', () => {
-    const base = fitStarlinkBeforeCutoff(STARLINK_SUBSCRIBERS_TABLE, STARLINK_BACKTEST.cutoff);
+    const base = fitStarlinkByCount(STARLINK_SUBSCRIBERS_TABLE, STARLINK_BACKTEST.cutoff);
     const tampered = STARLINK_SUBSCRIBERS_TABLE.map((p) => (p.t < STARLINK_BACKTEST.cutoff ? p : { ...p, value: p.value * 7 }));
-    expect(fitStarlinkBeforeCutoff(tampered, STARLINK_BACKTEST.cutoff)).toEqual(base);
+    expect(fitStarlinkByCount(tampered, STARLINK_BACKTEST.cutoff)).toEqual(base);
     const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < STARLINK_BACKTEST.cutoff);
     expect(base.points).toBe(used.length);
     const raw = fitLogisticFromSeries(used);
@@ -296,26 +298,92 @@ describe('M2 backtest: Starlink subscribers (observed, out of sample)', () => {
     const fit = { cutoff: 2023, points: 7, r: 1.2, K: 5e6, subsPerSatellite: 5000, tLast: 2022.9, nLast: 1e6 };
     const dt = 2026.75 - 2022.9;
     const closed = 5e6 / (1 + (5e6 / 1e6 - 1) * Math.exp(-1.2 * dt));
-    expect(projectStarlink(fit, 2026.75, flat)).toBeCloseTo(closed, 0);
-    expect(projectStarlink({ ...fit, K: null, subsPerSatellite: null }, 2026.75, flat)).toBeCloseTo(1e6 * Math.exp(1.2 * dt), -2);
+    expect(projectStarlinkByCount(fit, 2026.75, flat)).toBeCloseTo(closed, 0);
+    expect(projectStarlinkByCount({ ...fit, K: null, subsPerSatellite: null }, 2026.75, flat)).toBeCloseTo(1e6 * Math.exp(1.2 * dt), -2);
   });
 
   it('samples are deterministic and the point forecast sits inside the sampled range', () => {
-    const a = starlinkSample(300, 77), b = starlinkSample(300, 77);
+    const a = starlinkByCountSample(300, 77), b = starlinkByCountSample(300, 77);
     expect(Array.from(b)).toEqual(Array.from(a));
     for (const v of a) expect(Number.isFinite(v) && v > 0).toBe(true);
-    const p = starlinkPointForecast().value;
+    const p = starlinkByCountPointForecast().value;
     expect(p).toBeGreaterThan(quantileOf(a, 0.05));
     expect(p).toBeLessThan(quantileOf(a, 0.95));
-    const ind = INDICATORS.find((i) => i.id === 'starlink')!;
-    expect(ind.kind).toBe('observed');
-    expect(Array.from(ind.sample!(50, 5))).toEqual(Array.from(starlinkSample(50, 5 ^ STANDALONE_SEED_SALT.starlink)));
+    const ind = INDICATORS.find((i) => i.id === 'starlinkByCount')!;
+    expect(ind.kind).toBe('reference');
+    expect(Array.from(ind.sample!(50, 5))).toEqual(Array.from(starlinkByCountSample(50, 5 ^ STANDALONE_SEED_SALT.starlink)));
   });
 
   it('every sensitivity cutoff with at least three points can be fitted', () => {
     for (const c of STARLINK_BACKTEST.sensitivityCutoffs) {
       if (STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < c).length < 3) continue;
-      expect(Number.isFinite(starlinkPointForecast(c).value)).toBe(true);
+      expect(Number.isFinite(starlinkByCountPointForecast(c).value)).toBe(true);
     }
+  });
+});
+
+describe('M2 B round 2: Starlink cap by network capacity (observed, out of sample)', () => {
+  it('launched-by-generation series are sorted, sourced and cumulative (non-decreasing)', () => {
+    for (const series of [STARLINK_LAUNCHED_BY_GEN.v1, STARLINK_LAUNCHED_BY_GEN.v2mini]) {
+      for (let i = 0; i < series.length; i++) {
+        expect(series[i].asOf).toMatch(ASOF_RE);
+        expect(series[i].source.startsWith('https://')).toBe(true);
+        expect(series[i].quality).toBe('estimate');
+        if (i > 0) { expect(series[i].t).toBeGreaterThan(series[i - 1].t); expect(series[i].value).toBeGreaterThanOrEqual(series[i - 1].value); }
+      }
+    }
+    expect(linearAt(STARLINK_LAUNCHED_BY_GEN.v2mini, 2024.5)).toBeCloseTo((936 + 2918) / 2, 9);
+  });
+
+  it('the capacity index equals the operational count before V2 mini, and follows the declared weighting after', () => {
+    for (const t of [2020.5, 2021.5, 2022.5, 2022.958]) {
+      expect(starlinkCapacityIndexAt(t)).toBeCloseTo(seriesValueAt(STARLINK_OPERATING_SATS, t), 9);
+    }
+    const t = 2026.75, O = seriesValueAt(STARLINK_OPERATING_SATS, t);
+    const v1 = linearAt(STARLINK_LAUNCHED_BY_GEN.v1, t), dtc = STARLINK_LAUNCHED_BY_GEN.snapshot.dtcInOrbit;
+    const v2 = linearAt(STARLINK_LAUNCHED_BY_GEN.v2mini, t) - dtc;
+    const w = STARLINK_CAPACITY_BACKTEST.weights;
+    expect(starlinkCapacityIndexAt(t)).toBeCloseTo(O * (w.v1 * v1 + w.v2mini * v2 + w.dtc * dtc) / (v1 + v2 + dtc), 6);
+    // 权重越大、扣掉 V1 离轨，指数越大
+    expect(starlinkCapacityIndexAt(t, { v2miniWeight: 5 })).toBeGreaterThan(starlinkCapacityIndexAt(t));
+    expect(starlinkCapacityIndexAt(t, { v1Loss: true })).toBeGreaterThan(starlinkCapacityIndexAt(t));
+    expect(starlinkCapacityIndexAt(2022.5, { v1Loss: true })).toBe(starlinkCapacityIndexAt(2022.5));
+  });
+
+  it('the main fit uses only pre-cutoff subscriber points and the same game function', () => {
+    const [main] = starlinkCapacitySetups();
+    const base = fitStarlinkCapacity(STARLINK_SUBSCRIBERS_TABLE, main.cutoff, main.capacity);
+    const tampered = STARLINK_SUBSCRIBERS_TABLE.map((p) => (p.t < main.cutoff ? p : { ...p, value: p.value * 7 }));
+    expect(fitStarlinkCapacity(tampered, main.cutoff, main.capacity)).toEqual(base);
+    const raw = fitLogisticWithCapacity(STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < main.cutoff), main.capacity);
+    expect(base.r).toBe(raw.r);
+    expect(base.k).toBe(raw.k);
+    expect(base.pairs).toBe(6);
+  });
+
+  it('setups: main is out of sample at 2023.0; only the Tbps check is marked in-sample', () => {
+    const setups = starlinkCapacitySetups();
+    expect(setups.map((x) => x.id)).toEqual(['main', 'v2w3', 'v2w5', 'tbps', 'v1loss']);
+    expect(setups.filter((x) => x.inSample).map((x) => x.id)).toEqual(['tbps']);
+    for (const x of setups) if (!x.inSample) expect(x.cutoff).toBe(STARLINK_BACKTEST.cutoff);
+  });
+
+  it('samples are deterministic; the indicator wires to the main setup', () => {
+    const a = starlinkCapacitySample(200, 11), b = starlinkCapacitySample(200, 11);
+    expect(Array.from(b)).toEqual(Array.from(a));
+    for (const v of a) expect(Number.isFinite(v) && v > 0).toBe(true);
+    const p = starlinkCapacityPointForecast().value;
+    expect(p).toBeGreaterThan(quantileOf(a, 0.02));
+    expect(p).toBeLessThan(quantileOf(a, 0.98));
+    const ind = INDICATORS.find((i) => i.id === 'starlink')!;
+    expect(ind.kind).toBe('observed');
+    expect(Array.from(ind.sample!(40, 3))).toEqual(Array.from(starlinkCapacitySample(40, 3 ^ STANDALONE_SEED_SALT.starlink)));
+  });
+
+  it('projection with constant capacity equals the closed-form logistic', () => {
+    const flat = [{ t: 2000, value: 1000 }, { t: 2100, value: 1000 }];
+    const fit = { cutoff: 2023, pairs: 6, r: 1.2, k: 5000, tLast: 2022.9, nLast: 1e6 };
+    const dt = 2026.75 - 2022.9, K = 5e6;
+    expect(projectStarlinkCapacity(fit, flat)).toBeCloseTo(K / (1 + (K / 1e6 - 1) * Math.exp(-1.2 * dt)), 0);
   });
 });

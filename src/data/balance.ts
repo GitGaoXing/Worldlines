@@ -276,7 +276,7 @@ export const GROK_TRAIN_SHARE_START = 0.5;
 /** 扩散速度 λ：落后者每年追回差距的比例，1/年（PLAN「玩家的 Grok 与前沿」）。 */
 export const DIFFUSION_LAMBDA = 1.0;
 /**
- * 开局落后前沿的那 1 个量级（START.spacex.grokGapToFrontier）里，有多少算在软件效率上。
+ * 开局落后前沿的那段差距（START.spacex.grokGapToFrontier，v1.1 起按 Epoch 能力指数推算为 1.3 个量级）里，有多少算在软件效率上。
  * 软件上的差距靠扩散每年追回 λ 倍；其余算在训练算力的规模上，只能靠多投训练算力追。
  */
 export const GROK_GAP_SOFTWARE_SHARE = 0.5;

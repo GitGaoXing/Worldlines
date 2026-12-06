@@ -13,7 +13,15 @@
  * 单位约定同 priors.ts：时间跨度小时，功率 GW，增速 OOM/年，金额美元。
  */
 
+import { HISTORY } from './history';
 import { AI_CAPEX_USD_PER_W, PRIORS, startCogShare, W_PER_GW, type ParamKey, type PriorSpec } from './priors';
+
+/** 2027 先验里的 a_R0（自洽性检验的“实际值”从它读，不写字面量；先验改了这里跟着变）。 */
+const AR0_PRIOR_2027 = ((): { min: number; max: number } => {
+  const spec = PRIORS.find((x) => x.key === 'aR0');
+  if (spec === undefined || spec.kind !== 'uniform') throw new Error('backtest2019: 2027 先验里的 a_R0 不是均匀分布');
+  return { min: spec.min, max: spec.max };
+})();
 
 /** 带出处的回测数据项。 */
 export interface BacktestDatum {
@@ -306,9 +314,10 @@ export const ACTUAL_2026 = {
     note: 'start2027.ts aiDataCenterPower：Epoch 跟踪站点 16.3 GW ÷ 覆盖率 46% 推算，没有给区间。',
   },
   researchAutomation2027: {
-    value: 0.6, unit: '份额', label: '2027 年初已自动化的研究任务', asOf: '2026-11',
-    source: 'https://metr.org/anthropic-ai-rd-acceleration-assessment-oct-2026.pdf', range: [0.4, 0.8],
-    note: '不是观测值：是 2027 先验 a_R0（0.4–0.8 均匀）的中点，依据是 METR 对 Anthropic 的评估与公开模型指数（WORLD_MODEL.md）。',
+    value: (AR0_PRIOR_2027.min + AR0_PRIOR_2027.max) / 2, unit: '份额', label: '2027 年初已自动化的研究任务', asOf: '2026-11',
+    source: 'https://metr.org/anthropic-ai-rd-acceleration-assessment-oct-2026.pdf', range: [AR0_PRIOR_2027.min, AR0_PRIOR_2027.max],
+    note: '不是观测值：是 2027 先验 a_R0（均匀分布，从 priors.ts 的 PRIORS 读）的中点；v1.1 起是 0.6–0.9（v1 是 0.4–0.8），'
+      + '依据是 METR 对 Anthropic 的评估和前沿实验室自己披露的研发自动化数据（WORLD_MODEL.md）。',
   },
   cognitiveInUse2027: {
     value: startCogShare(), unit: '份额', label: '2027 年初认知类已在用份额', asOf: '2026',
@@ -458,42 +467,15 @@ export const FALCON_2026 = {
 
 // ---- Starlink 订户：样本外拟合的输入 ----
 
-const WIKI_STARLINK = 'https://en.wikipedia.org/wiki/Starlink';
-/** 月份数据记在月中：t = 年 + (月 − 0.5) / 12。 */
-const mid = (y: number, m: number): number => y + (m - 0.5) / 12;
-const subPt = (y: number, m: number, value: number, note?: string): SourcedPoint => ({
-  t: mid(y, m), value, asOf: `${y}-${String(m).padStart(2, '0')}`, source: WIKI_STARLINK, quality: 'secondary', opened: true, ...(note ? { note } : {}),
-});
-
 /**
  * Starlink 订户的 22 点表（Wikipedia「Starlink」条目的订户表，调研文件 verified，打开过原文）。订户 = 一条在用的服务线路。
- * 调研文件把这张表标成 primary；按本项目的约定 Wikipedia 是聚合器，这里记 secondary。表的脚注指向的原始报道没有逐条核对。
- * 多数点是“突破 X 万”式的里程碑公告（取整）。history.ts 的 starlinkSubscribers（游戏参数的拟合来源，6 点）不动。
+ * M2 B 第二轮：数据移到 history.ts 的 HISTORY.starlinkSubscribersTable（游戏按容量拟合也用它），这里只是换成 SourcedPoint。
+ * 调研文件把这张表标成 primary；按本项目的约定 Wikipedia 是聚合器，记 secondary。表的脚注指向的原始报道没有逐条核对。
+ * 多数点是“突破 X 万”式的里程碑公告（取整）。截止日之前的点全部使用、不剔除（含 2021-02 的公测点）。末点 2026-09-30 是回测目标，不参与拟合。
  */
-export const STARLINK_SUBSCRIBERS_TABLE: readonly SourcedPoint[] = [
-  subPt(2021, 2, 10e3, '公测阶段（FCC 文件经媒体转述的约 1 万户）。按“截止日之前的点全部使用、不剔除”的规则保留。'),
-  subPt(2021, 6, 100e3),
-  subPt(2021, 11, 140e3),
-  subPt(2022, 2, 250e3),
-  subPt(2022, 6, 500e3),
-  subPt(2022, 9, 700e3),
-  subPt(2022, 12, 1.0e6, 'SpaceX 2022-12-19 宣布突破 100 万。'),
-  subPt(2023, 5, 1.5e6),
-  subPt(2023, 9, 2.0e6),
-  subPt(2023, 12, 2.3e6),
-  subPt(2024, 3, 2.6e6),
-  subPt(2024, 5, 3.0e6),
-  subPt(2024, 9, 4.0e6),
-  subPt(2024, 12, 4.4e6),
-  subPt(2025, 3, 5.0e6),
-  subPt(2025, 6, 6.0e6),
-  subPt(2025, 8, 7.0e6),
-  subPt(2025, 11, 8.0e6),
-  subPt(2025, 12, 8.9e6),
-  subPt(2026, 3, 10.3e6),
-  subPt(2026, 6, 12.0e6),
-  { t: 2026.75, value: 13.6e6, asOf: '2026-09-30', source: WIKI_STARLINK, quality: 'secondary', opened: true, note: '回测的目标点（ACTUAL_2026.starlinkSubscribers），不参与拟合。' },
-];
+export const STARLINK_SUBSCRIBERS_TABLE: readonly SourcedPoint[] = HISTORY.starlinkSubscribersTable.points.map((p) => ({
+  t: p.t, value: p.value, asOf: p.asOf, source: p.source, quality: p.quality, opened: p.opened ?? false, ...(p.note ? { note: p.note } : {}),
+}));
 
 const MCDOWELL_LOG = 'https://planet4589.org/space/con/star/log.dat';
 const satPt = (t: number, value: number, asOf: string): SourcedPoint => ({ t, value, asOf, source: MCDOWELL_LOG, quality: 'primary', opened: true });
@@ -547,6 +529,76 @@ export const STARLINK_BACKTEST = {
   noiseSigmaLn: 0.1,
   stepYears: 1 / 52,
   sensitivityCutoffs: [2022.0, 2024.0, 2025.0, 2026.0] as readonly number[],
+} as const;
+
+// ---- M2 B 第二轮：Starlink 上限按网络容量（定表 2026-12-05，第一次运行按容量的版本之前）----
+
+const MCDOWELL_STATS = 'https://planet4589.org/space/con/star/stats.html';
+const genPt = (t: number, value: number, asOf: string, note?: string): SourcedPoint => ({
+  t, value, asOf, source: MCDOWELL_STATS, quality: 'estimate', opened: true, ...(note ? { note } : {}),
+});
+
+/**
+ * 分代的累计发射量（不是在轨数），用来把 McDowell 的在运行总数（STARLINK_OPERATING_SATS，O 列）按比例拆成各代。
+ * 来源：调研文件 starlink_capacity.json 类别 C（McDowell 逐次发射表由 WebFetch 的摘要模型加总，等级 estimate，打开过页面）。
+ * 点之间按线性插值（累计量从 0 起，不能对数插值），两端取端点值。
+ */
+export const STARLINK_LAUNCHED_BY_GEN = {
+  /** V1.0 + V1.5（V1.5 发射在 2024 年初前后结束：Wikipedia 给 V1.5 合计 2,987，McDowell 2,974，差 13 颗，取 McDowell）。 */
+  v1: [
+    genPt(2020.0, 60, '2019-12-31', 'V1.0 2019-11 的第一批 60 颗（2019-05 的 v0.9 不计）。'),
+    genPt(2021.0, 893, '2020-12-31'),
+    genPt(2022.0, 1869, '2021-12-31', '1,665 V1.0 + 204 V1.5。'),
+    genPt(2023.0, 3591, '2022-12-31'),
+    genPt(2024.0, 4639, '2023-12-31', '1,665 + 2,974；之后不再增加。'),
+  ] as readonly SourcedPoint[],
+  /** V2 mini（含 D2C 直连手机卫星），首发 2023-02。 */
+  v2mini: [
+    genPt(2023.0, 0, '2022-12-31', '首发是 2023-02 的 Group 6-1。'),
+    genPt(2024.0, 936, '2023-12-31'),
+    genPt(2025.0, 2918, '2024-12-31'),
+    genPt(2025.783, 5890, '2025-10-13', '只读到 2025 年第 286 天的发射；之后到年底没读到。'),
+    genPt(2026.926, 8336, '2026-12-05', 'Wikipedia 发射列表的信息框同为 8,336（到 2026-10-31）。'),
+  ] as readonly SourcedPoint[],
+  /** McDowell 2026-12-05 快照：D2C 在轨 636、在运行 633；V1.5 在运行 1,539（V1.0 在运行 0）；V2 mini（非 D2C）在运行 7,106；V3 在运行 0。 */
+  snapshot: {
+    dtcInOrbit: 636, v1Operational: 1539, v2miniOperational: 7106, dtcOperational: 633, v3Operational: 0,
+    asOf: '2026-12-05', source: MCDOWELL_STATS, quality: 'primary', opened: true,
+  },
+} as const;
+
+/**
+ * 按容量的 Starlink 回测：方法参数（第一次运行之前定，之后不因结果改）。
+ *
+ * 1. 容量指数 C(t)（单位：V1 等效在运行卫星）：
+ *    C(t) = O(t) × Σ_g w_g·L_g(t) / Σ_g L_g(t)，O(t) 是 McDowell 的在运行总数（STARLINK_OPERATING_SATS），
+ *    L_g(t) 是 g 代的“在册量”：V1.x = 累计发射 L1(t)；D2C = 636 × clamp(t − 2024.0, 0, 1)（D2C 分年发射量没有找到，
+ *    假设 2024 年内线性发射完，2024 年以前为 0）；V2 mini（非 D2C）= 累计发射 L2(t) − D2C(t)。
+ *    权重 w：V1.x = 1、V2 mini = 4（SpaceX：约为早期型号的 4 倍，没有核实到 Gbps）、D2C = 0（不提供宽带）、V3 = 40（10 × V2 mini）；
+ *    到 2026-12-05 V3 在运行 0 颗，所以 V3 项为 0。
+ *    已知偏差：按累计发射拆分时没有扣除 V1 的离轨（到 2026-12 V1.x 发射 4,639 颗、在运行只剩 1,539），所以后期 V1 的份额偏高、C 偏低。
+ *    截止日（2023.0）之前全是 V1，C = O，权重只影响截止日之后的外推。
+ * 2. 模型：dS/dt = r·S·(1 − S/(k·C(t)))。用 2023.0 之前的订户点拟合 (r, k)：相邻两点的年增长率 g = ln(S₂/S₁)/Δt，
+ *    对 x = S̄/C̄（S̄、C̄ 取两端的几何平均）做普通最小二乘 g = r − (r/k)·x（companies.ts fitLogisticWithCapacity，游戏用同一个函数）。
+ *    截止日之后的 C(t) 用实际值（条件预测）。外推、噪声区间（每点 ±10%，2,000 次）、步长与上一轮相同。
+ * 3. 敏感性（不替代主结果，只列不判定）：
+ *    (a) V2 mini 权重取 3 和 5；
+ *    (b) 直接用 SpaceX 公布的全网 Tbps（HISTORY.starlinkCapacity，2024 年底起才有）做 C(t)：只能用 2025.0–2026.5 之间的订户点拟合，
+ *        再外推到 2026-09-30（2026.5 之后 C 取末值 800 Tbps）。目标点前三个月的点都在拟合里，这是样本内的一致性检查，不是样本外检验；
+ *        游戏的参数就是这样拟合的。
+ *    (c) V1 扣离轨：V1.x 的在册量 = L1(t) − 3,100 × clamp((t − 2023.0)/(2026.926 − 2023.0), 0, 1)
+ *        （3,100 = 发射 4,639 − 2026-12-05 在运行 1,539，假设 2023 年起线性离轨），其余同主方法。
+ * 4. 上一轮“按颗数”的结果保留一行对照（参考类，标明已被取代），不删。
+ */
+export const STARLINK_CAPACITY_BACKTEST = {
+  weights: { v1: 1, v2mini: 4, dtc: 0, v3: 40 },
+  dtcRamp: { start: 2024.0, end: 2025.0 },
+  sensitivityV2miniWeights: [3, 5] as readonly number[],
+  v1Loss: { total: 4639 - 1539, start: 2023.0, end: 2026.926 },
+  /** 容量指数的取样步长（周），用来生成插值用的点列。 */
+  indexStepYears: 1 / 52,
+  indexStart: 2020.0,
+  indexEnd: 2026.926,
 } as const;
 
 /** 两项独立抽样（不依赖世界线）的随机流：种子 = 回测种子 XOR 这个数，与世界线的随机流分开。 */

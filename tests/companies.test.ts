@@ -4,8 +4,8 @@ import { HISTORY } from '../src/data/history';
 import { COMP_TIER_CREDIBILITY_GAIN, CYBERCAB_CAPEX_PER_UNIT_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, DAYS_PER_YEAR, MERGER_REVIEW_DAYS, PROJECT_TEMPLATES } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import {
-  companyFlowsPerYear, fitLogisticFromSeries, fitPowerLawExponent, makeCompanyFlows, seriesValueAt, spacexStartProgramSpendPerYear, starlinkArpuAt,
-  starlinkCapacitySats, starlinkGrowthParams, starlinkSatelliteMassKg, starlinkSubscriberStep, stepCompanies, isMergerReview,
+  companyFlowsPerYear, fitLogisticFromSeries, fitLogisticWithCapacity, fitPowerLawExponent, makeCompanyFlows, seriesValueAt, spacexStartProgramSpendPerYear, starlinkArpuAt,
+  starlinkCapacityBps, starlinkGrowthParams, starlinkSatelliteMassKg, starlinkSubscriberStep, stepCompanies, isMergerReview,
 } from '../src/sim/companies';
 import { entityDebtRate, startBase, type FlowLine } from '../src/sim/economy';
 import { applyAction } from '../src/sim/actions';
@@ -90,13 +90,32 @@ describe('第 0 天的年化收入与成本对上起点（2.2 节）', () => {
 });
 
 describe('Starlink 用户增长（纯函数）', () => {
-  it('参数由历史序列拟合：r > 0，上限高于起点用户', () => {
-    const fit = fitLogisticFromSeries(HISTORY.starlinkSubscribers.points);
+  it('参数由订户表与容量序列一起拟合（M2 B 第二轮）：r > 0，起点上限高于起点用户', () => {
+    const fit = fitLogisticWithCapacity(HISTORY.starlinkSubscribersTable.points, HISTORY.starlinkCapacity.points);
+    expect(fit.pairs).toBe(6); // 2025.0–2026.5 里的 7 个订户点
     expect(fit.r).toBeGreaterThan(0);
-    expect(fit.K).not.toBeNull();
-    expect(fit.K!).toBeGreaterThan(START.spacex.starlinkSubscribers.value);
+    expect(fit.k).not.toBeNull();
     const p = starlinkGrowthParams();
-    expect(p.subsPerSatellite * START.spacex.starlinkOperating.value).toBeCloseTo(fit.K!, 0);
+    expect(p.r).toBe(fit.r);
+    expect(p.k).toBe(fit.k);
+    expect(p.k * START.spacex.starlinkNetworkCapacity.value).toBeGreaterThan(START.spacex.starlinkSubscribers.value);
+  });
+  it('按容量的拟合：一条容量在涨、上限随容量的逻辑斯谛序列能还原 r、k；容量序列之外的点对不用', () => {
+    const r = 1.5, k = 2e-8, C0 = 3e14, g = 0.6;
+    const cap = Array.from({ length: 41 }, (_, i) => ({ t: i * 0.1, value: C0 * Math.exp(g * i * 0.1) }));
+    // 细步长数值积分出“真”序列，取 9 个点
+    let n = 1e6; const pts: { t: number; value: number }[] = [];
+    for (let i = 0; i <= 4000; i++) {
+      const t = i / 1000;
+      if (i % 500 === 0) pts.push({ t, value: n });
+      n += r * n * (1 - n / (k * C0 * Math.exp(g * t))) / 1000;
+    }
+    const fit = fitLogisticWithCapacity(pts, cap);
+    expect(fit.r).toBeCloseTo(r, 0);
+    expect(fit.k! / k).toBeGreaterThan(0.85);
+    expect(fit.k! / k).toBeLessThan(1.15);
+    expect(fitLogisticWithCapacity([...pts, { t: 9, value: 1e9 }], cap)).toEqual(fit);
+    expect(() => fitLogisticWithCapacity(pts.slice(0, 2), cap)).toThrow();
   });
   it('逻辑斯谛：拟合一条纯逻辑斯谛的序列能还原参数', () => {
     const r = 0.8, K = 5e7, N0 = 1e6;
@@ -106,28 +125,28 @@ describe('Starlink 用户增长（纯函数）', () => {
     expect(fit.K! / K).toBeGreaterThan(0.85);
     expect(fit.K! / K).toBeLessThan(1.15);
   });
-  it('一步的解析解：用户向上限靠近，不超过；卫星越多上限越高；步长拆分结果相同', () => {
+  it('一步的解析解：用户向上限靠近，不超过；容量越大上限越高；步长拆分结果相同', () => {
     const p = starlinkGrowthParams();
-    const n0 = START.spacex.starlinkSubscribers.value, sats = START.spacex.starlinkOperating.value;
+    const n0 = START.spacex.starlinkSubscribers.value, sats = START.spacex.starlinkNetworkCapacity.value;
     const n1 = starlinkSubscriberStep(n0, sats, p, 1);
     expect(n1).toBeGreaterThan(n0);
-    expect(n1).toBeLessThan(sats * p.subsPerSatellite);
+    expect(n1).toBeLessThan(sats * p.k);
     expect(starlinkSubscriberStep(n0, 2 * sats, p, 1)).toBeGreaterThan(n1);
     let n = n0;
     for (let i = 0; i < DAYS_PER_YEAR; i++) n = starlinkSubscriberStep(n, sats, p, 1 / DAYS_PER_YEAR);
     expect(n / n1).toBeCloseTo(1, 9);
   });
-  it('一次满载的 Starship 送上 START 的满载颗数；每颗 V3 的容量按 START 的倍数折成存量卫星', () => {
+  it('一次满载的 Starship 送上 START 的满载颗数；每颗 V3 加 START 的单颗下行容量', () => {
     const s = fresh();
     const st = s.companies.starlink;
-    const cap0 = starlinkCapacitySats(st);
-    expect(cap0).toBe(START.spacex.starlinkOperating.value);
+    const cap0 = starlinkCapacityBps(st);
+    expect(cap0).toBe(START.spacex.starlinkNetworkCapacity.value);
     s.launch.cum.deliveredKg.starlink += START.spacex.starshipPayload.value;
     compDay(s);
-    const full = START.spacex.starshipStarlinkV3FullLoad.value, ratio = START.spacex.starlinkV3CapacityVsV2.value;
+    const full = START.spacex.starshipStarlinkV3FullLoad.value;
     expect(st.v3Satellites).toBeCloseTo(full, 9);
     expect(st.satellites).toBeCloseTo(START.spacex.starlinkOperating.value + full, 9);
-    expect(starlinkCapacitySats(st)).toBeCloseTo(cap0 + full * ratio, 6);
+    expect(starlinkCapacityBps(st)).toBeCloseTo(cap0 + full * START.spacex.starlinkV3Downlink.value, -3);
   });
   it('每户月均收入随规模下降：弹性由历史拟合，在 −0.4 到 −0.1 之间；起点等于 START 的 ARPU', () => {
     const p = starlinkGrowthParams();

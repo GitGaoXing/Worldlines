@@ -181,7 +181,8 @@ describe('ensemble', () => {
         expect(b.p10[g]).toBeLessThanOrEqual(b.p50[g]);
         expect(b.p50[g]).toBeLessThanOrEqual(b.p90[g]);
       }
-      expect(sm.bands!.series.log10HorizonH.p50[0]).toBeCloseTo(quantile(params.map((p) => p.H0), 0.5), 3);
+      // 分位数在 log10 空间里取（序列按 log10 存），所以期望值也在 log10 空间里插值再还原；直接对 H0 取分位数会差一个几何/算术插值的小量。
+      expect(sm.bands!.series.log10HorizonH.p50[0]).toBeCloseTo(Math.pow(10, quantile(params.map((p) => Math.log10(p.H0)), 0.5)), 3);
       expect(sm.params.H_AR.p50).toBeCloseTo(quantile(params.map((p) => p.H_AR), 0.5), 6);
       expect(sm.params.winter.mean).toBeCloseTo(params.filter((p) => p.winter).length / N, 12);
       expect(sm.ess).toBe(N);

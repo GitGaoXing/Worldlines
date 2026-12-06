@@ -447,7 +447,20 @@ const spacex = {
     value: 10, unit: 'ratio', label: 'Starlink V3 单颗下行容量相对 V2 的倍数', asOf: '2026-09-28',
     source: 'https://www.lightreading.com/satellite/starship-reaches-orbit-releases-26-high-capacity-v3-starlink-satellites',
     real: 'V3 下行约 1 Tbit/s，约为 V2 的 10 倍；上行约 160 Gbit/s，约 22 倍',
-    note: 'M2 补。媒体转述 SpaceX 的说法，没打开 SpaceX 原文；游戏把一颗 V3 折成这么多颗存量卫星的容量', verified: false,
+    note: 'M2 补。媒体转述 SpaceX 的说法，没打开 SpaceX 原文。M2 B 第二轮起游戏的 Starlink 上限改按容量（bit/s）算，这一项不再进入方程，只留作对照', verified: false,
+  },
+  starlinkNetworkCapacity: {
+    value: 800e12, unit: 'bit/s', label: 'Starlink 全网下行容量（SpaceX 口径）', asOf: '2026-06-30',
+    source: 'https://www.ispreview.co.uk/index.php/2026/08/spacex-updates-on-starlinks-v3-broadband-and-v2-mobile-satellite-plans.html',
+    real: '约 800 Tbps（9,600 颗宽带卫星）',
+    note: 'M2 B 第二轮补。调研文件里最新的 SpaceX 口径点，不外推到 2027-01-01（所以游戏起点的容量偏低约半年的增长，按 2025 年中“每周新增 5 Tbps 以上”约少 100–150 Tbps）。'
+      + '只读到搜索摘要，ISPreview 对抓取返回 403，没打开原文。历史序列见 history.ts starlinkCapacity', verified: false,
+  },
+  starlinkV3Downlink: {
+    value: 1e12, unit: 'bit/s', label: 'Starlink V3 单颗下行容量', asOf: '2025-07-15',
+    source: 'https://en.wikipedia.org/wiki/Starlink; https://www.theregister.com/2025/07/16/starlink_network_update/',
+    real: '1 Tbit/s 下行、160–200 Gbit/s 上行（约为 V2 mini 的 10 倍）',
+    note: 'M2 B 第二轮补。Wikipedia 与 The Register 转述 SpaceX 的说法（两页都打开过），不是 SpaceX 原文；是设计值，到 2026-12-05 V3 在运行 0 颗（McDowell）', verified: false,
   },
 
   // —— 算力 ——
@@ -508,9 +521,12 @@ const spacex = {
     source: 'https://artificialanalysis.ai/leaderboards/models', range: [62, 65], real: '领先的三家是 62–65',
   },
   grokGapToFrontier: {
-    value: 1, unit: 'OOM effective compute', label: 'Grok 落后前沿的有效算力', asOf: '2026-12',
-    source: 'https://spacexsi.com/news; https://artificialanalysis.ai/leaderboards/models',
-    real: 'METR 的时间跨度榜上没有 Grok', note: '设定值：落后前沿约 1 个量级有效算力，不是测量值',
+    value: 1.3, unit: 'OOM effective compute', label: 'Grok 落后前沿的有效算力', asOf: '2026-12',
+    source: 'https://epoch.ai/eci; https://metr.org/time-horizons/',
+    real: 'Epoch 能力指数：Grok 4.7 是 156.2（2026-09-21），2026 年底的前沿纪录是 172.9（Claude Fable 5.2，2026-11-09），差 16.7 分。METR 的时间跨度榜上没有 Grok',
+    note: '推算值，不是直接测量：16.7 分按约每 5 分一次时间跨度翻倍是 3.3 次（时间跨度差 1.0 个量级），除以 κ = 0.75 得 1.3 个量级有效算力；'
+      + '换算比例和两个读数的区间都算上，合理范围约 1.1–1.5。对照：Grok 4.7 的分数与 GPT-5.2 Pro（157.3，2025-12）相当，即落后前沿约 11 个月。'
+      + 'Grok 4（2025-07，146.9）发布时离纪录只差 0.5 分；此后前沿每年约涨 17 分，Grok 每年约 8 分。xAI 发新模型后要重估。v1 是设定值 1。',
   },
 
   // —— 轨道数据中心（FCC Starmind） ——

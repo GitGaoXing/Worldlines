@@ -106,15 +106,15 @@ export interface ConditionalRow { AR: number; AGI: number; COG50: number; ASI: n
 /** 路标分组表的一行（v1，原型同名键）：中位数未到达（+∞）记作 null。 */
 export interface SignpostTableRow { share: number; pARbefore2030: number; arMedian: number | null; cog50Median: number | null }
 
-/** 路标分组表的门槛：2027 年时间跨度翻倍天数 120 / 160 天，年底时间跨度 800 / 150 小时；“AR 在 2030 年前”。 */
+/** 路标分组表的门槛：2027 年时间跨度翻倍天数 120 / 160 天，年底时间跨度 1,200 / 225 小时（起点中位 60 h 的 20 倍和 3.75 倍；v1 是 800 / 150）；“AR 在 2030 年前”。 */
 export const SIGNPOST_TABLE_DBL_FAST = 120;
 export const SIGNPOST_TABLE_DBL_SLOW = 160;
-export const SIGNPOST_TABLE_H_HIGH = 800;
-export const SIGNPOST_TABLE_H_LOW = 150;
+export const SIGNPOST_TABLE_H_HIGH = 1200;
+export const SIGNPOST_TABLE_H_LOW = 225;
 export const SIGNPOST_TABLE_AR_BY = 2030;
 /** 路标分组表的分组名（顺序同原型）。 */
 export const SIGNPOST_TABLE_GROUPS = [
-  '先验，不看读数', '翻倍时间短于 120 天', '翻倍时间 120–160 天', '翻倍时间长于 160 天', '年底时间跨度超过 800 h', '年底时间跨度不到 150 h',
+  '先验，不看读数', '翻倍时间短于 120 天', '翻倍时间 120–160 天', '翻倍时间长于 160 天', '年底时间跨度超过 1,200 h', '年底时间跨度不到 225 h',
 ] as const;
 
 /** 中位数，未到达记作 +∞（原型 medianInf）：线性插值，上端是 +∞ 时结果是 +∞。 */

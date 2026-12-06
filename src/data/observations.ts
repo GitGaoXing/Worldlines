@@ -5,6 +5,11 @@
 // - ANCHORS：2027-01-01 之前的读数。模型的起点（H0、P0、prod0 …）已经用过它们，所以只列出、永远不进入似然。
 // - READINGS：起点之后的现实读数，按季度追加（目前还没有）。
 // - HYPOTHETICAL_READINGS：报告里“如果…”按钮用的假设读数，不是现实。
+//
+// v1.1（2026-12）：前沿不只看一家。起点锚里补了 OpenAI、Anthropic、Google 三家的读数（METR 时间跨度、Epoch 能力指数 ECI），
+// 研发提速改用 METR 评估的原数，并加了一个可观测量 eciFrontier（用 ECI 读数校准，覆盖 Google 和 xAI，更新也比 METR 勤）。
+// OpenAI（2026-11-22）和 Anthropic（2026-12-04）公布的预训练损失曲线没有进似然：两家用的留出集不同、不可比，
+// 损失到能力没有公认的换算（METR 自己的换算也说很粗），所以只在 WORLD_MODEL.md 的路标里当领先指标记录。
 
 // 只从 calibrate.ts 引类型（编译后抹去），避免运行时的循环依赖；calibrate.ts 从这里引值。
 import type { Observation, ObservationQuantity } from '../forecast/calibrate';
@@ -12,12 +17,12 @@ import { T0, T_END } from './priors';
 
 /** 可观测量的列表（类型定义和说明见 calibrate.ts 的 ObservationQuantity）。 */
 export const OBSERVATION_QUANTITIES: readonly ObservationQuantity[] = [
-  'horizonHours', 'horizonDoublingDays', 'aiPowerGW', 'cogShareInUse', 'researchSpeedup', 'robotShipmentsPerYear', 'labRevenueUSDPerYear',
+  'horizonHours', 'horizonDoublingDays', 'eciFrontier', 'aiPowerGW', 'cogShareInUse', 'researchSpeedup', 'robotShipmentsPerYear', 'labRevenueUSDPerYear',
 ];
 
-/** 各量的误差分布：正的读数用 lognormal，份额用 normal。 */
+/** 各量的误差分布：正的读数用 lognormal，份额和能力指数（分数，线性刻度）用 normal。 */
 export const DISTRIBUTION_BY_QUANTITY: Readonly<Record<ObservationQuantity, 'lognormal' | 'normal'>> = {
-  horizonHours: 'lognormal', horizonDoublingDays: 'lognormal', aiPowerGW: 'lognormal', cogShareInUse: 'normal',
+  horizonHours: 'lognormal', horizonDoublingDays: 'lognormal', eciFrontier: 'normal', aiPowerGW: 'lognormal', cogShareInUse: 'normal',
   researchSpeedup: 'lognormal', robotShipmentsPerYear: 'lognormal', labRevenueUSDPerYear: 'lognormal',
 };
 
@@ -40,17 +45,20 @@ export function decimalYear(iso: string): number {
 // ============================================================================
 
 const METR_Q4_2026 = 'https://metr.org/blog/2026-11-20-q4-2026-capability-update/';
-const METR_RD_ASSESSMENT = 'https://metr.org/anthropic-ai-rd-acceleration-assessment-oct-2026.pdf';
+const METR_TIME_HORIZONS = 'https://metr.org/time-horizons/';
+const METR_RD_ASSESSMENT = 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment';
 const EPOCH_DC = 'https://epoch.ai/data/data-centers';
+const EPOCH_ECI = 'https://epoch.ai/eci';
 const ANTHROPIC_RR_SRC = 'https://247wallst.com/investing/2026/11/11/anthropic-says-its-revenue-run-rate-jumped-to-an-81-billion-run-rate/';
 const OPENAI_RR_SRC = 'https://www.thestar.com.my/tech/tech-news/2026/09/29/openai039s-annual-recurring-revenue-nears-70-billion-axios-reports';
+const OPENAI_RR_OWN_BASIS_SRC = 'https://www.zawya.com/en/special-coverage/openais-september-annualized-revenue-nears-50bln-less-than-previously-indicated-source-says-1586243';
 const COUNTERPOINT_HUMANOID = 'https://counterpointresearch.com/en/insights/global-humanoid-robot-shipments-soar-nearly-300-percent-yoy-in-h1-2026';
 
 // ============================================================================
 // 起点锚（2027 年之前，不进入似然）
 // ============================================================================
 
-/** METR 2026-11-20：前沿 50% 时间跨度 40 小时，95% 区间 13–2,645 小时。 */
+/** METR 2026-11-20：实测到的最好模型（9 月发布的 GPT-6 Astra、Opus 5.5）50% 时间跨度 40 小时，95% 区间 13–2,645 小时。H0 的先验中位（60 h）由它推到 2027 年初，见 priors.ts。 */
 export const METR_HORIZON_H = 40;
 export const METR_HORIZON_CI95: readonly [number, number] = [13, 2645];
 /** METR 2026-11-20：TH1.1 + TH2 合并任务集拟合的翻倍时间 110 天（63–150 天）。 */
@@ -59,31 +67,133 @@ export const METR_DOUBLING_POOLED_CI95: readonly [number, number] = [63, 150];
 /** 同一页：TH2 可验证子集 1.65 个月 ≈ 50 天（24–121 天）。 */
 export const METR_DOUBLING_TH2_DAYS = 50;
 export const METR_DOUBLING_TH2_CI95: readonly [number, number] = [24, 121];
-/** 全球 AI 数据中心 IT 功率约 35 GW（推算值）。 */
+/** 同一页：此前 TH1.1 任务集的趋势 105 天；OpenAI 自己公布的内部研究任务数据推出的翻倍时间 3.8 个月。 */
+export const METR_DOUBLING_TH11_DAYS = 105;
+export const OPENAI_INTERNAL_DOUBLING_MONTHS = 3.8;
+/** 一个月的平均天数（把“3.8 个月”换成天）。 */
+const DAYS_PER_MONTH = 365.25 / 12;
+/** METR TH1.1 数据表里 Google 的两个读数（小时，95% 区间）：Gemini 3 Pro（2025-11-18，发布时最高）、Gemini 3.1 Pro（2026-02-19）。Gemini 4 没有 METR 读数。 */
+export const METR_GEMINI_3_PRO_H = 3.74;
+export const METR_GEMINI_3_PRO_CI95: readonly [number, number] = [2.33, 6.32];
+export const METR_GEMINI_31_PRO_H = 6.40;
+export const METR_GEMINI_31_PRO_CI95: readonly [number, number] = [3.89, 11.58];
+
+/**
+ * Epoch 能力指数（ECI，https://epoch.ai/eci ；刻度：Claude 3.5 Sonnet = 130，GPT-5 = 150；数据表截至 2026-11-20）。
+ * 2026 年底各家最好的模型：Anthropic Claude Fable 5.2 172.9（2026-11-09，区间 169.5–176.5）、Google Gemini 4 Neon 171.6（2026-11-18，168.3–175.3）、
+ * OpenAI GPT-6.2 Astra 171.4（2026-11-17）；xAI 最新的 Grok 4.7 是 156.2（2026-09-21）。METR 测过时间跨度的两款 9 月模型是 168.9 和 168.3。
+ * 区间是 Epoch 数据表里的 eci_ci_low / eci_ci_high（表里没写置信水平）；这里当成 95% 区间用。
+ */
+export const ECI_FRONTIER_START = 172.9;
+export const ECI_FRONTIER_START_CI: readonly [number, number] = [169.5, 176.5];
+export const ECI_GEMINI_4_NEON = 171.6;
+export const ECI_GEMINI_4_NEON_CI: readonly [number, number] = [168.3, 175.3];
+export const ECI_GPT_62_ASTRA = 171.4;
+export const ECI_GROK_47 = 156.2;
+/** ECI 前沿一年前的纪录：GPT-5.2 Pro 157.3（2025-12-11）。到 Fable 5.2 是 333 天涨 15.6 分。 */
+export const ECI_FRONTIER_2025_12 = 157.3;
+/**
+ * ECI 与时间跨度的换算：Epoch 说 ECI 发布时大约每 5 分对应 METR 时间跨度翻一倍（https://epoch.ai/eci ）。
+ * 用同时有两种读数的模型核对：GPT-5（150 分，3.38 h）到 GPT-6 Astra（168.9 分，40 h）是 18.9 分 3.56 次翻倍，约 5.3 分一次。取 5。
+ * 这是经验换算，不是定义；用 ECI 读数校准时误差要留够（建议标准差不小于 3 分）。
+ */
+export const ECI_POINTS_PER_DOUBLING = 5;
+/** 由 ECI 推出的 2026 年前沿翻倍时间，天：333 天里 15.6 分 = 3.12 次翻倍 → 约 107 天（推算值）。 */
+export const ECI_IMPLIED_DOUBLING_DAYS_2026 = 333 / ((ECI_FRONTIER_START - ECI_FRONTIER_2025_12) / ECI_POINTS_PER_DOUBLING);
+
+/**
+ * 全球 AI 数据中心 IT 功率约 35 GW（推算值）：Epoch 跟踪的 101 个站点合计 16.3 GW，估计覆盖全球的 46%（90% 区间 30–79%）。
+ * 覆盖率的区间换成功率是 21–54 GW（90%），按对数正态放宽到 95% 约 19–59 GW。
+ */
 export const AI_POWER_GW_2026 = 35;
-/** 头部实验室年化收入：Anthropic 约 810 亿美元（2026-10-31），OpenAI 接近 700 亿（2026-09）。 */
+export const AI_POWER_GW_2026_CI95: readonly [number, number] = [19, 59];
+/**
+ * 头部实验室年化收入：Anthropic 约 810 亿美元（2026-10-31），OpenAI 接近 700 亿（2026-09）。
+ * 口径：700 亿是把 OpenAI 按 Anthropic 的算法（云伙伴卖出去的也算进来）折算后的数；OpenAI 自己对投资者说的是“接近 500 亿”（2026-09，OPENAI_RR_OWN_BASIS_SRC）。
+ * 两家合计用同一口径（810 + 700）。
+ */
 export const ANTHROPIC_RUN_RATE_USD = 81e9;
 export const OPENAI_RUN_RATE_USD = 70e9;
 /** 收入代理的起点：两家合计。WORLD_MODEL.md 写“约 1,500 亿美元”对应起点的认知工作已替代份额（priors.ts startCogShare()；v0 权重下 2.9%，v1 约 2.45%）。 */
 export const LAB_REVENUE_START_USD = ANTHROPIC_RUN_RATE_USD + OPENAI_RUN_RATE_USD;
 /** Counterpoint：2026 年人形机器人全年出货预计超过 5 万台（上半年超过 2.2 万台）。 */
 export const HUMANOID_SHIPMENTS_2026 = 50e3;
-/** METR 2026-11 对 Anthropic 的评估：内部能力进展约为此前的 2 倍，可信范围 1.3–3 倍。 */
-export const RD_SPEEDUP_2026 = 2;
-export const RD_SPEEDUP_CI95: readonly [number, number] = [1.3, 3];
+/**
+ * METR 2026-11-05 对 Anthropic 的评估（有内部权限，用了未公开的模型）：能力进展的速度是 2025-10 之前的 1.9 倍，95% 区间 1.5–2.8；
+ * 员工的主观估计约 2 倍（1.3–3 都不意外）；METR 估计眼下的加速约八成归因于 AI。v1 这里写的是员工的主观估计（2 倍，1.3–3）。
+ */
+export const RD_SPEEDUP_2026 = 1.9;
+export const RD_SPEEDUP_CI95: readonly [number, number] = [1.5, 2.8];
+/** 同一时期只看公开模型的能力指数斜率变化（METR 2026-11-20，2025-10 为断点）：全部开发者 1.10 倍（0.59–1.91），只看 Anthropic 1.26 倍（0.66–2.16），只看 OpenAI 0.94 倍。 */
+export const PUBLIC_SLOPE_CHANGE_ALL = 1.10;
+export const PUBLIC_SLOPE_CHANGE_ALL_CI95: readonly [number, number] = [0.59, 1.91];
 
 export const ANCHORS: readonly Observation[] = [
   {
     id: 'metr-horizon-2026-11', quantity: 'horizonHours', t: decimalYear('2026-11-20'),
     value: METR_HORIZON_H, ci95: METR_HORIZON_CI95, distribution: 'lognormal', role: 'anchor',
-    label: '前沿模型 50% 时间跨度（GPT-6 Astra 40 h，Opus 5.5 39 h）', source: METR_Q4_2026, asOf: '2026-11-20',
-    note: '模型起点 H0 的先验中位就是这个读数',
+    label: '前沿模型 50% 时间跨度（OpenAI GPT-6 Astra 40 h，Anthropic Opus 5.5 39 h；都是 9 月发布的）', source: METR_Q4_2026, asOf: '2026-11-20',
+    note: 'METR 说 16 小时以上的读数不可靠。H0 的先验中位是 60 h：到年底前沿已是 11 月发布的三款模型，ECI 比这两款高 2.5–4 分（约 0.5–0.8 次翻倍）；METR 的趋势线在 2027 年初约 53–63 h',
+  },
+  {
+    id: 'metr-horizon-gemini-3-pro', quantity: 'horizonHours', t: decimalYear('2025-11-18'),
+    value: METR_GEMINI_3_PRO_H, ci95: METR_GEMINI_3_PRO_CI95, distribution: 'lognormal', role: 'anchor',
+    label: 'Google Gemini 3 Pro 的 50% 时间跨度（发布时是最高纪录）', source: METR_TIME_HORIZONS, asOf: '2025-11-18',
+    note: 'METR TH1.1 数据表。同月的 Opus 4.5 是 4.88 h',
+  },
+  {
+    id: 'metr-horizon-gemini-31-pro', quantity: 'horizonHours', t: decimalYear('2026-02-19'),
+    value: METR_GEMINI_31_PRO_H, ci95: METR_GEMINI_31_PRO_CI95, distribution: 'lognormal', role: 'anchor',
+    label: 'Google Gemini 3.1 Pro 的 50% 时间跨度（Google 最近一次被 METR 测到）', source: METR_TIME_HORIZONS, asOf: '2026-02-19',
+    note: 'METR TH1.1 数据表。同月的 Opus 4.6 是 11.98 h（5.28–60.56）。Gemini 4 系列没有 METR 读数，只能看 ECI',
+  },
+  {
+    id: 'eci-frontier-anthropic-2026-11', quantity: 'eciFrontier', t: decimalYear('2026-11-09'),
+    value: ECI_FRONTIER_START, ci95: ECI_FRONTIER_START_CI, distribution: 'normal', role: 'anchor',
+    label: 'Epoch 能力指数：Anthropic Claude Fable 5.2（2026 年底的最高纪录）', source: EPOCH_ECI, asOf: '2026-11-09',
+    note: 'eciFrontier 这个观测量的起点就是它。区间是 Epoch 给的',
+  },
+  {
+    id: 'eci-frontier-google-2026-11', quantity: 'eciFrontier', t: decimalYear('2026-11-18'),
+    value: ECI_GEMINI_4_NEON, ci95: ECI_GEMINI_4_NEON_CI, distribution: 'normal', role: 'anchor',
+    label: 'Epoch 能力指数：Google Gemini 4 Neon', source: EPOCH_ECI, asOf: '2026-11-18',
+    note: '与最高纪录差 1.3 分，在各自的区间之内：按 ECI，Google 在 2026 年底与 Anthropic、OpenAI 并列前沿',
+  },
+  {
+    id: 'eci-frontier-openai-2026-11', quantity: 'eciFrontier', t: decimalYear('2026-11-17'),
+    value: ECI_GPT_62_ASTRA, distribution: 'normal', role: 'anchor',
+    label: 'Epoch 能力指数：OpenAI GPT-6.2 Astra', source: EPOCH_ECI, asOf: '2026-11-17',
+    note: '与最高纪录差 1.5 分',
+  },
+  {
+    id: 'eci-xai-2026-09', quantity: 'eciFrontier', t: decimalYear('2026-09-21'),
+    value: ECI_GROK_47, distribution: 'normal', role: 'anchor',
+    label: 'Epoch 能力指数：xAI Grok 4.7（不是前沿，列出来对照差距）', source: EPOCH_ECI, asOf: '2026-09-21',
+    note: '比 2026 年底的最高纪录低 16.7 分，约 3.3 次时间跨度翻倍；Grok 4（2025-07，146.9）发布时基本在前沿。游戏的开局差距（START.spacex.grokGapToFrontier）由它推算',
   },
   {
     id: 'metr-doubling-pooled-2026-11', quantity: 'horizonDoublingDays', t: decimalYear('2026-11-20'),
     value: METR_DOUBLING_POOLED_DAYS, ci95: METR_DOUBLING_POOLED_CI95, distribution: 'lognormal', role: 'anchor',
     label: '时间跨度翻倍时间（TH1.1 + TH2 合并任务集）', source: METR_Q4_2026, asOf: '2026-11-20',
     note: '页面没有写拟合的起止年份，所以没有 tStart',
+  },
+  {
+    id: 'metr-doubling-th11-2026-11', quantity: 'horizonDoublingDays', t: decimalYear('2026-11-20'),
+    value: METR_DOUBLING_TH11_DAYS, distribution: 'lognormal', role: 'anchor',
+    label: '时间跨度翻倍时间（此前 TH1.1 任务集的趋势）', source: METR_Q4_2026, asOf: '2026-11-20',
+    note: '同一页的对照数，没有给区间。TH1.1 数据表里 2023 年以来的拟合是 129 天（104–158）',
+  },
+  {
+    id: 'openai-internal-doubling-2026-11', quantity: 'horizonDoublingDays', t: decimalYear('2026-11-20'),
+    value: OPENAI_INTERNAL_DOUBLING_MONTHS * DAYS_PER_MONTH, distribution: 'lognormal', role: 'anchor',
+    label: '时间跨度翻倍时间（OpenAI 内部研究任务，3.8 个月）', source: METR_Q4_2026, asOf: '2026-11-20',
+    note: 'METR 转述：OpenAI 公布的数据推出 3.8 个月，用的是它自己的模型做它内部的研究任务；没有区间',
+  },
+  {
+    id: 'eci-implied-doubling-2026', quantity: 'horizonDoublingDays', t: decimalYear('2026-11-09'),
+    value: ECI_IMPLIED_DOUBLING_DAYS_2026, distribution: 'lognormal', role: 'anchor',
+    label: '时间跨度翻倍时间（由 Epoch 能力指数推算，2025-12 至 2026-11）', source: EPOCH_ECI, asOf: '2026-11-09',
+    note: '推算值：前沿纪录从 157.3（GPT-5.2 Pro，2025-12-11）到 172.9（Fable 5.2，2026-11-09），按每 5 分一次翻倍。三家都在这条前沿上',
   },
   {
     id: 'metr-doubling-th2-2026-11', quantity: 'horizonDoublingDays', t: decimalYear('2026-11-20'),
@@ -93,15 +203,15 @@ export const ANCHORS: readonly Observation[] = [
   },
   {
     id: 'ai-power-2026-12', quantity: 'aiPowerGW', t: decimalYear('2026-12'),
-    value: AI_POWER_GW_2026, distribution: 'lognormal', role: 'anchor',
+    value: AI_POWER_GW_2026, ci95: AI_POWER_GW_2026_CI95, distribution: 'lognormal', role: 'anchor',
     label: '全球 AI 数据中心 IT 功率', source: EPOCH_DC, asOf: '2026-12',
-    note: '推算值：Epoch 跟踪的 101 个站点合计 16.3 GW，按其 46% 覆盖率推算；来源没给区间',
+    note: '推算值：Epoch 跟踪的 101 个站点合计 16.3 GW，按其 46% 覆盖率推算；覆盖率的 90% 区间是 30–79%，对应 21–54 GW。模型的起点功率 P0 是定值，没有带这个不确定度',
   },
   {
     id: 'lab-revenue-2026', quantity: 'labRevenueUSDPerYear', t: decimalYear('2026-10-31'),
     value: LAB_REVENUE_START_USD, distribution: 'lognormal', role: 'anchor',
-    label: 'OpenAI 与 Anthropic 年化收入合计', source: `${ANTHROPIC_RR_SRC} ; ${OPENAI_RR_SRC}`, asOf: '2026-10-31',
-    note: 'Anthropic 810 亿（2026-10-31）+ OpenAI 约 700 亿（2026-09），两家日期不同。也是收入代理的标定点：起点的认知工作已替代份额（startCogShare()）对应这个数',
+    label: 'OpenAI 与 Anthropic 年化收入合计（同一口径）', source: `${ANTHROPIC_RR_SRC} ; ${OPENAI_RR_SRC} ; ${OPENAI_RR_OWN_BASIS_SRC}`, asOf: '2026-10-31',
+    note: 'Anthropic 810 亿（2026-10-31）+ OpenAI 约 700 亿（2026-09），两家日期不同。700 亿是按 Anthropic 的算法折算的；OpenAI 自己的口径接近 500 亿。Google 不单列 AI 收入（Google Cloud 2026 Q3 307 亿美元，同比 +103%），没有计入。也是收入代理的标定点：起点的认知工作已替代份额（startCogShare()）对应这个数',
   },
   {
     id: 'humanoid-shipments-2026', quantity: 'robotShipmentsPerYear', t: decimalYear('2026-07'),
@@ -112,8 +222,8 @@ export const ANCHORS: readonly Observation[] = [
   {
     id: 'rd-speedup-2026-11', quantity: 'researchSpeedup', t: decimalYear('2026-11'),
     value: RD_SPEEDUP_2026, ci95: RD_SPEEDUP_CI95, distribution: 'lognormal', role: 'anchor',
-    label: '实验室内部研发提速倍数（METR 对 Anthropic 的评估）', source: METR_RD_ASSESSMENT, asOf: '2026-11',
-    note: '评估的是内部能力进展的速度；模型的 mL^aL 是研究投入里劳动一项的放大，口径不完全相同。同月公开模型的能力指数斜率只有此前的 1.1 倍',
+    label: '实验室内部能力进展提速倍数（METR 对 Anthropic 的评估）', source: METR_RD_ASSESSMENT, asOf: '2026-11',
+    note: '评估的是能力进展的速度相对 2025-10 之前的倍数（用了未公开的模型），约八成归因于 AI；员工主观估计约 2 倍（1.3–3）。模型的 mL^aL 是软件研究里劳动一项的放大，口径不完全相同：a_R0 取中位 0.75 时是 1.74。只看公开模型，同一断点前后的斜率变化是 1.10 倍（0.59–1.91），Anthropic 1.26、OpenAI 0.94；Google 没有这类评估',
   },
 ];
 
@@ -137,17 +247,17 @@ export const HYPOTHETICAL_READINGS: readonly Observation[] = [
   {
     id: 'hyp-doubling-2027-110', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: METR_DOUBLING_POOLED_DAYS, ci95: METR_DOUBLING_POOLED_CI95, distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 110 天（保持 2026-11 合并任务集的速度）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 110 天（保持 2026 年的速度：METR 合并任务集 110 天，OpenAI 内部任务约 116 天，ECI 推算约 107 天）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
   },
   {
     id: 'hyp-doubling-2027-50', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: METR_DOUBLING_TH2_DAYS, ci95: METR_DOUBLING_TH2_CI95, distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 50 天（TH2 子集的速度）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 50 天（预训练损失的加速在半年内传到能力上；也是 TH2 子集的速度）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
   },
   {
     id: 'hyp-doubling-2027-200', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: HYP_SLOW_DAYS, ci95: [HYP_SLOW_DAYS * pooledRel[0], HYP_SLOW_DAYS * pooledRel[1]], distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 200 天（回到 2019 年以来的长期平均附近）', source: '假设读数，区间按 110 天读数的相对宽度', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 200 天（2026 年的加速是一次性的，回到 2019 年以来的长期平均附近）', source: '假设读数，区间按 110 天读数的相对宽度', asOf: '假设',
   },
 ];
 
@@ -188,6 +298,7 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
   if (!Number.isFinite(v)) errors.push('读数必须是有限的数');
   else if (dist === 'lognormal' && !(v > 0)) errors.push('这个量的读数必须大于 0');
   else if (q === 'cogShareInUse' && !(v > 0 && v < 1)) errors.push('份额必须在 0 和 1 之间');
+  else if (q === 'eciFrontier' && !(v > 0)) errors.push('能力指数必须大于 0');
   if (!Number.isFinite(input.t)) errors.push('时刻必须是有限的小数年');
   else {
     if (input.t < T0) errors.push('读数早于推演起点（2027-01-01）：这类读数模型起点已经用过，只能作为起点锚，不进入似然');
@@ -211,7 +322,7 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
     if (Number.isFinite(v) && (lo === v || hi === v)) errors.push('读数不能正好等于区间端点（那一侧的不确定度为 0）');
   }
   if (input.logSd !== undefined && (dist !== 'lognormal' || !(input.logSd > 0))) errors.push('对数标准差只用于正的读数，且必须大于 0');
-  if (input.sd !== undefined && (dist !== 'normal' || !(input.sd > 0))) errors.push('标准差只用于份额类读数，且必须大于 0');
+  if (input.sd !== undefined && (dist !== 'normal' || !(input.sd > 0))) errors.push('标准差只用于按线性刻度计误差的读数（份额、能力指数），且必须大于 0');
   if (errors.length) return { ok: false, errors };
   const obs: Observation = {
     id: `user-${q}-${input.tStart !== undefined ? `${input.tStart}-` : ''}${input.t}`,

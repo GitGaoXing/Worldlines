@@ -11,13 +11,15 @@ import {
   type Sensitivity2019,
 } from '../data/backtest2019';
 import {
-  FALCON_2019, FALCON_2026, STANDALONE_SEED_SALT, STARLINK_BACKTEST, STARLINK_OPERATING_SATS, STARLINK_SUBSCRIBERS_TABLE,
+  FALCON_2019, FALCON_2026, STANDALONE_SEED_SALT, STARLINK_BACKTEST, STARLINK_CAPACITY_BACKTEST, STARLINK_LAUNCHED_BY_GEN, STARLINK_OPERATING_SATS,
+  STARLINK_SUBSCRIBERS_TABLE,
   type SourcedPoint, type SourcedRange,
 } from '../data/backtest2019';
 import { sampleParams, W_PER_GW, type PriorSpec, type WorldParams } from '../data/priors';
 import { createRng, gauss, type Rng } from '../sim/rng';
 import { starshipCostPerKgFrom, type StarshipCostInputs } from '../sim/launch';
-import { fitLogisticFromSeries, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
+import { fitLogisticFromSeries, fitLogisticWithCapacity, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
+import { HISTORY } from '../data/history';
 import {
   initWorld, makeWorldStart, observeWorld, stepWorldInPlace, type StepOptions, type WorldObservation, type WorldStart,
 } from '../sim/world';
@@ -211,7 +213,7 @@ export const INDICATORS: Indicator[] = [
   {
     id: 'aR2027', label: '2027 年初已自动化的研究任务', unit: '份额', actual: A.researchAutomation2027, logSpace: false, kind: 'consistency',
     model: (l) => l.atEnd.aR,
-    note: '与 2027 先验 a_R0（0.4–0.8）比；“实际值”本身是先验，不是观测。',
+    note: '与 2027 先验 a_R0（v1.1：0.6–0.9；v1 是 0.4–0.8）比；“实际值”本身是先验，不是观测。',
   },
   {
     id: 'aCog2027', label: '2027 年初认知类已在用份额', unit: '份额', actual: A.cognitiveInUse2027, logSpace: true, kind: 'consistency',
@@ -233,11 +235,20 @@ export const INDICATORS: Indicator[] = [
   },
   {
     // 实际值 1,360 万是 SpaceX 财报口径的观测 → observed（INDICATOR_CLASSES 的定义：2026 年的真实观测）。
-    id: 'starlink', label: 'Starlink 订户 2026-09-30', unit: 'count', actual: A.starlinkSubscribers, logSpace: true, kind: 'observed',
-    derived: '游戏层 companies.ts fitLogisticFromSeries + starlinkSubscriberStep，参数只用 2023.0 之前的点',
-    sample: (n, seed) => starlinkSample(n, seed ^ STANDALONE_SEED_SALT.starlink),
-    note: '样本外：逻辑斯谛的 r、K 只用 2023.0 之前的 7 个订户点拟合（服务 2020-10 才开始，起点晚于 2019 年初），每颗卫星的用户上限 = K / 当时在运行的卫星数，'
-      + '再按历史上实际的在运行卫星数外推到 2026-09-30。区间来自给拟合点加 ±10% 噪声重拟合。',
+    // M2 B 第二轮：上限按网络容量（分代加权的在运行卫星数）。方法见 backtest2019.ts STARLINK_CAPACITY_BACKTEST。
+    id: 'starlink', label: 'Starlink 订户 2026-09-30（上限按容量）', unit: 'count', actual: A.starlinkSubscribers, logSpace: true, kind: 'observed',
+    derived: '游戏层 companies.ts fitLogisticWithCapacity + starlinkSubscriberStep，参数只用 2023.0 之前的点',
+    sample: (n, seed) => starlinkCapacitySample(n, seed ^ STANDALONE_SEED_SALT.starlink),
+    note: '样本外：dS/dt = r·S·(1 − S/(k·C(t)))，r、k 只用 2023.0 之前的 7 个订户点拟合（服务 2020-10 才开始，起点晚于 2019 年初）；'
+      + 'C(t) 是分代加权的在运行卫星数（V1.x = 1、V2 mini = 4、D2C = 0、V3 = 40），截止日之后用实际值外推到 2026-09-30。区间来自给拟合点加 ±10% 噪声重拟合。',
+  },
+  {
+    // 上一轮的主方法，已被上面按容量的版本取代；保留失败记录，不删（参考类，不计入任何汇总）。
+    id: 'starlinkByCount', label: 'Starlink 订户 2026-09-30（按颗数，已被取代）', unit: 'count', actual: A.starlinkSubscribers, logSpace: true, kind: 'reference',
+    derived: '上一轮：fitLogisticFromSeries（常数上限）+ 每颗在运行卫星的用户上限不变',
+    sample: (n, seed) => starlinkByCountSample(n, seed ^ STANDALONE_SEED_SALT.starlink),
+    note: 'M2 第二波的主结果（不通过）。被取代的原因：每颗卫星的容量在涨（V2 mini 约为早期型号的 4 倍），上限应跟网络容量走而不是颗数；'
+      + '2022 年底每颗在运行卫星约 330 个订户，2026 年约 1,400 个。只作对照。',
   },
 ];
 
@@ -345,7 +356,129 @@ export function launchCostSample(n: number, seed: number): Float64Array {
   return out;
 }
 
-/** Starlink 订户的样本外拟合：只用 t < cutoff 的点。 */
+// ---- Starlink（M2 B 第二轮）：上限按网络容量 ----
+// 方法（第一次运行之前定，见 backtest2019.ts STARLINK_CAPACITY_BACKTEST）：
+// C(t) = O(t) × Σ w_g·L_g(t) / Σ L_g(t)（分代加权的在运行卫星数）；dS/dt = r·S·(1 − S/(k·C(t)))；
+// (r, k) 用截止日之前的订户点按 fitLogisticWithCapacity 拟合；截止日之后 C(t) 用实际值外推。
+
+type TV = Pick<SourcedPoint, 't' | 'value'>;
+
+/** 累计量的线性插值（两端取端点值）。 */
+export function linearAt(points: readonly TV[], t: number): number {
+  if (t <= points[0].t) return points[0].value;
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    if (t <= b.t) return a.value + (b.value - a.value) * (t - a.t) / (b.t - a.t);
+  }
+  return points[points.length - 1].value;
+}
+
+const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
+
+/** 容量指数的选项：V2 mini 的权重（主方法 4）、是否扣 V1 的离轨（敏感性 c）。 */
+export interface CapacityIndexOptions { v2miniWeight?: number; v1Loss?: boolean }
+
+/** 时刻 t 的容量指数（V1 等效在运行卫星）。 */
+export function starlinkCapacityIndexAt(t: number, o: CapacityIndexOptions = {}): number {
+  const M = STARLINK_CAPACITY_BACKTEST, G = STARLINK_LAUNCHED_BY_GEN;
+  const w = { ...M.weights, v2mini: o.v2miniWeight ?? M.weights.v2mini };
+  const loss = o.v1Loss ? M.v1Loss.total * clamp01((t - M.v1Loss.start) / (M.v1Loss.end - M.v1Loss.start)) : 0;
+  const v1 = Math.max(0, linearAt(G.v1, t) - loss);
+  const dtc = G.snapshot.dtcInOrbit * clamp01((t - M.dtcRamp.start) / (M.dtcRamp.end - M.dtcRamp.start));
+  const v2 = Math.max(0, linearAt(G.v2mini, t) - dtc);
+  // V3 到 2026-12-05 在运行 0 颗（snapshot.v3Operational），所以 V3 项为 0。
+  const total = v1 + v2 + dtc;
+  const meanWeight = total > 0 ? (w.v1 * v1 + w.v2mini * v2 + w.dtc * dtc) / total : w.v1;
+  return seriesValueAt(STARLINK_OPERATING_SATS, t) * meanWeight;
+}
+
+/** 容量指数的点列（每周一点，indexStart–indexEnd），给拟合与外推做插值用。 */
+export function starlinkCapacityIndexSeries(o: CapacityIndexOptions = {}): TV[] {
+  const M = STARLINK_CAPACITY_BACKTEST;
+  const out: TV[] = [];
+  const n = Math.round((M.indexEnd - M.indexStart) / M.indexStepYears);
+  for (let i = 0; i <= n; i++) {
+    const t = i === n ? M.indexEnd : M.indexStart + i * M.indexStepYears;
+    out.push({ t, value: starlinkCapacityIndexAt(t, o) });
+  }
+  return out;
+}
+
+/** 按容量的拟合结果。 */
+export interface StarlinkCapacityFit {
+  cutoff: number;
+  /** 用到的订户点对数（两端都在容量序列范围内）。 */
+  pairs: number;
+  r: number;
+  /** 每单位容量的用户上限；看不出容量约束时为 null（按纯指数外推）。 */
+  k: number | null;
+  /** 外推起点：截止日之前最后一个订户点。 */
+  tLast: number;
+  nLast: number;
+}
+
+export function fitStarlinkCapacity(points: readonly TV[], cutoff: number, capacity: readonly TV[]): StarlinkCapacityFit {
+  const used = points.filter((p) => p.t < cutoff);
+  const fit = fitLogisticWithCapacity(used, capacity);
+  const last = used[used.length - 1];
+  return { cutoff, pairs: fit.pairs, r: fit.r, k: fit.k, tLast: last.t, nLast: last.value };
+}
+
+/** 从拟合的起点按容量序列外推到 target（每步 stepYears，容量取步长中点的值；序列之外取端点值）。 */
+export function projectStarlinkCapacity(fit: StarlinkCapacityFit, capacity: readonly TV[], target: number = STARLINK_BACKTEST.target,
+  stepYears: number = STARLINK_BACKTEST.stepYears): number {
+  let n = fit.nLast, t = fit.tLast;
+  while (t < target) {
+    const dt = Math.min(stepYears, target - t);
+    n = fit.k === null ? n * Math.exp(fit.r * dt) : starlinkSubscriberStep(n, seriesValueAt(capacity, t + dt / 2), { r: fit.r, k: fit.k }, dt);
+    t += dt;
+  }
+  return n;
+}
+
+/** 一种按容量的设定：截止日 + 容量序列。 */
+export interface StarlinkCapacitySetup { id: string; label: string; cutoff: number; capacity: readonly TV[]; inSample: boolean }
+
+/** 主方法与预先定好的敏感性设定（顺序固定；第一个是主判定）。 */
+export function starlinkCapacitySetups(): StarlinkCapacitySetup[] {
+  const M = STARLINK_CAPACITY_BACKTEST, cutoff = STARLINK_BACKTEST.cutoff;
+  return [
+    { id: 'main', label: `主方法：V2 mini 权重 ${M.weights.v2mini}`, cutoff, capacity: starlinkCapacityIndexSeries(), inSample: false },
+    ...M.sensitivityV2miniWeights.map((w) => ({
+      id: `v2w${w}`, label: `(a) V2 mini 权重 ${w}`, cutoff, capacity: starlinkCapacityIndexSeries({ v2miniWeight: w }), inSample: false,
+    })),
+    {
+      id: 'tbps', label: '(b) SpaceX 全网 Tbps 直接做 C(t)，拟合 2025.0–2026.5（样本内一致性检查）',
+      cutoff: STARLINK_BACKTEST.target, capacity: HISTORY.starlinkCapacity.points, inSample: true,
+    },
+    { id: 'v1loss', label: '(c) V1 扣离轨', cutoff, capacity: starlinkCapacityIndexSeries({ v1Loss: true }), inSample: false },
+  ];
+}
+
+/** 不加噪声的点估计。 */
+export function starlinkCapacityPointForecast(setup: StarlinkCapacitySetup = starlinkCapacitySetups()[0]): { fit: StarlinkCapacityFit; value: number } {
+  const fit = fitStarlinkCapacity(STARLINK_SUBSCRIBERS_TABLE, setup.cutoff, setup.capacity);
+  return { fit, value: projectStarlinkCapacity(fit, setup.capacity) };
+}
+
+/** 截止日之前的每个点乘 exp(σ·z) 再拟合、外推，n 次（σ = STARLINK_BACKTEST.noiseSigmaLn）。截止日之后的订户点不进入计算。 */
+export function starlinkCapacitySample(n: number, seed: number, setup: StarlinkCapacitySetup = starlinkCapacitySetups()[0]): Float64Array {
+  const rng = createRng(seed);
+  const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < setup.cutoff);
+  const sigma = STARLINK_BACKTEST.noiseSigmaLn;
+  const noisy = used.map((p) => ({ t: p.t, value: p.value }));
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < used.length; j++) noisy[j].value = used[j].value * Math.exp(sigma * gauss(rng));
+    out[i] = projectStarlinkCapacity(fitStarlinkCapacity(noisy, setup.cutoff, setup.capacity), setup.capacity);
+  }
+  return out;
+}
+
+// ---- Starlink（M2 第二波，已被取代）：常数上限拟合 + 每颗在运行卫星的用户上限不变 ----
+// 保留作对照（INDICATORS 里的 starlinkByCount，参考类）。
+
+/** 按颗数的样本外拟合：只用 t < cutoff 的点。 */
 export interface StarlinkFit {
   cutoff: number;
   /** 用到的点数。 */
@@ -355,18 +488,14 @@ export interface StarlinkFit {
   K: number | null;
   /** 每颗在运行卫星的用户上限 = K / 最后一个点时刻的在运行卫星数；K 为 null 时为 null。 */
   subsPerSatellite: number | null;
-  /** 外推起点（最后一个用到的点）。 */
   tLast: number;
   nLast: number;
 }
 
-/** 拟合（纯函数）：points 已按时间排序；可以传加过噪声的点。 */
-export function fitStarlinkBeforeCutoff(points: readonly Pick<SourcedPoint, 't' | 'value'>[], cutoff: number,
-  sats: readonly Pick<SourcedPoint, 't' | 'value'>[] = STARLINK_OPERATING_SATS): StarlinkFit {
+export function fitStarlinkByCount(points: readonly TV[], cutoff: number, sats: readonly TV[] = STARLINK_OPERATING_SATS): StarlinkFit {
   const used = points.filter((p) => p.t < cutoff);
   const fit = fitLogisticFromSeries(used);
   const last = used[used.length - 1];
-  // K ≤ 0（r 也为负时可能出现）没有意义，与“看不出减速”同样处理：不设上限。
   const K = fit.K !== null && fit.K > 0 ? fit.K : null;
   return {
     cutoff, points: used.length, r: fit.r, K,
@@ -375,30 +504,24 @@ export function fitStarlinkBeforeCutoff(points: readonly Pick<SourcedPoint, 't' 
   };
 }
 
-/** 从拟合的起点按实际的在运行卫星数外推到 target（每步 stepYears，卫星数取步长中点的值）。 */
-export function projectStarlink(fit: StarlinkFit, target: number = STARLINK_BACKTEST.target,
-  sats: readonly Pick<SourcedPoint, 't' | 'value'>[] = STARLINK_OPERATING_SATS, stepYears: number = STARLINK_BACKTEST.stepYears): number {
+export function projectStarlinkByCount(fit: StarlinkFit, target: number = STARLINK_BACKTEST.target,
+  sats: readonly TV[] = STARLINK_OPERATING_SATS, stepYears: number = STARLINK_BACKTEST.stepYears): number {
   let n = fit.nLast, t = fit.tLast;
   while (t < target) {
     const dt = Math.min(stepYears, target - t);
     if (fit.subsPerSatellite === null) n *= Math.exp(fit.r * dt);
-    else n = starlinkSubscriberStep(n, seriesValueAt(sats, t + dt / 2), { r: fit.r, subsPerSatellite: fit.subsPerSatellite }, dt);
+    else n = starlinkSubscriberStep(n, seriesValueAt(sats, t + dt / 2), { r: fit.r, k: fit.subsPerSatellite }, dt);
     t += dt;
   }
   return n;
 }
 
-/** 不加噪声的点估计（给定截止日）。 */
-export function starlinkPointForecast(cutoff: number = STARLINK_BACKTEST.cutoff): { fit: StarlinkFit; value: number } {
-  const fit = fitStarlinkBeforeCutoff(STARLINK_SUBSCRIBERS_TABLE, cutoff);
-  return { fit, value: projectStarlink(fit) };
+export function starlinkByCountPointForecast(cutoff: number = STARLINK_BACKTEST.cutoff): { fit: StarlinkFit; value: number } {
+  const fit = fitStarlinkByCount(STARLINK_SUBSCRIBERS_TABLE, cutoff);
+  return { fit, value: projectStarlinkByCount(fit) };
 }
 
-/**
- * 2026-09-30 Starlink 订户的 n 个模型值：每次给截止日之前的每个点乘 exp(σ·z) 再拟合、外推（σ = STARLINK_BACKTEST.noiseSigmaLn）。
- * 截止日之后的点不进入任何计算。
- */
-export function starlinkSample(n: number, seed: number, cutoff: number = STARLINK_BACKTEST.cutoff): Float64Array {
+export function starlinkByCountSample(n: number, seed: number, cutoff: number = STARLINK_BACKTEST.cutoff): Float64Array {
   const rng = createRng(seed);
   const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < cutoff);
   const sigma = STARLINK_BACKTEST.noiseSigmaLn;
@@ -406,7 +529,7 @@ export function starlinkSample(n: number, seed: number, cutoff: number = STARLIN
   const noisy = used.map((p) => ({ t: p.t, value: p.value }));
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < used.length; j++) noisy[j].value = used[j].value * Math.exp(sigma * gauss(rng));
-    out[i] = projectStarlink(fitStarlinkBeforeCutoff(noisy, cutoff));
+    out[i] = projectStarlinkByCount(fitStarlinkByCount(noisy, cutoff));
   }
   return out;
 }

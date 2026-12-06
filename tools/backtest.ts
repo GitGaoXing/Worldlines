@@ -12,7 +12,8 @@ import {
 import { PRIORS, type PriorSpec } from '../src/data/priors';
 import {
   anyObservedMiss, evaluateIndicators, falconCostInputs, falconMidDraw, INDICATOR_CLASSES, INDICATORS, judge, quantileOf, runBacktest,
-  sensitivitySetup, starlinkPointForecast, starlinkSample, START_2019_WORLD, summarizeClass,
+  sensitivitySetup, starlinkByCountPointForecast, starlinkByCountSample, starlinkCapacityIndexAt, starlinkCapacityPointForecast,
+  starlinkCapacitySample, starlinkCapacitySetups, START_2019_WORLD, summarizeClass,
   type Indicator, type IndicatorResult, type Verdict,
 } from '../src/forecast/backtest';
 
@@ -174,18 +175,30 @@ console.log('\n== 游戏层的两项（不依赖世界线）==');
     + `推进剂 ${FALCON_2019.propellant.lo / 1e3}–${FALCON_2019.propellant.hi / 1e3} 千美元，N ${FALCON_2026.reuses.lo}–${FALCON_2026.reuses.hi}，`
     + `2026 年次数 ${FALCON_2026.flightsPerYear.lo}–${FALCON_2026.flightsPerYear.hi}（来源与理由见 src/data/backtest2019.ts）`);
 
-  const pf = starlinkPointForecast(), f = pf.fit;
-  console.log(`  Starlink：截止日 ${STARLINK_BACKTEST.cutoff}，用 ${f.points} 个点；r = ${f.r.toFixed(3)}/年，K = ${f.K === null ? '无上限' : fmt(f.K, 'count')}，`
-    + `每颗在运行卫星 ${f.subsPerSatellite === null ? '—' : f.subsPerSatellite.toFixed(0)} 户；从 ${f.tLast.toFixed(3)} 的 ${fmt(f.nLast, 'count')} 外推，不加噪声的点估计 ${fmt(pf.value, 'count')}`);
-  console.log('  Starlink 截止日敏感度（预先定好的其他年末截止日；只列结果，不判定、不计入汇总）：');
   const actualS = ACTUAL_2026.starlinkSubscribers.value;
-  for (const c of [STARLINK_BACKTEST.cutoff, ...STARLINK_BACKTEST.sensitivityCutoffs].sort((a, b) => a - b)) {
-    const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < c).length;
-    if (used < 3) { console.log(`    截止 ${c}：只有 ${used} 个点，不够拟合`); continue; }
-    const p = starlinkPointForecast(c);
-    const v = judge(starlinkSample(N, seed ^ STANDALONE_SEED_SALT.starlink, c), actualS);
-    console.log(`    截止 ${c}${c === STARLINK_BACKTEST.cutoff ? '（主判定）' : ''}：${used} 点，r ${p.fit.r.toFixed(2)}，K ${p.fit.K === null ? '无上限' : fmt(p.fit.K, 'count')}；`
-      + `点估计 ${fmt(p.value, 'count')}；p10 / p50 / p90 ${fmt(v.p10, 'count')} / ${fmt(v.p50, 'count')} / ${fmt(v.p90, 'count')}；实际值在 ${(v.rank * 100).toFixed(0)}% 分位 ${v.inside ? '✓' : '✗'}`);
+  const kText = (k: number | null): string => (k === null ? '无上限' : k < 1 ? k.toExponential(3) : k.toFixed(0));
+  console.log('  Starlink（上限按容量）：主方法与预先定好的敏感性（只有主方法进入判定；其余只列结果）：');
+  for (const st of starlinkCapacitySetups()) {
+    const p = starlinkCapacityPointForecast(st);
+    const v = judge(starlinkCapacitySample(N, seed ^ STANDALONE_SEED_SALT.starlink, st), actualS);
+    console.log(`    ${st.label}${st.id === 'main' ? '（主判定）' : ''}${st.inSample ? '【样本内】' : ''}：截止 ${st.cutoff}，${p.fit.pairs} 个点对，r ${p.fit.r.toFixed(2)}/年，`
+      + `k ${kText(p.fit.k)}（户/容量单位）；从 ${p.fit.tLast.toFixed(3)} 的 ${fmt(p.fit.nLast, 'count')} 外推；点估计 ${fmt(p.value, 'count')}；`
+      + `p10 / p50 / p90 ${fmt(v.p10, 'count')} / ${fmt(v.p50, 'count')} / ${fmt(v.p90, 'count')}；实际值在 ${(v.rank * 100).toFixed(0)}% 分位 ${v.inside ? '✓' : '✗'}`);
+  }
+  const cIdx = starlinkCapacityIndexAt;
+  console.log(`    容量指数 C（V1 等效在运行卫星）：2023.0 ${cIdx(2023.0).toFixed(0)}，2025.0 ${cIdx(2025.0).toFixed(0)}，2026.0 ${cIdx(2026.0).toFixed(0)}，2026.75 ${cIdx(2026.75).toFixed(0)}；`
+    + `每单位 C 的订户：2022.958 ${(1.0e6 / cIdx(2022.958)).toFixed(0)}，2026.75 ${(actualS / cIdx(2026.75)).toFixed(0)}`);
+  const pf = starlinkByCountPointForecast(), f = pf.fit;
+  console.log(`  Starlink（按颗数，上一轮的主方法，已被取代）：截止 ${STARLINK_BACKTEST.cutoff}，${f.points} 个点；r = ${f.r.toFixed(3)}/年，K = ${f.K === null ? '无上限' : fmt(f.K, 'count')}，`
+    + `每颗在运行卫星 ${f.subsPerSatellite === null ? '—' : f.subsPerSatellite.toFixed(0)} 户；点估计 ${fmt(pf.value, 'count')}`);
+  console.log('    按颗数的截止日敏感度（上一轮预先定好的，保留）：');
+  for (const c of [STARLINK_BACKTEST.cutoff, ...STARLINK_BACKTEST.sensitivityCutoffs].sort((x, y) => x - y)) {
+    const used = STARLINK_SUBSCRIBERS_TABLE.filter((q) => q.t < c).length;
+    if (used < 3) { console.log(`      截止 ${c}：只有 ${used} 个点，不够拟合`); continue; }
+    const p = starlinkByCountPointForecast(c);
+    const v = judge(starlinkByCountSample(N, seed ^ STANDALONE_SEED_SALT.starlink, c), actualS);
+    console.log(`      截止 ${c}：${used} 点，点估计 ${fmt(p.value, 'count')}；p10 / p50 / p90 ${fmt(v.p10, 'count')} / ${fmt(v.p50, 'count')} / ${fmt(v.p90, 'count')}；`
+      + `实际值在 ${(v.rank * 100).toFixed(0)}% 分位 ${v.inside ? '✓' : '✗'}`);
   }
 }
 
@@ -218,8 +231,8 @@ console.log('  一次落在外面不能单独证明先验错了；反过来，�
 console.log('- 剩余空间类参数（S_max 软件、η_max 每瓦算力）是从起点量的，回测照搬了 2027 的值，相当于 2019 年起跑时剩余空间少算了约');
 console.log('  8 年的进步（软件约 4 个量级、能效约 1 个量级）。这让模型在回测里略偏慢；方向已知，大小在本回测期内不大。');
 console.log('- 入轨成本与 Starlink 两项（M2）用游戏层的纯函数，不依赖世界线。入轨成本的“实际值”是第三方估计，归参考类，不计入任何汇总；');
-console.log('  Starlink 订户是观测，归观测检验、计入退出码。它的参数只用 2023.0 之前的点定（样本外），但函数的形式（逻辑斯谛、上限随卫星数缩放）');
-console.log('  是看过全部历史之后选的，而且外推时代入了实际的卫星数，所以它检验的是“给定实际容量，需求方程的参数能不能从早期数据定出来”。');
+console.log('  Starlink 订户是观测，归观测检验、计入退出码。它的参数只用 2023.0 之前的点定（样本外），但函数的形式（逻辑斯谛、上限随容量缩放、分代权重）');
+console.log('  是看过全部历史（包括上一轮按颗数不通过）之后选的，而且外推时代入了实际的卫星数，所以它检验的是“给定实际容量，需求方程的参数能不能从早期数据定出来”。');
 
 const elapsed = (performance.now() - t0) / 1000;
 const jsonPath = flag('--json');

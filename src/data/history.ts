@@ -31,6 +31,16 @@ export interface HistoryPoint {
   label?: string;
   quality: 'primary' | 'secondary' | 'estimate';
   note?: string;
+  /** 是否打开过原文（M2 第二轮起新加的点标这个；老的点没有标）。 */
+  opened?: boolean;
+}
+
+/** Starlink 订户 22 点表的一个点：月份数据记在月中 t = 年 + (月 − 0.5)/12。 */
+function starlinkTablePoint(y: number, m: number, value: number, note?: string): HistoryPoint {
+  return {
+    t: y + (m - 0.5) / 12, value, asOf: `${y}-${String(m).padStart(2, '0')}`, source: 'https://en.wikipedia.org/wiki/Starlink',
+    quality: 'secondary', opened: true, ...(note ? { note } : {}),
+  };
 }
 
 export interface HistorySeries {
@@ -424,6 +434,75 @@ export const HISTORY = {
         source: 'https://broadbandbreakfast.com/starlink-reaches-13-6-million-subscribers-globally-as-spacex-revenue-jumps-161/',
         quality: 'primary',
         note: '对应 SpaceX 2026 年 Q3 财报，与 START_2027.md 的 2027 起点锚点完全一致（1,360 万）。',
+      },
+    ],
+  },
+
+  starlinkSubscribersTable: {
+    key: 'starlinkSubscribersTable',
+    label: 'Starlink 订户（22 点表）',
+    unit: 'count',
+    definition:
+      'Wikipedia「Starlink」条目的订户表（订户 = 一条在用的服务线路），2021-02 到 2026-09 共 22 点（M2 第二轮加，打开过原文；表的脚注没有逐条核对）。'
+      + '多数点是“突破 X 万”式的取整公告。游戏按容量拟合 (r, k)（companies.ts starlinkGrowthParams）和回测（backtest2019.ts）都用它；'
+      + '上面 starlinkSubscribers 的 6 个点不动（ARPU 弹性仍用它）。',
+    points: [
+      starlinkTablePoint(2021, 2, 10e3, '公测阶段（FCC 文件经媒体转述的约 1 万户）。'),
+      starlinkTablePoint(2021, 6, 100e3),
+      starlinkTablePoint(2021, 11, 140e3),
+      starlinkTablePoint(2022, 2, 250e3),
+      starlinkTablePoint(2022, 6, 500e3),
+      starlinkTablePoint(2022, 9, 700e3),
+      starlinkTablePoint(2022, 12, 1.0e6, 'SpaceX 2022-12-19 宣布突破 100 万。'),
+      starlinkTablePoint(2023, 5, 1.5e6),
+      starlinkTablePoint(2023, 9, 2.0e6),
+      starlinkTablePoint(2023, 12, 2.3e6),
+      starlinkTablePoint(2024, 3, 2.6e6),
+      starlinkTablePoint(2024, 5, 3.0e6),
+      starlinkTablePoint(2024, 9, 4.0e6),
+      starlinkTablePoint(2024, 12, 4.4e6),
+      starlinkTablePoint(2025, 3, 5.0e6),
+      starlinkTablePoint(2025, 6, 6.0e6),
+      starlinkTablePoint(2025, 8, 7.0e6),
+      starlinkTablePoint(2025, 11, 8.0e6),
+      starlinkTablePoint(2025, 12, 8.9e6),
+      starlinkTablePoint(2026, 3, 10.3e6),
+      starlinkTablePoint(2026, 6, 12.0e6),
+      {
+        t: 2026.75, value: 13.6e6, asOf: '2026-09-30', source: 'https://en.wikipedia.org/wiki/Starlink', quality: 'secondary', opened: true,
+        note: '首段原话 13.6 million consumer subscribers as of September 30, 2026；与 starlinkSubscribers 的末点相同。',
+      },
+    ],
+  },
+
+  starlinkCapacity: {
+    key: 'starlinkCapacity',
+    label: 'Starlink 全网容量（SpaceX 口径）',
+    unit: 'bit/s',
+    definition:
+      'SpaceX 公布的 Starlink 全网（累计）下行容量，bit/s（数字按 Tbps 公布，×1e12；M2 第二轮加；调研文件 starlink_capacity.json 类别 B）。2024 年底以前没有找到 SpaceX 口径的数。'
+      + '一篇博客（potsandpansbyccg.com 2026-01-14）给过 2022 年底约 40、2025 年底约 445（单位写作 TB），与 SpaceX 年报的 600 以上冲突，质量低，不收。',
+    points: [
+      {
+        t: 2025.0, value: 350e12, asOf: '2024-12',
+        source: 'https://www.ispreview.co.uk/index.php/2025/01/starlink-2024-report-details-1tbps-speed-leo-v3-broadband-satellites.html',
+        quality: 'secondary', opened: false,
+        note: 'SpaceX 2024 年度进展报告经 ISPreview 转述（“接近 350 Tbps”）；ISPreview 对抓取返回 403，只读到搜索摘要。',
+      },
+      {
+        t: 2025.537, value: 450e12, asOf: '2025-07-15', source: 'https://www.theregister.com/2025/07/16/starlink_network_update/',
+        quality: 'secondary', opened: true, note: 'Starlink 2025-07-15 网络更新经 The Register 转述（“nearly 450 Tbps”），当时在轨 7,800 多颗，每周新增 5 Tbps 以上。',
+      },
+      {
+        t: 2026.0, value: 600e12, asOf: '2025-12',
+        source: 'https://driveteslacanada.ca/news/starlink-caps-off-breakout-2025-with-record-growth-faster-speeds-and-global-expansion/',
+        quality: 'secondary', opened: true,
+        note: 'SpaceX 2025 年度进展报告经媒体转述（“超过 600 Tbps”，取 600 为下限值）；报告 PDF 太大没打开。另有摘要说 2025 年新增约 270 Tbps，与 450→600 不一致。',
+      },
+      {
+        t: 2026.5, value: 800e12, asOf: '2026-06-30',
+        source: 'https://www.ispreview.co.uk/index.php/2026/08/spacex-updates-on-starlinks-v3-broadband-and-v2-mobile-satellite-plans.html',
+        quality: 'secondary', opened: false, note: '9,600 颗宽带卫星合计下行约 800 Tbps，只读到搜索摘要（ISPreview 403）。',
       },
     ],
   },

@@ -87,10 +87,10 @@ describe('world line vs prototype run', () => {
 
   it('reference world-line (MEDIAN) hits the published milestones', () => {
     const { ms } = runWorldLine(sampleParams(createRng(1), MEDIAN));
-    expect(ms.AR!.toFixed(1)).toBe('2030.3');
-    expect(ms.AGI!.toFixed(1)).toBe('2030.7');
-    expect(ms.ASI!.toFixed(1)).toBe('2033.4');
-    expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.4');
+    expect(ms.AR!.toFixed(1)).toBe('2029.9');
+    expect(ms.AGI!.toFixed(1)).toBe('2030.3');
+    expect(ms.ASI!.toFixed(1)).toBe('2032.8');
+    expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.0');
   });
 });
 

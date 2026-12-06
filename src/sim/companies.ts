@@ -21,9 +21,9 @@
 //       AI 块固定在起点值（xAI 的人员与现有机房的运行，是固定成本）。新机房、新卫星的每瓦运行成本（电费、运维）不在这里：
 //       它随算力规模走，应由 ground / compute 按有效功率记 'opex'（避免两边重复记）。不按地面功率放大 AI 块的原因：
 //       AI 块折合约 11 美元/W/年，比 START 的数据中心年化总成本（8.5 美元/W/年，含折旧）还高，按它放大会让每座新机房一建成就亏钱。
-// - 增长：Starlink 用户按 starlinkSubscriberStep（逻辑斯谛，参数由历史序列拟合，上限随网络容量缩放）。
-//   网络容量按存量卫星的等效颗数计（starlinkCapacitySats）：开局的在运行卫星由 Falcon 9 补网维持不变（不建模），
-//   Starship 送上去的每颗 V3 折成 START.starlinkV3CapacityVsV2 颗；V3 颗数读 launch.cum.deliveredKg.starlink 的增量
+// - 增长：Starlink 用户按 starlinkSubscriberStep（逻辑斯谛，上限 = 每单位容量的用户上限 k × 网络容量，r、k 由订户与容量历史一起拟合）。
+//   网络容量按 bit/s 计（starlinkCapacityBps，M2 B 第二轮起；之前按卫星颗数）：起点容量由 Falcon 9 补网维持不变（不建模，低估 2027–2028 的增长），
+//   Starship 送上去的每颗 V3 加 START.starlinkV3Downlink；V3 颗数读 launch.cum.deliveredKg.starlink 的增量
 //   （自己记上次读到的值），一颗 V3 的质量 = 单次运力 / 满载颗数。所以 Starlink 要长大，得把 Starship 的运力分给它。
 //   每户月均收入随规模下降：ARPU = 起点 ARPU ×（用户数 / 起点用户数）^弹性，弹性由 HISTORY 的 ARPU 与订户序列拟合（约 −0.2）。
 //   没有另设需求上限（已知偏乐观：用户数只受容量限制，收入的递减只靠这条弹性）。setUnitTarget 设了目标时，用户增长到目标为止。
@@ -135,8 +135,8 @@ export function initCompanies(_ctx: InitContext): CompaniesState {
 export interface StarlinkGrowthParams {
   /** 逻辑斯谛的内禀增长率，1/年。 */
   r: number;
-  /** 每颗存量卫星（或同等容量）对应的用户上限，户/颗（上限 K = 等效卫星数 × 这个数）。 */
-  subsPerSatellite: number;
+  /** 每单位网络容量的用户上限 k（上限 K = 容量 × k）。游戏里容量是 bit/s，所以单位是 户/(bit/s)；回测里也可以用别的容量单位。 */
+  k: number;
   /** 每户月均收入对用户规模的弹性（负数）：ARPU ∝ 用户数^弹性。 */
   arpuElasticity: number;
 }
@@ -189,34 +189,67 @@ export function fitLogisticFromSeries(points: readonly Pick<HistoryPoint, 't' | 
   return { r, K: slope < 0 ? -r / slope : null };
 }
 
+/**
+ * 上限随容量变化的逻辑斯谛 dN/dt = r·N·(1 − N/(k·C(t))) 的 r 和 k（纯函数，不调参；游戏和回测共用）：
+ *   相邻两个订户点的年增长率 g_i = ln(N_{i+1}/N_i)/Δt，x_i = N̄_i / C̄_i（N̄、C̄ 取两端的几何平均，C 按 seriesValueAt 对数线性插值）；
+ *   模型下 g = r − (r/k)·x，对 (x_i, g_i) 做普通最小二乘：截距 = r，斜率 = −r/k。
+ *   只用两端都落在容量序列时间范围内的点对（不外推容量）。斜率不为负、或 k 不为正时 k = null（看不出容量约束）。
+ *   pairs 是用到的点对数；少于 2 对时抛错。
+ */
+export function fitLogisticWithCapacity(points: readonly Pick<HistoryPoint, 't' | 'value'>[], capacity: readonly Pick<HistoryPoint, 't' | 'value'>[]): { r: number; k: number | null; pairs: number } {
+  if (capacity.length === 0) throw new Error('companies: 容量序列为空');
+  const c0 = capacity[0].t, c1 = capacity[capacity.length - 1].t;
+  const xs: number[] = [], ys: number[] = [];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    if (!(b.t > a.t) || !(a.value > 0) || !(b.value > 0) || a.t < c0 || b.t > c1) continue;
+    const cBar = Math.sqrt(seriesValueAt(capacity, a.t) * seriesValueAt(capacity, b.t));
+    xs.push(Math.sqrt(a.value * b.value) / cBar);
+    ys.push(Math.log(b.value / a.value) / (b.t - a.t));
+  }
+  const n = xs.length;
+  if (n < 2) throw new Error('companies: 落在容量序列范围内的订户点对不够（至少 2 对）');
+  let mx = 0, my = 0;
+  for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+  mx /= n; my /= n;
+  let sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+  const slope = sxy / sxx, r = my - slope * mx;
+  const k = slope < 0 ? -r / slope : null;
+  return { r, k: k !== null && k > 0 ? k : null, pairs: n };
+}
+
 let STARLINK_PARAMS: StarlinkGrowthParams | null = null;
 
 /**
- * 游戏用的 Starlink 增长参数：r、K 由 HISTORY.starlinkSubscribers（2021–2026Q3 共 6 点）按 fitLogisticFromSeries 拟合；
- * K 是拟合期末的用户上限，除以 START 的在运行卫星数（9,278 颗）得到每颗卫星的用户上限，此后上限随网络容量缩放。
- * 拟合结果约 r ≈ 1.1/年、K ≈ 1,800 万（每颗约 2,000 户），开局时年增速约 28%。
- * 已知偏差：拟合把历史上 K 当成常数，而 2021–2026 年卫星数在涨，所以 K 偏低、r 偏高。
- * ARPU 弹性：HISTORY.starlinkArpu 的每个点配上同一时刻的订户数（订户序列按对数线性插值），对 (订户数, ARPU) 拟合幂律指数，约 −0.2。
+ * 游戏用的 Starlink 增长参数（M2 B 第二轮：上限按网络容量）：
+ * - r、k 由 HISTORY.starlinkSubscribersTable（22 点订户表）和 HISTORY.starlinkCapacity（SpaceX 口径的全网容量，2024 年底到 2026-06 共 4 点）
+ *   一起按 fitLogisticWithCapacity 拟合。容量序列只覆盖 2025.0–2026.5，所以实际用到的是这段时间里的 7 个订户点（6 个点对）。
+ *   点少、时间短（1.5 年），r 和 k 的误差都大；没有手调，拟合结果是什么就用什么（数值见 PROGRESS.md 的 M2 记录与 tests/companies.test.ts）。
+ *   这是样本内拟合；样本外的检验见回测（backtest2019.ts STARLINK_CAPACITY_BACKTEST，用 McDowell 在运行卫星数做的分代容量指数）。
+ * - 上限 K = k × 当前容量（starlinkCapacityBps）。
+ * - ARPU 弹性：HISTORY.starlinkArpu 的每个点配上同一时刻的订户数（HISTORY.starlinkSubscribers 按对数线性插值），对 (订户数, ARPU) 拟合幂律指数，约 −0.2（做法不变）。
+ * - 没有需求上限（可服务市场），用户只受容量限制，偏乐观。
  */
 export function starlinkGrowthParams(): StarlinkGrowthParams {
   if (STARLINK_PARAMS !== null) return STARLINK_PARAMS;
-  const fit = fitLogisticFromSeries(HISTORY.starlinkSubscribers.points);
-  if (fit.K === null) throw new Error('companies: Starlink 历史序列拟合不出上限');
+  const fit = fitLogisticWithCapacity(HISTORY.starlinkSubscribersTable.points, HISTORY.starlinkCapacity.points);
+  if (fit.k === null) throw new Error('companies: Starlink 订户与容量序列拟合不出上限');
   const arpu = HISTORY.starlinkArpu.points, subs = HISTORY.starlinkSubscribers.points;
   const arpuElasticity = fitPowerLawExponent(arpu.map((a) => seriesValueAt(subs, a.t)), arpu.map((a) => a.value));
   if (!(arpuElasticity <= 0)) throw new Error('companies: Starlink ARPU 弹性拟合成了正数');
-  STARLINK_PARAMS = { r: fit.r, subsPerSatellite: fit.K / START.spacex.starlinkOperating.value, arpuElasticity };
+  STARLINK_PARAMS = { r: fit.r, k: fit.k, arpuElasticity };
   return STARLINK_PARAMS;
 }
 
 /**
  * Starlink 用户推进 dtYears 年（逻辑斯谛的解析解，任何步长都稳定）：
- *   K = satellites × subsPerSatellite；N(t + dt) = K / (1 + (K/N − 1)·e^(−r·dt))。
- * satellites 是网络容量，按存量卫星的等效颗数计（游戏里用 starlinkCapacitySats；回测里直接用历史的在运行卫星数）。
+ *   K = capacity × k；N(t + dt) = K / (1 + (K/N − 1)·e^(−r·dt))。
+ * capacity 是网络容量（游戏里是 bit/s，见 starlinkCapacityBps；回测里是容量指数或在运行卫星数），k 的单位与它配套。
  * N > K（容量不够）时用户向 K 回落。
  */
-export function starlinkSubscriberStep(subscribers: number, satellites: number, p: Pick<StarlinkGrowthParams, 'r' | 'subsPerSatellite'>, dtYears: number): number {
-  const K = satellites * p.subsPerSatellite;
+export function starlinkSubscriberStep(subscribers: number, capacity: number, p: Pick<StarlinkGrowthParams, 'r' | 'k'>, dtYears: number): number {
+  const K = capacity * p.k;
   if (!(subscribers > 0) || !(K > 0)) return Math.max(0, subscribers);
   return K / (1 + (K / subscribers - 1) * Math.exp(-p.r * dtYears));
 }
@@ -226,9 +259,14 @@ export function starlinkSatelliteMassKg(): number {
   return START.spacex.starshipPayload.value / START.spacex.starshipStarlinkV3FullLoad.value;
 }
 
-/** Starlink 网络容量，按存量卫星的等效颗数计：存量卫星 + V3 颗数 × START 的容量倍数。 */
-export function starlinkCapacitySats(st: { satellites: number; v3Satellites: number }): number {
-  return st.satellites + st.v3Satellites * (START.spacex.starlinkV3CapacityVsV2.value - 1);
+/**
+ * Starlink 全网下行容量，bit/s = START 的起点容量 + 开局后 Starship 送上去的 V3 颗数 × 单颗 V3 下行容量。
+ * 简化：起点容量（存量卫星）视为由 Falcon 9 补网维持不变，不建模 Falcon 继续发 V2 mini 带来的增长，
+ * 所以低估 2027–2028 年的容量增长（2025–2026 年实际每年新增约 200–300 Tbps）。起点容量取的是 2026-06-30 的值，没有外推到 2027 年初。
+ */
+export function starlinkCapacityBps(st: { v3Satellites: number }): number {
+  const X = START.spacex;
+  return X.starlinkNetworkCapacity.value + st.v3Satellites * X.starlinkV3Downlink.value;
 }
 
 /** Starlink 每户月均收入，美元/月：START 的 ARPU ×（用户数 / START 用户数）^弹性。 */
@@ -422,7 +460,7 @@ export function stepCompanies(s: GameState): void {
   const kg = s.launch.cum.deliveredKg.starlink;
   if (kg > st.lastDeliveredKg) { const n = (kg - st.lastDeliveredKg) / starlinkSatelliteMassKg(); st.satellites += n; st.v3Satellites += n; st.lastDeliveredKg = kg; }
   const sp = starlinkGrowthParams();
-  let subs = starlinkSubscriberStep(st.subscribers, starlinkCapacitySats(st), sp, 1 / D);
+  let subs = starlinkSubscriberStep(st.subscribers, starlinkCapacityBps(st), sp, 1 / D);
   const tgt = c.targets.starlinkSubscribers;
   if (tgt !== null && subs > st.subscribers) { const cap = tgt > st.subscribers ? tgt : st.subscribers; if (subs > cap) subs = cap; }
   st.subscribers = subs;

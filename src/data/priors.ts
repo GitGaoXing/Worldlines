@@ -9,7 +9,7 @@ import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
 // ============================================================================
 
 /** 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。 */
-export const MODEL_VERSION = 'v1';
+export const MODEL_VERSION = 'v1.1';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -30,8 +30,13 @@ export const DT = 1 / STEPS_PER_YEAR;
 // 起点观测值（2026 年底）
 // ============================================================================
 
-/** 前沿模型 50% 时间跨度的中位估计，小时（METR，2026-11-20）。 */
-export const H0_MEDIAN = 40;
+/**
+ * 2027 年初前沿模型 50% 时间跨度的中位估计，小时（v1.1；v1 是 40）。
+ * METR 2026-11-20 实测的是 9 月发布的两款（GPT-6 Astra 40 h、Opus 5.5 39 h，见 observations.ts 的起点锚）。到年底前沿已是 11 月发布的
+ * Fable 5.2、GPT-6.2 Astra、Gemini 4 Neon：Epoch ECI 比 9 月那批高 2.5–4 分，按约每 5 分一次时间跨度翻倍折 56–70 h；
+ * METR 自己的趋势线（110 天翻倍、2027 年 7 月到 200 h）在 2027 年初约 53–63 h。取 60。METR 下一次更新会直接测这批模型，届时改用实测值。
+ */
+export const H0_MEDIAN = 60;
 /** 全球 AI 数据中心 IT 功率，GW（由 Epoch 2026-12 数据推算）。 */
 export const P0_GW = 35;
 /** 地面废热上限，W（约全球平均 2 W/m²）。 */
@@ -125,7 +130,8 @@ export type PriorSpec =
 /** 先验表。顺序就是抽样顺序，与原型 sampleParams 的对象字面量顺序相同，不要调换。 */
 export const PRIORS: readonly PriorSpec[] = [
   // ---- 能力与研发反馈
-  { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.5, unit: 'h', label: '起点时间跨度', tier: 'A' },
+  // v1.1：上侧的对数标准差从 0.5 收到 0.4，90% 区间 23–272 h；上沿与 v1 的 265 h 基本不变（那是按趋势定的），中位和下沿随日期上移。
+  { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.4, unit: 'h', label: '起点时间跨度', tier: 'A' },
   { key: 'kappa', kind: 'normal', mean: 0.75, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
   { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度', tier: 'C' },
   { key: 'stall', kind: 'switchUniform', prob: 0.12, min: 1.5, max: 3, off: 1, unit: '×', label: '撞墙情景：AR 门槛倍数', tier: 'C' },
@@ -135,7 +141,12 @@ export const PRIORS: readonly PriorSpec[] = [
   { key: 'gS0', kind: 'lognormal', median: 0.5, p5: 0.3, p95: 0.8, unit: 'OOM/年', label: '无 AI 助力时的软件效率进步', tier: 'B' },
   { key: 'aL', kind: 'normal', mean: 0.4, p5: 0.15, p95: 0.65, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的人力指数 α_L', tier: 'C' },
   { key: 'aX', kind: 'normal', mean: 0.35, p5: 0.1, p95: 0.6, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的实验算力指数 α_X', tier: 'C' },
-  { key: 'aR0', kind: 'uniform', min: 0.4, max: 0.8, unit: '份额', label: '起点已自动化的研究任务', tier: 'B' },
+  // v1.1：0.4–0.8 → 0.6–0.9（人力放大 1/(1−a_R0) = 2.5–10 倍，中位 4 倍）。依据是前沿实验室自己的数：METR 2026-11 对 Anthropic 的评估
+  // （能力进展速度是 2025-10 之前的 1.9 倍，95% 区间 1.5–2.8，其中约八成归因于 AI）、Anthropic 披露合并的代码八成以上由 Claude 写、
+  // 人均合并代码量约为 2024 年的 8 倍、员工自评中位约 4 倍；Google 披露约 75% 的新代码由 AI 生成；OpenAI 每个人类工作日对应 3.1 个 agent 工作日。
+  // 这些数多数是二手转述或自评（偏高的方向），所以区间下沿仍留在 0.6。中位 0.75 时起点的软件进步提速 4^0.4 ≈ 1.74 倍，
+  // 时间跨度翻倍约 115 天，与 2026 年的四个读数（105、107、110、116 天）一致；v1 的中位给 133 天，偏慢。
+  { key: 'aR0', kind: 'uniform', min: 0.6, max: 0.9, unit: '份额', label: '起点已自动化的研究任务', tier: 'B' },
   { key: 'nu', kind: 'lognormal', median: 1000, p5: 30, p95: 30000, unit: '× 人类研究队伍', label: '到 AR 时 AI 研究员数量', tier: 'C' },
   { key: 'Smax', kind: 'normal', mean: 10, p5: 6, p95: 14, clampLo: 3, clampHi: 16, unit: 'OOM', label: '软件效率剩余空间', tier: 'C' },
   // ---- 算力、能效与电力
@@ -212,7 +223,7 @@ export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: 
 
 /** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
-  H0: 40, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.6, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.75, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };
