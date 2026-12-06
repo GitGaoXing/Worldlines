@@ -20,8 +20,10 @@ import { SceneView } from './SceneView';
 import { DataTab } from './DataTab';
 import { ResearchTab } from './ResearchTab';
 import { WorldTab } from './WorldTab';
+import { OptimusTab } from './OptimusTab';
+import { MoonTab } from './MoonTab';
 
-export type GameTab = 'company' | 'launch' | 'build' | 'research' | 'world' | 'data';
+export type GameTab = 'company' | 'launch' | 'build' | 'optimus' | 'research' | 'moon' | 'world' | 'data';
 
 interface TabSpec {
   value: GameTab;
@@ -35,7 +37,9 @@ export const GAME_TABS: TabSpec[] = [
   { value: 'company', label: '公司', title: '公司' },
   { value: 'launch', label: '发射', title: '发射' },
   { value: 'build', label: '建造', title: '建造' },
+  { value: 'optimus', label: '机器人', title: 'Optimus' },
   { value: 'research', label: '研究', title: '研究' },
+  { value: 'moon', label: '月面', title: '月面' },
   { value: 'world', label: '世界', title: '世界' },
   { value: 'data', label: '数据', title: '数据', later: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'] },
 ];
@@ -54,6 +58,8 @@ function TabContent({ spec }: { spec: TabSpec }) {
     case 'company': return <CompanyTab />;
     case 'launch': return <LaunchTab />;
     case 'build': return <BuildTab />;
+    case 'optimus': return <OptimusTab />;
+    case 'moon': return <MoonTab />;
     case 'research': return <ResearchTab />;
     case 'world': return <WorldTab />;
     case 'data': return <DataTab />;

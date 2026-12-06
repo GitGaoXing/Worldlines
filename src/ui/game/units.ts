@@ -8,7 +8,8 @@
 
 import { DAYS_PER_YEAR } from '../../data/balance';
 import { dayToDate } from '../../sim/calendar';
-import { formatCount, formatDuration, formatFlops, formatNumber, formatPower, formatSigned, formatUsd } from '../format';
+import { formatCount, formatDuration, formatFlops, formatNumber, formatPct, formatPower, formatSigned, formatUsd } from '../format';
+import type { ProjectSizeUnit } from '../../sim/selectors';
 
 /** 计数后接单位：8,000 户；6,400 万户（中文数量单位后不再空格）。 */
 function countWith(x: number, unit: string): string {
@@ -36,6 +37,7 @@ export function formatMetric(value: number, unit: string): string {
     case 'kg': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨` : `${formatNumber(value)} kg`;
     case 'kg/年': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨/年` : `${formatNumber(value)} kg/年`;
     case '量级': return `${formatSigned(value, 2)} 个量级`;
+    case '比例': return formatPct(value, { decimals: value > 0 && value < 0.1 ? 1 : 0 });
     case '': return formatNumber(value);
   }
   const base = unit.endsWith('/年') ? unit.slice(0, -2) : unit;
@@ -46,6 +48,7 @@ export function formatMetric(value: number, unit: string): string {
 /** 门槛读数：“3 / 10 次”“120 MW / 1 GW”。 */
 export function formatProgressPair(value: number, target: number, unit: string): string {
   if (unit === 'W') return `${formatPower(value)} / ${formatPower(target)}`;
+  if (unit === '比例') return `${formatShareOf(value)} / ${formatShareOf(target)}`;
   return `${formatNumber(value)} / ${formatMetric(target, unit)}`;
 }
 
@@ -85,6 +88,39 @@ export function formatMonthRange(lo: number, hi: number): string {
 export function formatDays(days: number): string {
   const d = Math.max(0, Math.round(days));
   return d < 60 ? `${d} 天` : formatDuration(d / DAYS_PER_YEAR);
+}
+
+/** 项目规模的显示（selectors.ProjectSizeUnit）：W → 「1 GW」，颗/年 → 「400 颗/年」，kg/年 → 「10 万吨/年」，Wh → 「100 GWh」，m³、片/月、台。null = 一次性项目。 */
+export function formatProjectSize(unit: ProjectSizeUnit | null, size: number): string {
+  switch (unit) {
+    case null: return '—';
+    case 'W': return formatPower(size);
+    case 'Wh': return `${formatPower(size)}h`;
+    case 'kg/年': return formatMetric(size, 'kg/年');
+    case 'm³': return `${formatNumber(size)} m³`;
+    case '片/月': return `${formatNumber(size)} 片/月`;
+    case '台': return `${formatNumber(size)} 台`;
+    case '颗/年': case '台/年': return `${formatNumber(size)} ${unit}`;
+  }
+}
+
+/** 一个月的游戏日数（流速读数用；只是显示换算，不进模拟）。 */
+const DAYS_PER_MONTH = DAYS_PER_YEAR / 12;
+
+/**
+ * 流速文字（状态栏）：游戏日 / 现实分钟 → 「约 1 个月/分钟」「约 12 天/分钟」「约 2 年/分钟」；0 = 暂停。
+ */
+export function formatPace(daysPerMinute: number): string {
+  if (!(daysPerMinute > 0)) return '暂停';
+  const d = daysPerMinute;
+  if (d >= DAYS_PER_YEAR) return `约 ${formatNumber(d / DAYS_PER_YEAR, 2)} 年/分钟`;
+  if (d >= DAYS_PER_MONTH * 0.95) return `约 ${formatNumber(d / DAYS_PER_MONTH, 2)} 个月/分钟`;
+  return `约 ${formatNumber(d, 2)} 天/分钟`;
+}
+
+/** 份额 / 比例读数：0.43 → 43%；不到 10% 留一位小数。 */
+export function formatShareOf(x: number): string {
+  return formatPct(x, { decimals: x > 0 && x < 0.1 ? 1 : 0 });
 }
 
 /** 信誉（0–100）取整。 */

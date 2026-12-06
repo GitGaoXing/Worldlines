@@ -373,6 +373,7 @@
 .rq__btns .btn { flex: 1 1 4.5em; min-width: 0; }
 
 /* ---- 科技树 */
+.tech__chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .tech__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
 .tech__name { flex: 1 1 8em; min-width: 0; font-size: var(--fs-md); font-weight: var(--fw-bold); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .tech__detail { font-size: var(--fs-sm); line-height: 1.55; color: var(--text-1); }

@@ -125,9 +125,11 @@ function QueueRow({ v, it, i, locked }: { v: ResearchTabView; it: ResearchQueueI
       <div class="rq__head">
         <span class="rq__pos num" aria-hidden="true">{i + 1}</span>
         <span class="rq__name">{it.label}<span class="rq__branch">{it.branchLabel}</span></span>
+        {it.preResearch && <Chip tone="warn">预研</Chip>}
         {it.active && <Chip tone="cog">正在做</Chip>}
       </div>
       <ProgressBar value={pct} label={`${it.label} 进度`} valueText={`${personYears(it.progressPersonYears)} / ${personYears(it.workPersonYears)}`} tone={it.active ? 'cog' : 'accent'} />
+      {it.preResearch && <p class="fineprint">预研：做完先存着，到所属阶段才生效。</p>}
       <p class="rq__eta">
         {it.blockedReason !== null
           ? `排不上：${it.blockedReason}`
@@ -177,19 +179,31 @@ function QueueCard({ v }: { v: ResearchTabView }) {
 
 function TechNodeItem({ v, n }: { v: ResearchTabView; n: TechNodeView }) {
   const done = n.status === 'done';
+  // 可重复节点：进度条分母是下一级的工作量（nextLevelWorkPersonYears），不是第一级的
+  const repeat = n.maxLevel !== null || n.level > 1;
+  const work = n.nextLevelWorkPersonYears ?? n.workPersonYears;
   return (
     <li class={`tech tech--${n.status}`}>
       <div class="tech__head">
         <span class="tech__name">{n.label}<Tag tier={n.evidence} /></span>
-        <Chip tone={STATUS_TONES[n.status]}>{STATUS_LABELS[n.status]}</Chip>
+        <span class="tech__chips">
+          {n.preResearched && <Chip tone="accent">预研完成</Chip>}
+          {n.preResearchable && !n.preResearched && <Chip tone="warn">可预研</Chip>}
+          <Chip tone={STATUS_TONES[n.status]}>{STATUS_LABELS[n.status]}</Chip>
+        </span>
       </div>
       <p class="tech__detail">{n.detail}</p>
-      {done ? (
+      {repeat && (
+        <ProgressBar label={`${n.label} 当前这一级`} value={work > 0 ? n.progressPersonYears / work : 0}
+          valueText={n.nextLevelWorkPersonYears === null ? `已到最高 ${n.maxLevel ?? n.level} 级` : `第 ${n.level + 1} 级：${personYears(Math.min(n.progressPersonYears, work))} / ${personYears(work)}`} tone="cog" />
+      )}
+      {repeat && <p class="tech__meta">已做 {n.level} 级{n.maxLevel !== null ? ` / 最多 ${n.maxLevel} 级` : ''}</p>}
+      {done && !repeat ? (
         <p class="tech__meta">{n.doneDay !== null ? `${formatGameDate(n.doneDay)} 完成` : '已完成'}</p>
-      ) : n.workPersonYears > 0 ? (
+      ) : work > 0 && (n.nextLevelWorkPersonYears !== null || !repeat) ? (
         <p class="tech__meta">
-          工作量 {personYears(n.workPersonYears)}{n.progressPersonYears > 0 ? `（已做 ${personYears(n.progressPersonYears)}）` : ''}
-          {n.status !== 'locked' && ` · 单独做：${etaText(n.workPersonYears - n.progressPersonYears, v)}`}
+          {repeat ? '下一级' : ''}工作量 {personYears(work)}{n.progressPersonYears > 0 ? `（已做 ${personYears(n.progressPersonYears)}）` : ''}
+          {n.status !== 'locked' && ` · 单独做：${etaText(Math.max(0, work - n.progressPersonYears), v)}`}
         </p>
       ) : null}
       {!done && n.reason !== null && <p class="tech__why">{n.reason}</p>}

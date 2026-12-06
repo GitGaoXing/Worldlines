@@ -24,22 +24,27 @@ import {
 } from './projects';
 import { autoResearchMultiplier, gapMonths, gapOOM } from './research';
 import { LAST_JUDGED_PHASE, MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
-import { currentSatTech, manifestKg, satSpec, specBinding, specEffectiveW } from './orbital';
-import { techEffect } from './tech';
+import {
+  SAT_SIZE_CLASSES, SHELL_IDS, SHELL_LABELS, SIZE_CLASS_LABELS, busShareOf, currentSatTech, depotKitCount, depotKitsKg, depotMaterialKg, heldCount,
+  kesslerHazardPerYear, kitMaterialNeed, manifestKg, moonCohortTotals, satSpec, shellCapacity, shellDoseRadPerYear, shellUtilization,
+  sizeClassMassKg, specBinding, specEffectiveW, type SatSizeClass, type ShellId,
+} from './orbital';
+import { techEffect, techProjectLock } from './tech';
+import { daysPerMinute } from './pacing';
 import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
 import {
-  padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
+  padCapAt, padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
   starshipStartCostInputs, verifiedReuses,
 } from './launch';
 import { availableChipsW, purchaseCapacityWPerYear, terafabOutputWPerYear } from './chips';
 import { selfPowerCapWPerYear } from './ground';
-import { spotUsdPerWYear } from './compute';
+import { sellableW, spotUsdPerWYear } from './compute';
 import { isWinter } from './events';
 import { HISTORY_COLUMNS, type HistoryColumn } from './history';
 import type { Decision, LogEntry } from './events';
 import type { GameState } from './state';
 import {
-  CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, COMMIT_BOOST_BASE_WEIGHT, COMMIT_MIN_LEAD_DAYS, COMMIT_VALUATION_BOOST_MAX,
+  CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, TERAFAB_MAX_MODULES, KESSLER_HARD_CAP_SLACK, KESSLER_WARN_UTILIZATION, SHELL_DEFS, COMMIT_BOOST_BASE_WEIGHT, COMMIT_MIN_LEAD_DAYS, COMMIT_VALUATION_BOOST_MAX,
   CREDIBILITY_LATE_LOSS_MAX, CREDIBILITY_LATE_LOSS_PER_MONTH, CREDIBILITY_ON_TIME_GAIN, DAYS_PER_YEAR, DEBT_MAX_LEVERAGE, DEBT_MAX_SHARE_OF_MARKET_CAP,
   EQUITY_MAX_PER_QUARTER_SHARE, EQUITY_OVERHANG_DAYS, EQUITY_OVERHANG_FLOOR, EQUITY_PRICE_IMPACT, FUNDING_COST, FUNDING_SPEED, PRIVATE_ROUND_MAX_SHARE, PROJECT_TEMPLATES,
   RELATED_PARTY_CREDIBILITY_HIT, RELATED_PARTY_FINE_SHARE, RELATED_PARTY_LIMIT_USD_PER_YEAR, SAT_MIN_SHARE, STANCE_LABELS,
@@ -54,6 +59,16 @@ import {
   neuralinkLevel, oversightCapacity, oversightUsage, pastResearchAutomation, researchAmplification, type Autonomy, type DelegationDomain,
 } from './oversight';
 import { techUnlocked } from './tech';
+import {
+  JOBS_TO_GROK_SAVING_MAX, JOBS_TO_GROK_SLIP_GAIN, JOBS_TO_GROK_SLOTS_FULL, JOBS_TO_GROK_STAFF_OPEX_SHARE, LUNAR_PHASE, PHASE3_MOON_MASS_SHARE,
+  PHASE3_SPACE_POWER_W,
+} from '../data/balance';
+import {
+  inLunarNight, lunarAvailability, lunarDoseFactor, lunarDriverPowerFactor, lunarDriverPowerW, lunarDriverRatedKgPerYear,
+  lunarDriverThroughputKgPerYear, lunarNightFactor, lunarNightNeedWh, lunarPlantCapKgPerYear, lunarPlantPowerFactor, lunarPlantsKgPerYear,
+  lunarShelterCoverage, lunarShelterNeedM3, lunarStockKg, lunarTunnelMachines, moonMassShare, playerSpacePowerW, robMilestonePublic,
+} from './lunar';
+import { jobsToGrokBlockedReason, jobsToGrokSlipFactor, jobsToGrokSlots, staffCostFactor } from './oversight';
 import {
   ALIGNMENT_INCIDENT_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK, AUTORESEARCH_SHARE_BY_AUTONOMY, GOVERNANCE_SLOTS_PER_BUSD_YEAR,
   NEURALINK_OVERSIGHT_MULT, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
@@ -74,8 +89,13 @@ import {
 
 // M4-C：Optimus 搬进 optimus 切片后的读取路径（只换路径、不改行为）
 import { cybercabCapacityPerYear } from './companies';
-import { optimusStockTotal } from './optimus';
-import { OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_LINE_START_SHARE } from '../data/balance';
+import {
+  capabilityFactor, labourFactor, lunarShippingCostPerUnitUsd, optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear,
+  optimusLineBlockedReason, optimusLineCapPerYear, optimusStockTotal, recallMarketCapFactor, type RecallMode,
+} from './optimus';
+import {
+  OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_LINE_START_SHARE, OPTIMUS_MAX_LINES, OPTIMUS_RECALL_SHIP_CAP_FACTOR,
+} from '../data/balance';
 
 // ============================================================================
 // 状态栏
@@ -106,6 +126,8 @@ export interface StatusBarView {
   bottleneck: { key: string; label: string; isBinding: boolean; waitingLabel: string | null };
   /** 有待决事件（时间停住）。 */
   blockedByDecision: boolean;
+  /** （M4-H）当前阶段、倍速 ×1 的流速，游戏日 / 现实分钟（pacing.daysPerMinute）；界面再乘玩家选的倍速。 */
+  baseDaysPerMinute: number;
 }
 
 export function selectStatusBar(s: GameState): StatusBarView {
@@ -128,6 +150,7 @@ export function selectStatusBar(s: GameState): StatusBarView {
     nearestCommitment: nc ? { projectId: nc.project.id, label: nc.project.label, dueDay: nc.commitment.dueDay, daysLeft: nc.commitment.dueDay - s.day } : null,
     bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding, waitingLabel: b.waiting ? b.waiting.label : null },
     blockedByDecision: s.events.pending !== null,
+    baseDaysPerMinute: daysPerMinute(s.phase.current),
   };
 }
 
@@ -363,8 +386,10 @@ function unitTarget(s: GameState, u: UnitId): UnitTargetView | null {
       effect: '每年最多扩到原来的几倍；扩产的资本开支由 Tesla 付（按新增的每辆/年计）。',
     };
     case 'optimus': return {
-      target: 'optimus', label: '年产目标', unit: '台/年', current: s.optimus.perYear, value: s.optimus.targetPerYear, capacity: null,
-      effect: '朝目标爬坡，扩产的资本开支由 Tesla 付（按新增的每台/年计）。',
+      target: 'optimus', label: '年产目标', unit: '台/年', current: s.optimus.perYear, value: s.optimus.targetPerYear, capacity: optimusCapacityPerYear(s),
+      effect: s.phase.current >= 2
+        ? `朝目标爬坡；超出开局产量的每一台都要付单位成本（现在约 ${Math.round(s.optimus.unitCostUsd / 1000)} 千美元/台）和机载芯片（每台约 ${OPTIMUS_CHIP_W_PER_UNIT} W），扩产的资本开支由 Tesla 付。`
+        : '朝目标爬坡，扩产的资本开支由 Tesla 付（按新增的每台/年计）。',
     };
     default: return null;
   }
@@ -550,17 +575,69 @@ export function previewRelatedParty(s: GameState, from: EntityId, to: EntityId, 
 export interface ProjectTemplateView {
   id: ProjectTemplateId;
   label: string;
-  /** 'W' | '颗/年' | null（一次性项目，规模固定为 1）。 */
-  sizeUnit: 'W' | '颗/年' | null;
+  /** 规模的单位；null = 一次性项目，规模固定为 1（M4-H：补上片/月、m³、kg/年、Wh、台、台/年）。 */
+  sizeUnit: ProjectSizeUnit | null;
   sizeDefault: number;
   sizeMin: number;
   sizeMax: number;
   sizeStep: number;
   needsPowerSource: boolean;
   repeatable: boolean;
-  /** 不能立项的原因（一次性项目已在建或已完成）；能立为 null。 */
+  /**
+   * 不能立项的原因，接在「模板名」后面读（「已经在建」「要到阶段三才能立项」「要先研究「某节点」」…）；能立为 null。
+   * 依次查：已在建 / 已完成（一次性）→ 阶段不够（minPhase）→ 科技节点没研究（techProjectLock）→ 模板自己的前提（Terafab 模块要一期完工、产线数上限）。
+   */
   blocked: string | null;
+  /** 最低阶段（阶段一起能立项为 null）；被科技节点锁着时要先研究的节点名。 */
+  minPhase: number | null;
+  techLock: string | null;
   note: string;
+}
+
+export type ProjectSizeUnit = 'W' | '颗/年' | '片/月' | 'm³' | 'kg/年' | 'Wh' | '台' | '台/年';
+
+interface SizeSpec { unit: ProjectSizeUnit; def: number; min: number; max: number; step: number }
+
+/**
+ * 各模板的规模单位、默认值与滑杆范围（界面呈现，不是游戏性常数；单价在 balance 的模板表里，下面的默认规模按它们挑成“一个像样的第一笔”）：
+ * 月壤产线默认 10 万吨/年（约 20 亿美元）；掩体默认一台掘进机的量（5 万 m³，约 2.5 亿美元）；月面电源默认等于极地上限 1 GW；
+ * 月面储能默认 100 GWh；质量投射器默认 1 台；Terafab 模块默认 1 万片/月（约 770 亿美元，3.6 GW/年的满良率产能）。
+ */
+const SIZE_SPECS: Partial<Record<ProjectTemplateId, SizeSpec>> = {
+  groundDataCenter: { unit: 'W', def: 1e9, min: 1e8, max: 1e10, step: 1e8 },
+  selfPower: { unit: 'W', def: 1e9, min: 1e8, max: 1e10, step: 1e8 },
+  satelliteLine: { unit: '颗/年', def: 400, min: 50, max: 5000, step: 50 },
+  terafabModule: { unit: '片/月', def: 1e4, min: 1e3, max: 1e5, step: 1e3 },
+  lunarShelterTunnel: { unit: 'm³', def: 5e4, min: 5e3, max: 1e6, step: 5e3 },
+  regolithSolarPlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
+  regolithRadiatorPlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
+  regolithStructurePlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
+  lunarSolarField: { unit: 'W', def: 1e9, min: 1e8, max: 1e11, step: 1e8 },
+  lunarStorage: { unit: 'Wh', def: 1e11, min: 1e10, max: 1e13, step: 1e10 },
+  massDriver: { unit: '台', def: 1, min: 1, max: 40, step: 1 },
+  optimusLine: { unit: '台/年', def: 1e5, min: 1e4, max: OPTIMUS_CAPACITY_PER_YEAR, step: 1e4 },
+};
+
+/** 立项的阻碍（不含“规模”相关的）：见 ProjectTemplateView.blocked。 */
+function templateBlocked(s: GameState, id: ProjectTemplateId): { blocked: string | null; techLock: string | null } {
+  const tb = PROJECT_TEMPLATES[id];
+  if (!tb.repeatable) {
+    const p = s.projects.list.find((x) => x.template === id && x.status !== 'cancelled');
+    if (p) return { blocked: p.status === 'done' ? '已经完成' : '已经在建', techLock: null };
+  }
+  if (tb.minPhase !== undefined && s.phase.current < tb.minPhase) return { blocked: `要到${phaseName(tb.minPhase)}才能立项`, techLock: null };
+  const lock = techProjectLock(s, id);
+  if (lock !== null) return { blocked: `要先研究「${lock.label}」`, techLock: lock.label };
+  if (id === 'terafabModule') {
+    let done1 = false, mods = 0;
+    for (const p of s.projects.list) {
+      if (p.template === 'terafab' && p.status === 'done') done1 = true;
+      if (p.template === 'terafabModule' && p.status !== 'cancelled') mods++;
+    }
+    if (!done1) return { blocked: '要等 Terafab 一期完工，才能追加模块', techLock: null };
+    if (mods >= TERAFAB_MAX_MODULES) return { blocked: `已达模块数上限 ${TERAFAB_MAX_MODULES} 个`, techLock: null };
+  }
+  return { blocked: null, techLock: null };
 }
 
 const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
@@ -592,18 +669,12 @@ export function selectProjectTemplates(s: GameState): ProjectTemplateView[] {
   const ids = Object.keys(PROJECT_TEMPLATES) as ProjectTemplateId[];
   return ids.map((id) => {
     const tb = PROJECT_TEMPLATES[id];
-    let blocked: string | null = null;
-    if (!tb.repeatable) {
-      const p = s.projects.list.find((x) => x.template === id && x.status !== 'cancelled');
-      if (p) blocked = p.status === 'done' ? '已经完成' : '已经在建';
-    }
-    const sizeUnit = id === 'groundDataCenter' || id === 'selfPower' ? 'W' : id === 'satelliteLine' ? '颗/年' : null;
-    const W = sizeUnit === 'W';
+    const { blocked, techLock } = templateBlocked(s, id);
+    const sp = SIZE_SPECS[id];
     return {
-      id, label: tb.label, sizeUnit,
-      sizeDefault: W ? 1e9 : sizeUnit ? 400 : 1, sizeMin: W ? 1e8 : sizeUnit ? 50 : 1, sizeMax: W ? 1e10 : sizeUnit ? 5000 : 1,
-      sizeStep: W ? 1e8 : sizeUnit ? 50 : 1,
-      needsPowerSource: id === 'groundDataCenter', repeatable: tb.repeatable, blocked, note: TEMPLATE_NOTES[id],
+      id, label: tb.label, sizeUnit: sp ? sp.unit : null,
+      sizeDefault: sp ? sp.def : 1, sizeMin: sp ? sp.min : 1, sizeMax: sp ? sp.max : 1, sizeStep: sp ? sp.step : 1,
+      needsPowerSource: id === 'groundDataCenter', repeatable: tb.repeatable, blocked, minPhase: tb.minPhase ?? null, techLock, note: TEMPLATE_NOTES[id],
     };
   });
 }
@@ -639,7 +710,8 @@ export function previewStartProject(s: GameState, t: ProjectTemplateId, size: nu
   return {
     template: t, costUsd: cost, plannedDays: days, dailyUsd: cost / days,
     etaLoDay: s.day + days * a, etaHiDay: s.day + days * b, etaFactorLo: a, etaFactorHi: b, typicalTotalUsd: cost * Math.sqrt(a * b),
-    capexLineLabel: line ? CAPEX_LINE_LABELS[line] : '不受资本计划限制', blocked: tv?.blocked ?? null,
+    capexLineLabel: line ? CAPEX_LINE_LABELS[line] : '不受资本计划限制',
+    blocked: tv?.blocked ?? (t === 'optimusLine' ? optimusLineBlockedReason(s, size) : null),
   };
 }
 
@@ -702,9 +774,12 @@ export interface VehicleView {
 export interface PadView {
   index: number;
   label: string;
-  /** 这座台的年能力 = min(364 / 周转, FAA 上限)。 */
+  /** 这座台的年能力 = min(364 / 周转, 有效年上限)。 */
   flightsPerYearCap: number;
+  /** 这座台原本的 FAA 年度上限（环评扩容、“一天多次”节点之前的数）。 */
   faaCap: number;
+  /** 这座台现在的有效年上限，次/年（launch.padCapAt：做过环评扩容、解锁“一天多次”之后比 FAA 上限高）。 */
+  annualCap: number;
 }
 
 export interface LaunchTabView {
@@ -739,7 +814,9 @@ export interface LaunchTabView {
   maxShipReflights: number;
   standDownUntil: number | null;
   vehicles: VehicleView[];
-  manifest: { orbitalCompute: number; starlink: number };
+  manifest: { orbitalCompute: number; starlink: number; lunarCargo: number };
+  /** （M4-H）地月货运：阶段三起才能分运力；一次送到月面要几架次、每架次装多少 kg、已送到月面的累计 kg。 */
+  lunar: { open: boolean; cislunarMultiplier: number; payloadClassKg: number; deliveredKg: number; lostKg: number };
   /** 待发射的算力卫星：质量 kg 与颗数。 */
   waitingKg: number;
   waitingCount: number;
@@ -760,7 +837,8 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
   const padList: PadView[] = [];
   for (let i = 0; i < st.pads; i++) {
     const faa = padFaaCap(i);
-    padList.push({ index: i, label: i === 0 ? 'Starbase' : `发射台 ${i + 1}`, faaCap: faa, flightsPerYearCap: Math.min(DAYS_PER_YEAR / turn, faa) });
+    const cap = padCapAt(s, i);
+    padList.push({ index: i, label: i === 0 ? 'Starbase' : `发射台 ${i + 1}`, faaCap: faa, annualCap: cap, flightsPerYearCap: Math.min(DAYS_PER_YEAR / turn, cap) });
   }
   const rate = starshipFlightRate(s);
   const flightCost = s.launch.costPerKg * st.payloadKg;
@@ -788,7 +866,11 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
       id: v.id, kind: v.kind, flights: v.flights, status: v.status, statusLabel: v.status === 'ready' && v.readyDay > s.day ? '检修' : VEHICLE_STATUS_LABELS[v.status],
       readyDay: v.readyDay > s.day ? v.readyDay : null,
     })),
-    manifest: { ...s.launch.manifest },
+    manifest: { orbitalCompute: s.launch.manifest.orbitalCompute, starlink: s.launch.manifest.starlink, lunarCargo: s.launch.manifest.lunarCargo ?? 0 },
+    lunar: {
+      open: s.phase.current >= 3, cislunarMultiplier: s.launch.cislunarMultiplier, payloadClassKg: s.launch.payloadClassKg.lunarCargo,
+      deliveredKg: s.launch.cum.deliveredKg.lunarCargo, lostKg: s.launch.cum.lostKg.lunarCargo,
+    },
     waitingKg: manifestKg(s.orbital),
     waitingCount,
     cumDeliveredKg: { ...s.launch.cum.deliveredKg },
@@ -816,10 +898,14 @@ export interface LaunchPlanPreview {
   /** 一年送入轨道的质量：算力卫星与 Starlink 两头（按份额；算力卫星不超过实际造好的），kg/年。 */
   computeKgPerYear: number;
   starlinkKgPerYear: number;
+  /** （M4-H）一年送到月面的质量：分到地月货运的运力 ÷ 地月架次倍数，kg/年（份额 0 或还没到阶段三为 0）。 */
+  lunarKgPerYear: number;
+  /** （M4-H）为了送这些货，地月货运份额一年占用的运力，kg/年（送到月面的 kg × 架次倍数）。 */
+  lunarCapacityKgPerYear: number;
 }
 
 /** 改年飞行次数与运力份额之前的预览：入轨成本（固定成本按节奏摊）与一年的发射支出。 */
-export function previewLaunchPlan(s: GameState, flightsPerYear: number, computeShare: number): LaunchPlanPreview {
+export function previewLaunchPlan(s: GameState, flightsPerYear: number, computeShare: number, lunarShare = 0): LaunchPlanPreview {
   const st = s.launch.starship;
   const cap = starshipFlightsPerYearCap(s);
   const eff = Math.min(Math.max(0, flightsPerYear), cap);
@@ -829,7 +915,8 @@ export function previewLaunchPlan(s: GameState, flightsPerYear: number, computeS
   const kg = eff * st.payloadKg;
   return {
     flightsPerYear, effectiveFlightsPerYear: eff, costPerKg, spendPerYear: costPerKg * kg,
-    computeKgPerYear: kg * computeShare, starlinkKgPerYear: kg * (1 - computeShare),
+    computeKgPerYear: kg * computeShare, starlinkKgPerYear: kg * (1 - computeShare - lunarShare),
+    lunarKgPerYear: lunarShare > 0 ? (kg * lunarShare) / s.launch.cislunarMultiplier : 0, lunarCapacityKgPerYear: kg * lunarShare,
   };
 }
 
@@ -848,6 +935,10 @@ export interface SatDesignView {
   effectiveW: number;
   flopsPerJ: number;
   binding: Constraint;
+  /** （M4-H）这个设计的壳层、规格档；单星比功率 = 有效功率 / 整星质量，W/kg。 */
+  shell: ShellId;
+  sizeClass: SatSizeClass;
+  specificPowerWPerKg: number;
 }
 
 export interface GroundSiteView {
@@ -882,6 +973,26 @@ export interface ChipsView {
   terafabOutputWPerYear: number;
   /** 提示：有卫星产线但在轨拿不到芯片。 */
   orbitalStarved: boolean;
+  /** （M4-H）Terafab 模块（含一期的镜像）；在建的模块数；库存里空间级（耐辐射）芯片的份额（0–1），空间级节点是否已研究。 */
+  modules: TerafabModuleView[];
+  modulesBuilding: number;
+  spaceGradeShare: number;
+  spaceGradeUnlocked: boolean;
+}
+
+export interface TerafabModuleView {
+  id: string;
+  /** 一期的镜像为 true（片/月为 0，不显示规模）。 */
+  phaseOne: boolean;
+  /** 晶圆产能，片/月；满良率产能与现在的产出，W/年。 */
+  wafersPerMonth: number;
+  capacityWPerYear: number;
+  outputWPerYear: number;
+  yieldFactor: number;
+  /** 爬坡进度 0–1（良率从起点爬到 1）；是否已花钱提速；投产日。 */
+  rampProgress: number;
+  boosted: boolean;
+  onlineDay: number;
 }
 
 export interface ComputeView {
@@ -904,9 +1015,16 @@ export interface ComputeView {
   leases: { id: string; tenant: string; powerW: number; usdPerYear: number; endDay: number }[];
   leaseShortfall: boolean;
   grokGapOOM: number;
+  /** （M4-H）阶段二起：回传带宽是否封顶了租约 / 现货 / 服务；已卖与可卖的在轨算力（FLOP/s）；回传带宽（bit/s）；可卖功率（W，阶段一为 null = 不封顶）。 */
+  backhaulLimited: boolean;
+  soldFlops: number;
+  sellableFlops: number;
+  backhaulBps: number;
+  sellableW: number | null;
 }
 
 export interface BuildTabView {
+  phase: number;
   design: SatDesignView;
   minShare: number;
   productionPerYear: number;
@@ -923,6 +1041,140 @@ export interface BuildTabView {
   bottleneck: BottleneckAnalysis;
   /** 提示：算力卫星的运力份额为 0，造好的星发不出去。 */
   launchShareZero: boolean;
+  /** （M4-H）轨道壳层、规格档、碰撞风险、回传带宽、离轨、月面物料仓。 */
+  orbit: OrbitView;
+}
+
+/** 壳层拥挤档位：利用率不超过警戒线 = 宽松；超过警戒线 = 拥挤（有碰撞级联风险）；到硬上限 = 满了（新卫星要等）。界面只给档位，不给精确概率。 */
+export type HazardTier = 'low' | 'warn' | 'cap';
+
+export interface ShellView {
+  id: ShellId;
+  label: string;
+  sats: number;
+  capacity: number;
+  utilization: number;
+  tier: HazardTier;
+  /** 这个壳层正在碰撞级联。 */
+  cascading: boolean;
+  /** 当前设计选的是这个壳层。 */
+  selected: boolean;
+  /** 日照倍数（相对太阳同步轨道）与不加固时的年剂量，rad(Si)/年。 */
+  sunGain: number;
+  doseRadPerYear: number;
+}
+
+export interface SizeClassView {
+  id: SatSizeClass;
+  label: string;
+  massKg: number;
+  /** 平台占整星质量的比例。 */
+  busShare: number;
+  selected: boolean;
+}
+
+export interface CohortView {
+  id: string;
+  shell: ShellId;
+  shellLabel: string;
+  count: number;
+  source: 'earth' | 'moon';
+  launchedDay: number;
+  powerW: number;
+}
+
+/** （M4-H）月面物料上轨道装配（K 包）的读数：物料仓、待装套件、月面装配的在轨卫星。 */
+export interface MoonAssemblyView {
+  depotKg: { panel: number; radiator: number; structure: number; total: number };
+  /** 物料仓里等物料装配的套件（颗、质量 kg）。 */
+  kitsWaiting: number;
+  kitsKg: number;
+  scrappedKg: number;
+  /** 当前设计装一颗卫星要的三类月面物料，kg（阶段三起才有数）。 */
+  perKitKg: { panel: number; radiator: number; structure: number };
+  /** 待发清单（含扣下的）里已经排着的计算套件预订的物料，kg。 */
+  reservedKg: { panel: number; radiator: number; structure: number };
+  /** 待发清单里整星与计算套件的颗数。 */
+  manifestWhole: number;
+  manifestKits: number;
+  /** 月面装配的在轨卫星合计：颗数、有效功率；按整星质量、按地球发射质量算的比功率，W/kg。 */
+  moon: { satellites: number; effectiveW: number; massKg: number; moonKg: number; specificPowerWPerKg: number; earthSpecificPowerWPerKg: number };
+}
+
+export interface OrbitView {
+  /** 阶段二起壳层、规格档、离轨才开放。 */
+  open: boolean;
+  shells: ShellView[];
+  sizeClasses: SizeClassView[];
+  /** 全机队的整星比功率（有效功率 / 在轨质量，W/kg）；出力系数（平时 1，太阳风暴安全模式下降）；安全模式持续到哪天（没有为 null）。 */
+  specificPowerWPerKg: number;
+  availability: number;
+  stormSafeUntilDay: number | null;
+  cascade: { shellLabel: string; untilDay: number } | null;
+  /** 因壳层暂停交付或到硬上限而扣下、暂不发射的卫星，颗。 */
+  heldCount: number;
+  /** 回传带宽，bit/s；回传带宽允许卖的在轨算力与在轨总算力，FLOP/s。 */
+  backhaulBps: number;
+  sellableFlops: number;
+  orbitalFlops: number;
+  /** 在轨批次，新的在前（最多 CohortViewCap 个）；总批次数。 */
+  cohorts: CohortView[];
+  cohortCount: number;
+  moonAssembly: MoonAssemblyView;
+}
+
+/** 离轨列表最多列这么多个批次（新的在前）；界面呈现，不是游戏性常数。 */
+const COHORT_VIEW_CAP = 24;
+
+function hazardTier(u: number): HazardTier {
+  return u >= KESSLER_HARD_CAP_SLACK ? 'cap' : u > KESSLER_WARN_UTILIZATION ? 'warn' : 'low';
+}
+
+function moonAssemblyView(s: GameState): MoonAssemblyView {
+  const o = s.orbital, d = o.depot;
+  const need = kitMaterialNeed(o);
+  const mc = moonCohortTotals(o);
+  let earthKg = 0;
+  for (const k of o.cohorts) if (k.source === 'moon') earthKg += k.count * k.spec.earthKg;
+  let whole = 0, kits = 0;
+  for (const list of [o.manifest, o.held]) for (const m of list) { if (m.spec.kit) kits += m.count; else whole += m.count; }
+  return {
+    depotKg: { panel: d.panelKg, radiator: d.radiatorKg, structure: d.structureKg, total: depotMaterialKg(o) },
+    kitsWaiting: depotKitCount(o), kitsKg: depotKitsKg(o), scrappedKg: d.scrappedKg,
+    perKitKg: { ...d.perKitKg }, reservedKg: need, manifestWhole: whole, manifestKits: kits,
+    moon: {
+      satellites: mc.satellites, effectiveW: mc.effectiveW, massKg: mc.massKg, moonKg: mc.moonKg,
+      specificPowerWPerKg: mc.massKg > 0 ? mc.effectiveW / mc.massKg : 0, earthSpecificPowerWPerKg: earthKg > 0 ? mc.effectiveW / earthKg : 0,
+    },
+  };
+}
+
+export function selectOrbit(s: GameState): OrbitView {
+  const o = s.orbital, d = o.design;
+  const cascade = o.kessler.cascadeActive && o.kessler.shell !== null ? { shellLabel: SHELL_LABELS[o.kessler.shell], untilDay: o.kessler.untilDay } : null;
+  const cs = o.cohorts;
+  const cohorts: CohortView[] = [];
+  for (let i = cs.length - 1; i >= 0 && cohorts.length < COHORT_VIEW_CAP; i--) {
+    const k = cs[i];
+    cohorts.push({ id: k.id, shell: k.shell, shellLabel: SHELL_LABELS[k.shell], count: k.count, source: k.source, launchedDay: k.launchedDay, powerW: k.count * k.spec.powerW });
+  }
+  return {
+    open: s.phase.current >= 2,
+    shells: SHELL_IDS.map((id) => {
+      const u = shellUtilization(s, id);
+      return {
+        id, label: SHELL_LABELS[id], sats: o.shells[id].sats, capacity: shellCapacity(s, id), utilization: u, tier: hazardTier(u),
+        cascading: o.kessler.cascadeActive && o.kessler.shell === id, selected: d.shell === id,
+        sunGain: SHELL_DEFS[id].sunGain, doseRadPerYear: shellDoseRadPerYear(id),
+      };
+    }),
+    sizeClasses: SAT_SIZE_CLASSES.map((id) => ({ id, label: SIZE_CLASS_LABELS[id], massKg: sizeClassMassKg(id), busShare: busShareOf(id), selected: d.sizeClass === id })),
+    specificPowerWPerKg: o.metrics.specificPowerWPerKg, availability: o.metrics.availability,
+    stormSafeUntilDay: o.stormSafeUntilDay > s.day ? o.stormSafeUntilDay : null,
+    cascade, heldCount: heldCount(o),
+    backhaulBps: o.metrics.backhaulBps, sellableFlops: o.metrics.sellableFlops, orbitalFlops: o.metrics.flops,
+    cohorts, cohortCount: cs.length, moonAssembly: moonAssemblyView(s),
+  };
 }
 
 export function selectSatDesign(s: GameState): SatDesignView {
@@ -937,6 +1189,7 @@ export function previewSatDesign(s: GameState, sh: { panelShare: number; radiato
   return {
     panelShare: d.panelShare, radiatorShare: d.radiatorShare, computeShare: d.computeShare, massKg: x.massKg,
     powerW: x.powerW, heatW: x.heatW, chipW: x.chipW, effectiveW: specEffectiveW(x), flopsPerJ: x.flopsPerJ, binding: specBinding(x),
+    shell: d.shell, sizeClass: d.sizeClass, specificPowerWPerKg: x.massKg > 0 ? specEffectiveW(x) / x.massKg : 0,
   };
 }
 
@@ -948,6 +1201,15 @@ function selectChips(s: GameState): ChipsView {
     split: { ...c.split }, availableW: { ground: availableChipsW(c, 'ground'), orbital: availableChipsW(c, 'orbital') },
     flopsPerJ: c.flopsPerJ, terafabBuilt: c.terafab.built, terafabOutputWPerYear: terafabOutputWPerYear(c),
     orbitalStarved: s.orbital.lineCapacityPerYear > 0 && c.split.orbital <= 0,
+    modules: c.modules.map((m) => ({
+      id: m.id, phaseOne: m.id === 'tf0', wafersPerMonth: m.wafersPerMonth,
+      capacityWPerYear: m.id === 'tf0' ? c.terafab.capacityWPerYear : m.capacityWPerYear,
+      outputWPerYear: (m.id === 'tf0' ? c.terafab.capacityWPerYear : m.capacityWPerYear) * m.yieldFactor,
+      yieldFactor: m.yieldFactor, rampProgress: m.rampProgress, boosted: m.boosted, onlineDay: m.onlineDay,
+    })),
+    modulesBuilding: s.projects.list.filter((p) => p.template === 'terafabModule' && p.status === 'active').length,
+    spaceGradeShare: c.grade.space + c.grade.standard > 0 ? c.grade.space / (c.grade.space + c.grade.standard) : 0,
+    spaceGradeUnlocked: techUnlocked(s, 'spaceGradeChips'),
   };
 }
 
@@ -960,12 +1222,15 @@ function selectCompute(s: GameState): ComputeView {
     serveRevenuePerYear: c.serve.revenuePerYear, serveMarketCapPerYear: c.serve.marketCapPerYear, serveCapacityPerYear: c.serve.capacityPerYear,
     leases: c.leases.filter((l) => l.status === 'active').map((l) => ({ id: l.id, tenant: l.tenant, powerW: l.powerW, usdPerYear: l.usdPerMonth * 12, endDay: l.endDay })),
     leaseShortfall: c.leaseShortfall, grokGapOOM: gapOOM(s),
+    backhaulLimited: c.backhaulLimited, soldFlops: c.soldFlops, sellableFlops: s.orbital.metrics.sellableFlops, backhaulBps: s.orbital.metrics.backhaulBps,
+    sellableW: Number.isFinite(sellableW(s)) ? sellableW(s) : null,
   };
 }
 
 export function selectBuildTab(s: GameState): BuildTabView {
   const o = s.orbital, g = s.ground;
   return {
+    phase: s.phase.current,
     design: selectSatDesign(s),
     minShare: SAT_MIN_SHARE,
     productionPerYear: o.productionPerYear,
@@ -984,6 +1249,7 @@ export function selectBuildTab(s: GameState): BuildTabView {
     compute: selectCompute(s),
     bottleneck: analyzeBottleneck(s),
     launchShareZero: s.launch.manifest.orbitalCompute <= 0,
+    orbit: selectOrbit(s),
   };
 }
 
@@ -1015,6 +1281,9 @@ export interface ComputeAllocPreview {
   serveRevenuePerYear: number;
   /** 现货出租超出市场容量、回流给服务与训练的功率，W。 */
   spotOverflowW: number;
+  /** （M4-H）阶段二起：回传带宽封顶砍下、转去训练的功率，W（已经从上面的现货 / 服务里扣掉；先砍服务、再砍现货、最后砍租约），以及是否封顶。 */
+  backhaulCutW: number;
+  backhaulLimited: boolean;
 }
 
 /** 算力三分的预览（与 compute.summarizeCompute 同一套分法）。 */
@@ -1026,12 +1295,29 @@ export function previewComputeAlloc(s: GameState, a: { lease: number; serve: num
   const spotW = Math.min(want, cap);
   const overflow = want - spotW;
   const st = a.serve + a.train;
-  const serveW = rest * a.serve + (st > 0 ? (overflow * a.serve) / st : 0);
-  const trainW = Math.max(0, rest - spotW - serveW);
+  let serveW = rest * a.serve + (st > 0 ? (overflow * a.serve) / st : 0);
+  let trainW = Math.max(0, rest - spotW - serveW);
   const perW = m.serveW > 0 ? c.serve.capacityPerYear / m.serveW : 0;
+  // M4-F：与 compute.summarizeCompute 同一顺序截断（可卖功率 = 地面 + 在轨 × 可卖比例；租约 → 现货 → 服务填，先砍服务、再砍现货、最后砍租约）
+  let cut = 0;
+  let spotOut = spotW;
+  if (s.phase.current >= 2) {
+    const g = s.ground.metrics, o = s.orbital.metrics;
+    if (o.sellableFlops < o.flops) {
+      let over = m.leasedW + spotOut + serveW - (g.effectiveW + o.effectiveW * (o.sellableFlops / o.flops));
+      if (over > 0) {
+        const cutServe = Math.min(over, serveW); serveW -= cutServe; over -= cutServe;
+        const cutSpot = Math.min(over, spotOut); spotOut -= cutSpot; over -= cutSpot;
+        const cutLease = Math.min(over, m.leasedW);
+        cut = cutServe + cutSpot + cutLease;
+        trainW += cut;
+      }
+    }
+  }
   return {
-    spotW, serveW, trainW, spotRevenuePerYear: spotW * spotUsdPerWYear(s),
+    spotW: spotOut, serveW, trainW, spotRevenuePerYear: spotOut * spotUsdPerWYear(s),
     serveRevenuePerYear: Math.min(serveW * perW, c.serve.marketCapPerYear), spotOverflowW: overflow,
+    backhaulCutW: cut, backhaulLimited: cut > 0,
   };
 }
 
@@ -1925,12 +2211,202 @@ export function signalPanelInput(s: GameState): SignalPanelInput {
   return { seed: s.seed, readings: s.signals.readings.map((r) => ({ day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } })) };
 }
 
+// ============================================================================
+// M4 二波 H：Optimus 页签与月面页签
+// ============================================================================
+
+const RECALL_MODE_LABELS: Readonly<Record<RecallMode, string>> = { none: '没有召回', halt: '停产整改', ship: '带病发货' };
+
+export interface OptimusLineView {
+  id: string;
+  /** 满产产能（含科技倍数），台/年；现在的年产；投产日。 */
+  capacityPerYear: number;
+  perYear: number;
+  onlineDay: number;
+}
+
+export interface OptimusJobsView {
+  /** 交给 Grok 的认知类岗位份额（0–1）；占几格监督容量；满份额占几格。 */
+  share: number;
+  slots: number;
+  slotsFull: number;
+  /** 调高不了的原因（阶段、Grok 的认知类能力不够）；能调高为 null。调低、归零总是允许。 */
+  blockedReason: string | null;
+  /** 现在省下的人力成本比例（认知类人力那一份）与新立常规类项目拖期的缩减比例；满份额时的数。 */
+  savingNow: number;
+  savingMax: number;
+  delayCutNow: number;
+  delayCutMax: number;
+  /** 经营成本里认知类人力占的比例（只有这部分按 saving 省）。 */
+  staffOpexShare: number;
+}
+
+export interface OptimusTabView {
+  phase: number;
+  /** 阶段二起才能立产线、才收单位成本与芯片。 */
+  phase2Open: boolean;
+  lines: OptimusLineView[];
+  linesBuilding: number;
+  maxLines: number;
+  /** 当天年产、玩家的年产目标（null = 维持）、各线满产合计、单线上限，台/年；开局年产（超出它的部分才收成本与芯片）。 */
+  perYear: number;
+  targetPerYear: number | null;
+  capacityPerYear: number;
+  lineMaxPerYear: number;
+  startPerYear: number;
+  /** 四处存量与部署目标份额。 */
+  stock: { factory: number; external: number; lunar: number; idle: number; total: number };
+  deployment: { factory: number; external: number; lunar: number; idle: number };
+  /** 月面基地建成了（没建成不能把份额给月面）。 */
+  moonBaseBuilt: boolean;
+  /** 单价（Wright 律后的单位成本），美元/台；累计造出台数；每台的机载芯片，W。 */
+  unitCostUsd: number;
+  cumBuilt: number;
+  chipWPerUnit: number;
+  /** 按当前年产，超出开局的部分每年要的芯片（W/年）与单位成本支出（美元/年）；运一台上月面的运费，美元。 */
+  chipNeedWPerYear: number;
+  extraCostPerYear: number;
+  lunarShippingPerUnitUsd: number;
+  /** 能力系数（0.25–1，Grok 的能力够不够）；人手系数（项目推进速度的倍数）；人手需求与供给，人年/年；工厂里的 Optimus 提供的劳动。 */
+  capabilityFactor: number;
+  labourFactor: number;
+  labour: { demand: number; supply: number };
+  labourFromOptimusPersonYears: number;
+  /** 召回：进行中、哪种处理、到哪天（不在进行为 null）；带病发货期间非结构化体力市场的上限倍数。 */
+  recall: { active: boolean; mode: RecallMode; modeLabel: string; untilDay: number | null; marketCapFactor: number; shipCapFactor: number };
+  jobs: OptimusJobsView;
+}
+
+export function selectOptimusTab(s: GameState): OptimusTabView {
+  const o = s.optimus;
+  const rc = o.recall;
+  const jg = s.oversight.jobsToGrok.share;
+  return {
+    phase: s.phase.current, phase2Open: s.phase.current >= 2,
+    lines: o.lines.map((l) => ({ id: l.id, capacityPerYear: optimusLineCapPerYear(s, l), perYear: l.perYear, onlineDay: l.onlineDay })),
+    linesBuilding: s.projects.list.filter((p) => p.template === 'optimusLine' && p.status === 'active').length,
+    maxLines: OPTIMUS_MAX_LINES,
+    perYear: o.perYear, targetPerYear: o.targetPerYear, capacityPerYear: optimusCapacityPerYear(s), lineMaxPerYear: OPTIMUS_CAPACITY_PER_YEAR,
+    startPerYear: START.tesla.optimusProduction.value,
+    stock: { ...o.stock, total: optimusStockTotal(o) },
+    deployment: { ...o.deployment },
+    moonBaseBuilt: s.lunar.base.built,
+    unitCostUsd: o.unitCostUsd, cumBuilt: o.cumBuilt, chipWPerUnit: OPTIMUS_CHIP_W_PER_UNIT,
+    chipNeedWPerYear: optimusChipNeedWPerYear(s), extraCostPerYear: optimusExtraCostPerYear(s), lunarShippingPerUnitUsd: lunarShippingCostPerUnitUsd(s),
+    capabilityFactor: capabilityFactor(s), labourFactor: labourFactor(s), labour: { demand: o.labour.demand, supply: o.labour.supply },
+    labourFromOptimusPersonYears: o.labourPersonYearsPerYear,
+    recall: {
+      active: rc.active, mode: rc.active ? rc.mode : 'none', modeLabel: RECALL_MODE_LABELS[rc.active ? rc.mode : 'none'],
+      untilDay: rc.active ? rc.untilDay : null, marketCapFactor: recallMarketCapFactor(s), shipCapFactor: OPTIMUS_RECALL_SHIP_CAP_FACTOR,
+    },
+    jobs: {
+      share: jg, slots: jobsToGrokSlots(s), slotsFull: JOBS_TO_GROK_SLOTS_FULL, blockedReason: jobsToGrokBlockedReason(s),
+      savingNow: 1 - staffCostFactor(s), savingMax: JOBS_TO_GROK_SAVING_MAX, delayCutNow: 1 - jobsToGrokSlipFactor(s), delayCutMax: JOBS_TO_GROK_SLIP_GAIN,
+      staffOpexShare: JOBS_TO_GROK_STAFF_OPEX_SHARE,
+    },
+  };
+}
+
+export interface JobsToGrokPreview {
+  /** 改完占几格、总占用、容量、是否超出容量（超出的部分无人看管，会累积对齐风险）。 */
+  slotsAfter: number;
+  usedAfter: number;
+  capacity: number;
+  overCapacity: boolean;
+  /** 认知类人力成本省下的比例（只作用于经营成本里认知类人力那一份）、新立常规类项目拖期的缩减比例。 */
+  saving: number;
+  delayCut: number;
+  /** 调高不了的原因；能调为 null。 */
+  blocked: string | null;
+}
+
+/** “岗位交给 Grok”改到某份额之后的占格与效果（与 oversight 的 jobsToGrokSlots / staffCostFactor / jobsToGrokSlipFactor 同式；只读）。 */
+export function previewJobsToGrok(s: GameState, share: number): JobsToGrokPreview {
+  const sh = share > 0 ? (share < 1 ? share : 1) : 0;
+  const now = jobsToGrokSlots(s), after = jobsToGrokSlots(s, sh);
+  const used = Math.max(0, oversightUsage(s) - now + after), cap = oversightCapacity(s);
+  return {
+    slotsAfter: after, usedAfter: used, capacity: cap, overCapacity: used > cap,
+    saving: sh * JOBS_TO_GROK_SAVING_MAX, delayCut: sh * JOBS_TO_GROK_SLIP_GAIN,
+    blocked: sh > s.oversight.jobsToGrok.share ? jobsToGrokBlockedReason(s) : null,
+  };
+}
+
+export interface LunarTabView {
+  /** 阶段三起开放；之前只显示这句。 */
+  open: boolean;
+  lockedReason: string | null;
+  /** 基地：建成与否、上线日、发电 W、储能 Wh、极地站址的份额。 */
+  base: { built: boolean; onlineDay: number | null; powerW: number; storageWh: number; polarShare: number };
+  /** 月面可用率及它的三个因子（自主度、月夜、剂量）；今天是不是月夜；过一个月夜要的储能 Wh；自主度是靠遥操作还是已经自主（ROB 公开）。 */
+  availability: number;
+  autonomy: number;
+  nightFactor: number;
+  doseFactor: number;
+  inNight: boolean;
+  nightNeedWh: number;
+  robPublic: boolean;
+  /** 掩体：订下的体积、已掘出的体积、需要的体积（m³）、覆盖率（0–1）、掘进机台数。 */
+  shelter: { volumeM3: number; shieldedM3: number; needM3: number; coverage: number; machines: number };
+  /** 月壤产线（kg/年）与自复制封顶（kg/年）、产线电力系数、月面 Optimus 台数。 */
+  plants: { panel: number; radiator: number; structure: number; total: number; capKgPerYear: number; powerFactor: number };
+  optimusOnMoon: number;
+  /** 质量投射器：台数（项目条数）、额定吞吐与实际吞吐（kg/年）、额定耗电 W、电力系数。 */
+  drivers: { count: number; ratedKgPerYear: number; throughputKgPerYear: number; powerW: number; powerFactor: number };
+  /** 月面库存（造好还没投射）、地球送来的物资库存（kg）、累计造出 / 投射 / 损失（kg）。 */
+  stockKg: { panel: number; radiator: number; structure: number; total: number };
+  cargoStockKg: number;
+  cum: { builtKg: number; launchedKg: number; lostKg: number };
+  /** 地月货运：分给月面的运力份额、一次送到月面要几架次、累计送到月面的 kg。 */
+  cargo: { share: number; cislunarMultiplier: number; deliveredKg: number };
+  /** 阶段三的两个门槛：新增在轨质量来自月球的比例、太空功率（W）。 */
+  moonMassShare: number;
+  moonMassShareTarget: number;
+  spacePowerW: number;
+  spacePowerTargetW: number;
+  /** 太空功率里：在轨卫星发电 / 月面电源。 */
+  spacePowerParts: { orbitalW: number; lunarW: number };
+  /** SPS（地球同步轨道太阳能发电卫星）的发电，W：还没接入为 null（太空发电包合入后给数）。 */
+  spsPowerW: number | null;
+}
+
+export function selectLunarTab(s: GameState): LunarTabView {
+  const L = s.lunar, b = L.base;
+  const open = s.phase.current >= LUNAR_PHASE;
+  const coverage = lunarShelterCoverage(s);
+  const st = L.stockKg;
+  return {
+    open, lockedReason: open ? null : `要到${phaseName(LUNAR_PHASE)}才有月面产业`,
+    base: { built: b.built, onlineDay: b.built ? b.onlineDay : null, powerW: b.powerW, storageWh: b.storageWh, polarShare: b.polarShare },
+    availability: lunarAvailability(s), autonomy: L.autonomy, nightFactor: lunarNightFactor(s), doseFactor: lunarDoseFactor(s),
+    inNight: inLunarNight(s.day), nightNeedWh: lunarNightNeedWh(s), robPublic: robMilestonePublic(s),
+    shelter: { volumeM3: L.shelter.volumeM3, shieldedM3: L.shelter.shieldedM3, needM3: lunarShelterNeedM3(s), coverage, machines: lunarTunnelMachines(s) },
+    plants: {
+      panel: L.plants.panelKgPerYear, radiator: L.plants.radiatorKgPerYear, structure: L.plants.structureKgPerYear, total: lunarPlantsKgPerYear(s),
+      capKgPerYear: lunarPlantCapKgPerYear(s), powerFactor: lunarPlantPowerFactor(s),
+    },
+    optimusOnMoon: L.optimusOnMoon,
+    drivers: {
+      count: L.drivers.length, ratedKgPerYear: lunarDriverRatedKgPerYear(s), throughputKgPerYear: lunarDriverThroughputKgPerYear(s),
+      powerW: lunarDriverPowerW(s), powerFactor: lunarDriverPowerFactor(s),
+    },
+    stockKg: { panel: st.panel, radiator: st.radiator, structure: st.structure, total: lunarStockKg(s) },
+    cargoStockKg: L.cargo.stockKg,
+    cum: { ...L.cum },
+    cargo: { share: s.launch.manifest.lunarCargo ?? 0, cislunarMultiplier: s.launch.cislunarMultiplier, deliveredKg: s.launch.cum.deliveredKg.lunarCargo },
+    moonMassShare: moonMassShare(s), moonMassShareTarget: PHASE3_MOON_MASS_SHARE,
+    spacePowerW: playerSpacePowerW(s), spacePowerTargetW: PHASE3_SPACE_POWER_W,
+    spacePowerParts: { orbitalW: s.orbital.metrics.powerW, lunarW: b.powerW },
+    spsPowerW: null,
+  };
+}
+
 /** 读档检查与测试用：全部单参数视图（新加的 select* 要加进来）。 */
 export function selectAllViews(s: GameState): unknown[] {
   return [
     selectStatusBar(s), selectCompanyTab(s), selectProjectTemplates(s), selectLaunchTab(s), selectLaunchCostHistory(s), selectBuildTab(s),
     selectDataTab(s), selectOversight(s), selectOversightBadge(s), selectPendingForecast(s),
-    selectResearchTab(s), selectWorldTab(s), selectResearchThrottle(s),
+    selectResearchTab(s), selectWorldTab(s), selectResearchThrottle(s), selectOptimusTab(s), selectLunarTab(s), selectOrbit(s),
     selectPhase(s), selectScene(s), selectMeta(s), selectPendingDecision(s), selectEventLog(s), selectHistory(s),
   ];
 }

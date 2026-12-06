@@ -13,6 +13,7 @@ import { gameStore, useGame } from './session';
 import { DraftSlider, Hint, ShareSliders } from './controls';
 import { formatDays, formatGrokGap, formatMetric } from './units';
 import { ValueList, ValueRow } from './ValueRow';
+import { MoonAssemblyCard, OrbitCard, TerafabCard } from './OrbitPanel';
 
 /** 年产滑杆：产线能力的这么多倍为上限（可以先定高于现有产线的目标），至少到这么多颗，步长。 */
 const PROD_SLIDER_HEADROOM = 1.5;
@@ -42,7 +43,7 @@ function SatSpecRows({ d }: { d: SatDesignView }) {
         <span class="spec__label">单星有效功率</span>
         <span class="spec__value num">{formatPower(d.effectiveW)}</span>
       </div>
-      <p class="fineprint">有效功率 = 三项里最小的那个（卡在{SAT_CONSTRAINT_LABELS[d.binding]}）。整星 {formatMetric(d.massKg, 'kg')}，平台另占一部分质量；芯片能效 {formatFlops(d.flopsPerJ)}/W。</p>
+      <p class="fineprint">有效功率 = 三项里最小的那个（卡在{SAT_CONSTRAINT_LABELS[d.binding]}）。整星 {formatMetric(d.massKg, 'kg')}（比功率 {formatNumber(d.specificPowerWPerKg)} W/kg），平台另占一部分质量；芯片能效 {formatFlops(d.flopsPerJ)}/W。</p>
     </div>
   );
 }
@@ -154,6 +155,12 @@ function ComputeCard({ v }: { v: BuildTabView }) {
         <ValueRow label="Grok 对前沿" text={formatGrokGap(m.grokGapOOM, null)} detail={`训练算力 ${formatFlops(m.trainFlops)}`} />
       </ValueList>
       {m.leaseShortfall && <Hint>算力掉到合同功率以下，合同租约正在少交付。</Hint>}
+      {m.sellableW !== null && (
+        <ValueList label="回传带宽">
+          <ValueRow label="已卖在轨算力" text={formatFlops(m.soldFlops)} detail={`回传带宽最多让卖 ${formatFlops(m.sellableFlops)}；可卖功率合计 ${formatPower(m.sellableW)}`} tone={m.backhaulLimited ? 'warn' : 'default'} />
+        </ValueList>
+      )}
+      {m.backhaulLimited && <Hint>回传带宽封顶了：租约、现货、服务里超出的部分被砍掉转去训练（先砍服务、再砍现货、最后砍租约）。训练不占回传。</Hint>}
       <ShareSliders
         label="非合同算力的去处"
         items={[
@@ -165,11 +172,14 @@ function ComputeCard({ v }: { v: BuildTabView }) {
         preview={([lease, serve, train]) => {
           const pv = previewComputeAlloc(s, { lease, serve, train });
           return (
+            <>
+            {pv.backhaulLimited && <Hint>按这个分法，回传带宽封顶会砍掉 {formatPower(pv.backhaulCutW)}，转去训练。</Hint>}
             <ValueList label="分配预览">
               <ValueRow label="现货出租" text={formatPower(pv.spotW)} detail={`约 ${formatUsd(pv.spotRevenuePerYear)}/年；现货价 ${formatUsd(m.spotUsdPerWYear)}/W/年，市场最多吃下 ${formatPower(m.spotCapW)}${pv.spotOverflowW > 0 ? `，多出的 ${formatPower(pv.spotOverflowW)} 回流给服务与训练` : ''}`} />
               <ValueRow label="Grok 服务" text={formatPower(pv.serveW)} detail={`粗估 ${formatUsd(pv.serveRevenuePerYear)}/年（市场上限 ${formatUsd(m.serveMarketCapPerYear)}/年）`} />
               <ValueRow label="训练" text={formatPower(pv.trainW)} detail="训练算力不涨，Grok 会越落越远" />
             </ValueList>
+            </>
           );
         }}
       />
@@ -214,7 +224,10 @@ export function BuildTab() {
   return (
     <div class="tab-body">
       <SatelliteCard v={v} />
+      <OrbitCard o={v.orbit} />
+      <MoonAssemblyCard m={v.orbit.moonAssembly} phase={v.phase} />
       <ChipsCard v={v} />
+      <TerafabCard v={v} />
       <ComputeCard v={v} />
       <GroundCard v={v} />
       <BottleneckCard v={v} />

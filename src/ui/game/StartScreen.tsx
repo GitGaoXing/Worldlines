@@ -5,7 +5,7 @@ import { Disclosure } from '../components/Basics';
 import { formatPower } from '../format';
 import { OFFLINE_MAX_DAYS, OFFLINE_MIN_MS, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS } from '../../data/balance';
 import { isoGameDate } from '../../sim/calendar';
-import { adoptLoad, gameStore, randomSeed, resumeWithOffline, saves } from './session';
+import { adoptLoad, clearCarriedOffline, gameStore, randomSeed, resumeWithOffline, saves } from './session';
 
 /** 种子输入的上限（2^31 − 1，与 randomSeed 的范围一致）。 */
 const SEED_MAX = 2_147_483_647;
@@ -35,6 +35,7 @@ export function StartScreen() {
     }
     if (saved && !confirmNew) { setConfirmNew(true); return; }
     saves.clear(); // 旧局的年度检查点不属于新局
+    clearCarriedOffline();
     gameStore.newGame(seed);
     saves.saveNow();
   };

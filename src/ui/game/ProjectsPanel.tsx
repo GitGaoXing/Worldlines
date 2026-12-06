@@ -11,11 +11,12 @@ import {
 } from '../../sim/selectors';
 import { DAYS_PER_YEAR, type FundingLevel, type ProjectTemplateId } from '../../data/balance';
 import { formatGameDate } from '../../sim/calendar';
-import { formatNumber, formatPct, formatPower, formatUsd } from '../format';
+import { phaseName } from '../../sim/phases';
+import { formatNumber, formatPct, formatUsd } from '../format';
 import { gameStore, useGame } from './session';
 import { ActionButton, ActionError, useAction } from './ActionButton';
 import { ConfirmAction, Hint } from './controls';
-import { formatDays, formatMonth, formatMonthRange } from './units';
+import { formatDays, formatMonth, formatMonthRange, formatProjectSize } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
 /** 承诺日期滑杆的步长与最远范围（在公开区间上沿之后再留多少天），天。 */
@@ -111,13 +112,6 @@ export function ProjectsCard({ v }: { v: CompanyTabView }) {
   );
 }
 
-/** 规模的显示：W → 「1 GW」，颗/年 → 「400 颗/年」。 */
-function sizeText(unit: 'W' | '颗/年' | null, size: number): string {
-  if (unit === 'W') return formatPower(size);
-  if (unit === '颗/年') return `${formatNumber(size)} 颗/年`;
-  return '—';
-}
-
 export function NewProjectCard() {
   const templates = useGame(selectProjectTemplates);
   const [tid, setTid] = useState<ProjectTemplateId>('groundDataCenter');
@@ -138,8 +132,9 @@ export function NewProjectCard() {
         </select>
       </label>
       <p class="fineprint">{t.note}</p>
+      {t.minPhase !== null && <p class="fineprint">最低阶段：{phaseName(t.minPhase)}{t.techLock ? `；还要先研究「${t.techLock}」（研究页签）` : ''}。</p>}
       {t.sizeUnit && (
-        <Slider label="规模" value={sz} min={t.sizeMin} max={t.sizeMax} step={t.sizeStep} format={(x) => sizeText(t.sizeUnit, x)}
+        <Slider label="规模" value={sz} min={t.sizeMin} max={t.sizeMax} step={t.sizeStep} format={(x) => formatProjectSize(t.sizeUnit, x)}
           onInput={setSize} onChange={setSize} />
       )}
       {t.needsPowerSource && (
@@ -155,8 +150,8 @@ export function NewProjectCard() {
         <ValueRow label="预计完工（公开估计）" text={formatMonthRange(pv.etaLoDay, pv.etaHiDay)} detail={`计划工期的 ${formatNumber(pv.etaFactorLo, 2)}–${formatNumber(pv.etaFactorHi, 2)} 倍`} />
         <ValueRow label="典型总花费" text={formatUsd(pv.typicalTotalUsd)} detail="按拖期的中位数估" />
       </ValueList>
-      {pv.blocked && <Hint>「{t.label}」{pv.blocked}，不能重复立项。</Hint>}
-      <ActionButton label={`立项：${t.label}${t.sizeUnit ? ' ' + sizeText(t.sizeUnit, sz) : ''}`} disabled={pv.blocked !== null}
+      {pv.blocked && <Hint>现在不能立项：「{t.label}」{pv.blocked}。</Hint>}
+      <ActionButton label={`立项：${t.label}${t.sizeUnit ? ' ' + formatProjectSize(t.sizeUnit, sz) : ''}`} disabled={pv.blocked !== null}
         action={{ type: 'startProject', template: t.id, size: sz, powerSource: ps }} onDone={() => setSize(null)} />
     </Card>
   );

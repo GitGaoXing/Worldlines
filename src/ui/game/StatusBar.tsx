@@ -6,7 +6,7 @@ import { ProgressBar } from '../components/Basics';
 import { selectOversightBadge, selectPhase, selectStatusBar } from '../../sim/selectors';
 import { phaseName } from '../../sim/phases';
 import { formatKardashev, formatPower, formatFlops, formatPct, formatUsd } from '../format';
-import { formatCredibility, formatDaysLeft, formatGrokGap, formatProgressPair } from './units';
+import { formatCredibility, formatDaysLeft, formatGrokGap, formatPace, formatProgressPair } from './units';
 import { gameStore, useGame, useGameMeta } from './session';
 import type { Speed } from './store';
 import { OfflineReportSheet } from './OfflineReport';
@@ -61,7 +61,13 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
       </dl>
       <dl class="hud__metrics hud__metrics--2">
         <div class="hud__metric"><dt>Grok 对前沿</dt><dd class="num">{formatGrokGap(bar.grokGapOOM, bar.grokGapMonths)}</dd></div>
-        <div class="hud__metric">
+        <div class="hud__metric" title="游戏里的时间每现实分钟走多少：随阶段和倍速变">
+          <dt>流速{meta.speed > 1 ? ` ×${meta.speed}` : ''}</dt>
+          <dd class="num">{meta.speed === 0 ? '已暂停' : formatPace(bar.baseDaysPerMinute * meta.speed)}</dd>
+        </div>
+      </dl>
+      <dl class="hud__metrics hud__metrics--1">
+        <div class="hud__metric hud__metric--inline">
           <dt>{nc ? `最近承诺 · ${formatDaysLeft(nc.daysLeft)}` : '最近承诺'}</dt>
           <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : '没有'}</dd>
         </div>

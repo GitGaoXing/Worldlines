@@ -6,7 +6,7 @@ import { previewLaunchPlan, selectLaunchCostHistory, selectLaunchTab, type Launc
 import { formatGameDate } from '../../sim/calendar';
 import { formatNumber, formatPct, formatUsd } from '../format';
 import { gameStore, useGame } from './session';
-import { DraftSlider, Hint } from './controls';
+import { DraftSlider, Hint, ShareSliders } from './controls';
 import { Sparkline } from './Sparkline';
 import { formatMetric, formatProgressPair } from './units';
 import { ValueList, ValueRow } from './ValueRow';
@@ -39,8 +39,15 @@ function PlanCard({ v }: { v: LaunchTabView }) {
   const fleetShort = v.fleetFlightsPerYear < v.flightRate;
   const building = v.shipsBuilding + v.boostersBuilding;
   const maxFlights = Math.max(Math.ceil(v.flightsPerYearCap * FLIGHT_SLIDER_HEADROOM), Math.ceil(v.targetFlightsPerYear), FLIGHT_SLIDER_MIN_MAX);
+  const lunarOpen = v.lunar.open;
+  const lunarShare = v.manifest.lunarCargo;
   const plan = (flights: number, computeShare: number) => ({
-    type: 'setLaunchPlan' as const, starshipFlightsPerYear: flights, manifest: { orbitalCompute: computeShare, starlink: 1 - computeShare },
+    type: 'setLaunchPlan' as const, starshipFlightsPerYear: flights, manifest: { orbitalCompute: computeShare, starlink: 1 - computeShare - lunarShare, lunarCargo: lunarShare },
+  });
+  // 阶段三起三项份额联动：算力卫星 + Starlink + 地月货运 = 100%
+  const plan3 = ([c, st, lu]: number[]) => ({
+    type: 'setLaunchPlan' as const, starshipFlightsPerYear: v.targetFlightsPerYear,
+    manifest: { orbitalCompute: Math.round(c * 100) / 100, starlink: Math.round(st * 100) / 100, lunarCargo: Math.max(0, 1 - Math.round(c * 100) / 100 - Math.round(st * 100) / 100) },
   });
   return (
     <Card title="发射计划" subtitle="实际飞行次数跟着计划走，不会自己涨；不超过发射台能力，还受机队、停飞和发射预算限制。" level={3}>
@@ -61,7 +68,34 @@ function PlanCard({ v }: { v: LaunchTabView }) {
           const pv = previewLaunchPlan(s, x, share);
           return <p class="fineprint">按计划可飞 {formatNumber(pv.effectiveFlightsPerYear)} 次/年{v.fleetFlightsPerYear < pv.effectiveFlightsPerYear ? `（机队眼下撑得起 ${formatNumber(v.fleetFlightsPerYear)} 次/年）` : ''} · 入轨成本 {formatUsd(pv.costPerKg)}/kg · 每年约 {formatUsd(pv.spendPerYear)}（固定成本按节奏摊，飞得越多每 kg 越便宜）</p>;
         }} />
-      <DraftSlider label="运力份额：算力卫星" value={share} min={0} max={1} step={0.05}
+      {lunarOpen && (
+        <ShareSliders label="运力份额：算力卫星、Starlink、地月货运"
+          items={[
+            { key: 'compute', label: '算力卫星', value: share },
+            { key: 'starlink', label: 'Starlink', value: v.manifest.starlink },
+            { key: 'lunar', label: '地月货运（送月面）', value: lunarShare },
+          ]}
+          toAction={plan3}
+          preview={([c, , lu]) => {
+            const pv = previewLaunchPlan(s, v.targetFlightsPerYear, c, lu);
+            return (
+              <div class="tradeoff">
+                <div class="tradeoff__side">
+                  <span class="tradeoff__label">地月货运 → 月面</span>
+                  <span class="num">{formatMetric(pv.lunarKgPerYear, 'kg/年')}</span>
+                  <span class="tradeoff__note">占运力 {formatMetric(pv.lunarCapacityKgPerYear, 'kg/年')}；一次送到月面要 {formatNumber(v.lunar.cislunarMultiplier)} 架次（含加注），所以只有 1/{formatNumber(v.lunar.cislunarMultiplier)} 到月面</span>
+                </div>
+                <div class="tradeoff__side">
+                  <span class="tradeoff__label">算力卫星 → 在轨算力门槛</span>
+                  <span class="num">{formatMetric(pv.computeKgPerYear, 'kg/年')}</span>
+                  <span class="tradeoff__note">Starlink 约 {formatMetric(pv.starlinkKgPerYear, 'kg/年')}；三项之和是 100%</span>
+                </div>
+              </div>
+            );
+          }} />
+      )}
+      {!lunarOpen && <p class="fineprint">地月货运份额要到阶段三才能分配（运月面的货按 {formatNumber(v.lunar.cislunarMultiplier)} 架次折算）。</p>}
+      {!lunarOpen && <DraftSlider label="运力份额：算力卫星" value={share} min={0} max={1} step={0.05}
         format={(x) => `算力卫星 ${formatPct(x)} · Starlink ${formatPct(1 - x)}`}
         toAction={(x) => plan(v.targetFlightsPerYear, Math.round(x * 100) / 100)}
         preview={(x) => {
@@ -80,12 +114,13 @@ function PlanCard({ v }: { v: LaunchTabView }) {
               </div>
             </div>
           );
-        }} />
+        }} />}
       {v.idleSatellitesWarning && <Hint>有 {formatNumber(v.waitingCount)} 颗算力卫星在等发射，但算力卫星的运力份额是 0：一颗也发不出去。</Hint>}
       <ValueList label="载荷">
         <ValueRow label="待发射的算力卫星" text={`${formatNumber(v.waitingCount)} 颗 · ${formatMetric(v.waitingKg, 'kg')}`} tone={v.waitingCount > 0 && share <= 0 ? 'warn' : 'default'} />
         <ValueRow label="累计送入轨道" text={formatMetric(v.cumDeliveredKg.orbitalCompute + v.cumDeliveredKg.starlink, 'kg')}
           detail={`算力卫星 ${formatMetric(v.cumDeliveredKg.orbitalCompute, 'kg')} · Starlink ${formatMetric(v.cumDeliveredKg.starlink, 'kg')}`} />
+        {v.lunar.open && <ValueRow label="已送到月面" text={formatMetric(v.lunar.deliveredKg, 'kg')} detail={`单次运力 ${formatMetric(v.lunar.payloadClassKg, 'kg')} · 累计损失 ${formatMetric(v.lunar.lostKg, 'kg')}`} />}
         <ValueRow label="Starlink" text={formatMetric(v.starlink.subscribers, '户')} detail={`每户月均 ${formatNumber(v.starlink.arpuUsdPerMonth)} 美元 · V3 ${formatNumber(v.starlink.v3Satellites)} 颗`} />
       </ValueList>
     </Card>
@@ -123,7 +158,7 @@ function FleetCard({ v }: { v: LaunchTabView }) {
       {boosters.length > 0 ? <ValueList label="助推器">{boosters.map(row)}</ValueList> : <p class="fineprint">没有助推器。</p>}
       <h4 class="op__title">发射台 · {v.pads} 座</h4>
       <ValueList label="发射台">
-        {v.padList.map((p) => <ValueRow label={p.label} text={`${formatNumber(p.flightsPerYearCap)} 次/年`} detail={`FAA 年度上限 ${p.faaCap} 次`} />)}
+        {v.padList.map((p) => <ValueRow label={p.label} text={`${formatNumber(p.flightsPerYearCap)} 次/年`} detail={p.annualCap > p.faaCap ? `有效年上限 ${formatNumber(p.annualCap)} 次（原 FAA 上限 ${p.faaCap} 次，环评扩容或“一天多次”后提高）` : `有效年上限 ${formatNumber(p.annualCap)} 次（FAA 年度上限）`} />)}
       </ValueList>
       <p class="fineprint">加发射台：公司页签立项「Starship 发射台」。</p>
     </Card>

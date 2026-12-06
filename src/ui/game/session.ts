@@ -24,7 +24,14 @@ const hotData = import.meta.hot?.data as { store?: GameStore } | undefined;
 export const gameStore: GameStore = hotData?.store ?? createGameStore();
 if (hotData) hotData.store = gameStore;
 
-export const saves: SaveManager = createSaveManager({ getState: () => gameStore.state });
+/**
+ * 离线推进跨阶段停下时没用掉的现实毫秒（离线报告的 leftoverMs）：存档的 savedAt 往前挪这么多，下次继续时这段时间照样算作“离线”
+ * （按那时所在阶段的流速折算）。换局（新开局、读档）时清零。只在这一层读写墙钟。
+ */
+let carriedOfflineMs = 0;
+export function clearCarriedOffline(): void { carriedOfflineMs = 0; }
+
+export const saves: SaveManager = createSaveManager({ getState: () => gameStore.state, now: () => Date.now() - carriedOfflineMs });
 
 // ---------------------------------------------------------------------------
 // 节流的界面版本号
@@ -121,6 +128,8 @@ export function resumeWithOffline(): string | null {
   offlineReport = report !== null && report.stoppedBy !== 'none' && report.daysStepped > 0 ? report : null;
   const err = adoptLoad(loaded);
   if (err) { offlineReport = null; return err; }
+  // 跨阶段停下：没补完的那段现实时间留到下次（G 的交接：savedAt 往前挪 leftoverMs）
+  carriedOfflineMs = report !== null && report.stoppedBy === 'phase' ? Math.max(0, report.leftoverMs) : 0;
   saves.saveNow();
   return null;
 }
@@ -157,6 +166,7 @@ export function checkLoadable(s: GameState): string | null {
 /** 把一个读档结果换成当前局。失败时现有的局不变，返回中文原因；成功返回 null。 */
 export function adoptLoad(r: LoadResult): string | null {
   if (!r.ok) return r.error;
+  carriedOfflineMs = 0;
   const bad = checkLoadable(r.state);
   if (bad) return bad;
   gameStore.loadState(r.state);
