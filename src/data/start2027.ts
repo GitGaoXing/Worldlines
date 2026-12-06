@@ -526,7 +526,9 @@ const spacex = {
     real: 'Epoch 能力指数：Grok 4.7 是 156.2（2026-09-21），2026 年底的前沿纪录是 172.9（Claude Fable 5.2，2026-11-09），差 16.7 分。METR 的时间跨度榜上没有 Grok',
     note: '推算值，不是直接测量：16.7 分按约每 5 分一次时间跨度翻倍是 3.3 次（时间跨度差 1.0 个量级），除以 κ = 0.75 得 1.3 个量级有效算力；'
       + '换算比例和两个读数的区间都算上，合理范围约 1.1–1.5。对照：Grok 4.7 的分数与 GPT-5.2 Pro（157.3，2025-12）相当，即落后前沿约 11 个月。'
-      + 'Grok 4（2025-07，146.9）发布时离纪录只差 0.5 分；此后前沿每年约涨 17 分，Grok 每年约 8 分。xAI 发新模型后要重估。v1 是设定值 1。',
+      + 'Grok 4（2025-07，146.9）发布时离纪录只差 0.5 分；此后前沿每年约涨 17 分，Grok 每年约 8 分。xAI 发新模型后要重估。v1 是设定值 1。'
+      + 'xAI 分数最高的模型不是最新的 4.7，而是上一版 Grok 4.6（2026-08-12，157.6，区间 155.7–159.8）：按它算差 15.2 分，约 3.0 次翻倍，折 1.2 个量级。'
+      + '两种算法都在 1.1–1.5 之内，取值不动（按最新版本算，与 grokVersion 一致）。',
   },
 
   // —— 轨道数据中心（FCC Starmind） ——
@@ -664,6 +666,9 @@ const world = {
   frontierTimeHorizon: {
     value: 40, unit: 'h', label: '前沿模型时间跨度（50% 成功率）', asOf: '2026-11-20',
     source: 'https://metr.org/blog/2026-11-20-q4-2026-capability-update/',
+    real: 'GPT-6 Astra 40 h（区间 13–2,645），Opus 5.5 39 h（12–1,253）', range: [13, 2645],
+    note: 'METR 实测到的最高值，量到 2026 年 9 月发布的模型；11 月发布的三款前沿模型（Claude Fable 5.2、GPT-6.2 Astra、Gemini 4 Neon）还没有读数。'
+      + '世界模型 2027 年初的起点不是这一项，而是 priors.ts 的 H0_MEDIAN（估计值 60 h，推算过程写在那里）。',
   },
   frontierDoublingTime: {
     value: 110, unit: 'day', label: '时间跨度最近翻倍时间', asOf: '2026-11-20',
@@ -671,7 +676,8 @@ const world = {
   },
   aiDataCenterPower: {
     value: 35e9, unit: 'W', label: '全球 AI 数据中心 IT 功率', asOf: '2026-12', source: 'https://epoch.ai/data/data-centers',
-    real: '约 35 GW', note: '推算值：Epoch 跟踪的 101 个站点合计 16.3 GW，按其 46% 覆盖率推算',
+    real: '约 35 GW', range: [21e9, 54e9],
+    note: '推算值：Epoch 跟踪的 101 个站点合计 16.3 GW，按其 46% 覆盖率推算。Epoch 给覆盖率的 90% 区间是 30–79%，对应 21–54 GW',
   },
   aiDataCenterTrackedPower: {
     value: 16.3e9, unit: 'W', label: 'Epoch 跟踪站点合计 IT 功率', asOf: '2026-12', source: 'https://epoch.ai/data/data-centers',

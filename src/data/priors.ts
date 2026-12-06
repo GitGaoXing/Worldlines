@@ -130,7 +130,7 @@ export type PriorSpec =
 /** 先验表。顺序就是抽样顺序，与原型 sampleParams 的对象字面量顺序相同，不要调换。 */
 export const PRIORS: readonly PriorSpec[] = [
   // ---- 能力与研发反馈
-  // v1.1：上侧的对数标准差从 0.5 收到 0.4，90% 区间 23–272 h；上沿与 v1 的 265 h 基本不变（那是按趋势定的），中位和下沿随日期上移。
+  // v1.1：上侧的对数标准差从 0.5 收到 0.4，90% 区间 23–273 h；上沿与 v1 的 265 h 基本不变（那是按趋势定的），中位和下沿随日期上移。
   { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.4, unit: 'h', label: '起点时间跨度', tier: 'B' },
   { key: 'kappa', kind: 'normal', mean: 0.75, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
   { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度', tier: 'C' },

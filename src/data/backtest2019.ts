@@ -311,7 +311,8 @@ export const ACTUAL_2026 = {
   },
   aiPower2027: {
     value: 35, unit: 'GW', label: '2027 年初 AI 数据中心 IT 功率', asOf: '2026-12', source: 'https://epoch.ai/data/data-centers',
-    note: 'start2027.ts aiDataCenterPower：Epoch 跟踪站点 16.3 GW ÷ 覆盖率 46% 推算，没有给区间。',
+    range: [21, 54],
+    note: 'start2027.ts aiDataCenterPower：Epoch 跟踪站点 16.3 GW ÷ 覆盖率 46% 推算；覆盖率的 90% 区间 30–79% 对应 21–54 GW。',
   },
   researchAutomation2027: {
     value: (AR0_PRIOR_2027.min + AR0_PRIOR_2027.max) / 2, unit: '份额', label: '2027 年初已自动化的研究任务', asOf: '2026-11',
