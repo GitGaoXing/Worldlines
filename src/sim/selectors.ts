@@ -569,6 +569,15 @@ const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
   launchSiteExpansion: '发射场环评扩容：把年上限最低的一座台的年上限乘 1.5；做过扩容的台在“一天多次发射”节点解锁后可升到每年 200 次。阶段二起可立项，可重复。',
   terafab: '自建晶圆厂：完工后每年自产芯片，成本约为外购价的一半，不占外购配额。Tesla 与 SpaceX 各出一半。',
   terafabModule: '追加 Terafab 模块（规模是片/月）：一期完工后、阶段二起才能立项，可重复。每个模块独立爬良率，爬到一半会问你要不要加钱提速。Tesla 与 SpaceX 各出一半。', // M4-B
+  // M4-D：月面项目（阶段三起；规模单位与默认规模等界面接线归 H 包）
+  lunarBase: '月面基地：建成后月面才运转，Optimus 才能上月面；自带一小块电源。',
+  lunarShelterTunnel: 'Boring 在月面挖掩体（规模是体积）：挡辐射、护设备过月夜。挖得多快看自主度。Boring 出钱。',
+  regolithSolarPlant: '用月壤造太阳翼（规模是每年多少吨）。有月面 Optimus、电和地球送来的电子件时会自己复制，一年多翻一倍。',
+  regolithRadiatorPlant: '用月壤造散热板（规模是每年多少吨）。和太阳翼产线一样会自己复制。',
+  regolithStructurePlant: '用月壤造结构件（规模是每年多少吨）。和太阳翼产线一样会自己复制。',
+  lunarSolarField: '月面电源（规模是功率）。极地站址常年日照但面积有限，超出的部分在非极地，要过 14 天月夜。',
+  lunarStorage: '月面储能（规模是电量）：让非极地的设备在 14 天月夜里不停工。',
+  massDriver: '质量投射器（规模是台数）：把月面物料投上轨道，一台每年百万吨级；很耗电，要先有足够的月面电源。',
 };
 
 export function selectProjectTemplates(s: GameState): ProjectTemplateView[] {

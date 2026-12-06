@@ -36,6 +36,7 @@
 
 import {
   COMP_TIER_CREDIBILITY_GAIN, CYBERCAB_CAPEX_PER_UNIT_YEAR, DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, FSD_PRICE_USD_PER_MONTH, FSD_SUBSCRIBER_GROWTH_PER_YEAR,
+  LUNAR_PHASE, LUNAR_TUNNEL_FACTOR,
   MERGER_REVIEW_DAYS, NEURALINK_START_LEVEL, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, ROBOTAXI_REVENUE_PER_VEHICLE_YEAR,
   UNIT_RAMP_FACTOR_PER_YEAR,
 } from '../data/balance';
@@ -48,6 +49,7 @@ import { earn, entityDebtRate, formatUsdZh, lenderAddBack, mergePools, ocfPerYea
 import { adjustCredibility, startExpensedBurnPerYear } from './projects';
 import { starshipStartFlightSpendPerYear } from './launch';
 import { techEffect } from './tech';
+import { lunarAutonomy } from './lunar';
 import type { ActionResult, CompanyAction } from './actions';
 import type { GameState, InitContext } from './state';
 
@@ -478,6 +480,12 @@ export function stepCompanies(s: GameState): void {
   const o = c.optimus;
   o.perYear = expand(s, o.perYear, c.targets.optimusPerYear, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR);
   o.stock += o.perYear / D;
+
+  // （M4-D）Boring 月面掘进速度，m/周：阶段三起、月面基地建成后 = START 掘进速度 × 月面折减 × 自主度（设计 6.1；
+  // labourFactor 等 C 包接上）；否则为 0。lunar.ts 读它掘掩体。
+  c.boring.lunarTunnelMPerWeek = s.phase.current >= LUNAR_PHASE && s.lunar.base.built
+    ? START.boring.tunnelingSpeed.value * LUNAR_TUNNEL_FACTOR * lunarAutonomy(s)
+    : 0;
 
   // 薪酬档
   const g = c.governance;

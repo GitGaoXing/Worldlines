@@ -160,7 +160,16 @@ export type ProjectTemplateId =
   | 'terafab'            // Terafab 一期（建设期读 START.tesla.terafabBuildMonths）
   | 'starshipV3'         // M4-E：Starship V3 运力升到 200 吨（一次性，阶段二起）
   | 'launchSiteExpansion' // M4-E：发射场环评扩容（可重复，阶段二起；size 不起作用）
-  | 'terafabModule';     // M4-B：Terafab 模块（size = 片/月，可重复；一期完工后才能立项）
+  | 'terafabModule'      // M4-B：Terafab 模块（size = 片/月，可重复；一期完工后才能立项）
+  // M4-D：月面工业（阶段三；完工效果在 lunar.ts）
+  | 'lunarBase'              // 月面基地（一次性；建成后月面 Optimus 才能部署，自带种子电源）
+  | 'lunarShelterTunnel'     // Boring 月面掩体（size = m³，可重复）
+  | 'regolithSolarPlant'     // 月壤太阳翼产线（size = kg/年，可重复，会自复制）
+  | 'regolithRadiatorPlant'  // 月壤散热板产线（size = kg/年）
+  | 'regolithStructurePlant' // 月壤结构件产线（size = kg/年）
+  | 'lunarSolarField'        // 月面电源（size = W，可重复；超过极地上限的部分要过月夜）
+  | 'lunarStorage'           // 月面储能（size = Wh，可重复；单价锚 START 的 Megapack 价格）
+  | 'massDriver';            // 质量投射器（size = 台，可重复；单台锚 START 的 1975 年暑期研究）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -209,6 +218,21 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   launchSiteExpansion: { label: '发射场环评扩容', slip: 'mature', costLine: 'projects', plannedDays: 240, costUsd: 1e9, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 2, expensed: false }, // M4-E
   // M4-B：Terafab 模块。size = 晶圆产能，片/月；每片/月的造价与一期同每瓦。一期完工后才能立项（projects.handleProjectAction 校验）。
   terafabModule: { label: 'Terafab 模块', slip: 'mature', costLine: 'projects', plannedDays: 300, costUsd: null, costPerSize: TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, repeatable: true, unit: 'terafab', minPhase: 2, expensed: false }, // M4-B
+  // M4-D：月面工业（阶段三起才能立项）。费用与工期都是设定值，没有现实锚点（待核）；数字写在这里，因为这张表在下面
+  // 「M4-D」小节之前求值，引用不到那里的常数。按设计第 11 节阶段三的量级定（末年月面约 3,500 万吨/年、投射器约 32 台）：
+  //   月面基地 100 亿美元；掩体 5,000 美元/m³（约为地球 Loop 隧道每 m³ 造价的 3 倍，Boring 出钱）；
+  //   月壤三条产线 20 美元 /（kg/年）（起步买 100 万吨/年 的种子产能约 200 亿美元，之后靠自复制）；月面电源 2 美元/W
+  //   （远高于月面物料上轨道的每瓦代价，免得直接花钱堆月面电源过 10 TW 门槛）；储能单价在 projects.ts 由 START 的
+  //   Megapack 价格算（null）；质量投射器每台 30 亿美元（M4_DATA.json 第 14 项：本体约 1,000 吨，二手；× 月面到位约
+  //   3,000 美元/kg，推算）。全部按“首个 mature、之后 routine”拖期。
+  lunarBase: { label: '月面基地', slip: 'mature', costLine: 'projects', plannedDays: 180, costUsd: 1e10, costPerSize: null, repeatable: false, unit: 'launch', minPhase: 3, expensed: false },
+  lunarShelterTunnel: { label: '月面掩体', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 5e3, repeatable: true, unit: 'boring', minPhase: 3, expensed: false },
+  regolithSolarPlant: { label: '月壤太阳翼产线', slip: 'mature', costLine: 'projects', plannedDays: 150, costUsd: null, costPerSize: 20, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  regolithRadiatorPlant: { label: '月壤散热板产线', slip: 'mature', costLine: 'projects', plannedDays: 150, costUsd: null, costPerSize: 20, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  regolithStructurePlant: { label: '月壤结构件产线', slip: 'mature', costLine: 'projects', plannedDays: 150, costUsd: null, costPerSize: 20, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  lunarSolarField: { label: '月面电源', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  lunarStorage: { label: '月面储能', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  massDriver: { label: '质量投射器', slip: 'mature', costLine: 'projects', plannedDays: 240, costUsd: null, costPerSize: 3e9, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
 };
 
 /**
@@ -899,6 +923,89 @@ export const OPTIMUS_FIRST_UNIT_COST_USD = 1e5;
 // 归实现包 D（掩体与屏蔽、月壤造太阳翼/散热板/结构、质量投射器、遥操作与 ROB、月夜、阶段三的质量窗口）。
 // 放：LUNAR_*（倍增天数 LUNAR_DOUBLING_DAYS = 420 见调度方 R-3、月夜下限、遥操作效率、掘进折减、月面太阳翼比功率、窗口天数）、
 //     极地站址的面积上限（调度方 R-13）、质量投射器的占位（Ames 暑期研究量级，二手）。
+// 实现时的说明：质量投射器不另设占位，单台直接用 START.engineering 的 1975 年暑期研究原文数（1.1 Mt/年、192 MW、2.4 km/s）；
+// 月壤物料的比功率 LUNAR_PANEL_W_PER_KG 归轨道侧（二波 K 包），这里的产线、库存、发件箱一律按 kg 计。
+// 月面项目模板的费用与工期在上面的 PROJECT_TEMPLATES 里（标 M4-D）。
+
+/** 月面工业从这个阶段开始：之前 lunar 切片停在初值，月面掘进速度为 0（月面项目模板的 minPhase 也是 3）。 */
+export const LUNAR_PHASE = 3;
+/**
+ * 月面产线自复制的倍增天数，满可用率时（可用率 a = 自主度 × 月夜因子 × 剂量因子 < 1 时，倍增要 LUNAR_DOUBLING_DAYS / a 天）。
+ * 调度方 R-3：游戏性常数 420，不读 priors.T_sp。物理下界 364 天（一年）：START.engineering 的 NASA 1980 种子工厂
+ * （selfReplicationSeedMass 100 吨、selfReplicationTime 1 年复制出一份自己）与光伏能量回收期 pvEnergyPaybackTime（1 年，
+ * Fraunhofer）都是一年一倍。取 420，略慢于锚点；不许调到 364 以下（tests/m4-lunar.test.ts 检查）。
+ */
+export const LUNAR_DOUBLING_DAYS = 420;
+/** 遥操作（ROB 公开之前）时月面机器人的产出，相对完全自主的比例，不含时延折减。设定值（设计 6.4 自行决定）。 */
+export const LUNAR_TELEOP_PRODUCTIVITY = 0.2;
+/**
+ * 遥操作的时延罚：效率 = 1 / (1 + 这个值 × 往返时延秒数)。地月往返 2.565 s 时效率约 0.40，起步自主度 ≈ 0.2 × 0.40 ≈ 0.08。
+ * 设定值，待核：M4_DATA.json 第 10 项（学术团队的分析，不是 NASA/ESA 的实验，二手：往返时延 2.6 s 时任务耗时增加 150%，
+ * 即 ×2.5 → (2.5 − 1) / 2.6 ≈ 0.58）。设计稿原取 0.3（自行决定，起步自主度 ≈ 0.11）。
+ */
+export const LUNAR_LATENCY_PENALTY_PER_SECOND = (2.5 - 1) / 2.6;
+/** 月夜里非极地部分在没有储能时还剩的产能比例（保温与少量储能的底子）。设定值（设计 6.5 自行决定）。 */
+export const LUNAR_NIGHT_FLOOR = 0.1;
+/** 没有掩体时，非极地设备过月夜的产能再乘这个数（约 −170 °C 的冷夜会冻坏设备）。设定值（设计 6.1 自行决定）。 */
+export const LUNAR_NIGHT_NO_SHELTER_FACTOR = 0.5;
+/**
+ * 极地站址（常年日照、面积有限）最多能放多少发电功率，W；基地发电超过它的部分落在非极地，要过 14 天月夜（储能或停工）。调度方 R-13。
+ * 设定值，待核：M4_DATA.json 第 9 项（南极候选区全年受光约 80%，二手；没有可用面积的数字）。1 GW ≈ 3 km² 竖立阵列
+ * （1,361 W/m² × 25% 效率）。极地部分按常年日照算，不扣那 20%。
+ */
+export const LUNAR_POLAR_POWER_CAP_W = 1e9;
+/**
+ * 月面储能的单价相对 Megapack（START.world.megapackPricePerWh）的倍数：月面就地造（月壤储热一类），只从地球运电子件。
+ * 设定值，待核：M4_DATA.json 与研究清单都没有这一项（推算：地球熔盐储热约 20–30 美元/kWh，二手）。
+ */
+export const LUNAR_STORAGE_COST_FACTOR = 0.2;
+/**
+ * 掩体最多能压掉多少电子件受的辐射剂量（设计 6.1 的 SHELTER_SHIELD_MAX）：全覆盖时剂量是无掩体的 10%。
+ * 设定值（设计 6.1 原值），待核：M4_DATA.json 与研究清单都没有这一项。
+ */
+export const LUNAR_SHELTER_SHIELD_MAX = 0.9;
+/**
+ * 无掩体时辐射让月面设备损失的可用率（单粒子翻转、停机检修）。剂量因子（可用率的乘数）= 1 − 这个值 × (1 − SHIELD_MAX × 覆盖率)：
+ * 无掩体 0.7，全覆盖 0.97。设定值（自行决定；设计 6.1 写的“1 − 0.9 × 覆盖率”是剂量本身，直接乘进可用率会让掩体越多产能越低）。
+ */
+export const LUNAR_DOSE_LOSS = 0.3;
+/** 每瓦基地发电要多少 m³ 掩体（控制间、电子件、机器人检修间随基地规模走），m³/W：1 GW 约 1 万 m³。设定值。 */
+export const LUNAR_SHELTER_M3_PER_W = 1e-5;
+/**
+ * 月面掘进相对地球的折减（1/6 g、真空、没有水冷；设计 6.1 自行决定）：月面掘进速度 = START 掘进速度 × 这个值 × 自主度。
+ * 设定值，待核：M4_DATA.json 第 13 项（找不到量化的月面折减；地球 TBM 每周 200–1,600 m，二手）。
+ */
+export const LUNAR_TUNNEL_FACTOR = 0.3;
+/** 月面隧道截面积，m²：Prufrock 的 12 英尺内径（3.66 m）→ π × 1.83² ≈ 10.5 m²。设定值，待核：M4_DATA.json 与研究清单都没有这一项（二手）。 */
+export const LUNAR_TUNNEL_CROSS_SECTION_M2 = 10.5;
+/**
+ * 每多少 m³ 的掩体订单配一台掘进机：台数 = 掩体总体积 / 这个值（按体积配，拆成小项目不会多出机器）。
+ * 一台满速（自主度 1）每天约 240 m³，约 200 天挖完自己那份。设定值。
+ */
+export const LUNAR_TUNNEL_M3_PER_TBM = 5e4;
+/** 月面基地建成时自带的发电，W（随基地落月的种子电源）。设定值。 */
+export const LUNAR_BASE_SEED_POWER_W = 1e8;
+/**
+ * 每 1 kg/年 的月壤产线产能满负荷要多少电，W。设定值，待核：M4_DATA.json 与研究清单都没有这一项（推算：约 10 kWh/kg；
+ * 熔融月壤电解制氧与金属约 10–15 kWh/kg，烧结玻璃与结构件更低，二手），10,000 Wh ÷ (364 × 24 h) ≈ 1.15 W。
+ */
+export const LUNAR_PLANT_W_PER_KG_PER_YEAR = 1.15;
+/**
+ * 每台月面 Optimus 撑得起多少 kg/年 的产线产能（自复制的人手上限；再乘 techEffect('lunarProductivity')）。
+ * 设定值，待核：M4_DATA.json 与研究清单都没有这一项（推算：约 100 吨/年；地球钢铁业约 300 吨/人/年，二手）；
+ * 末年 3,500 万吨/年 要约 35 万台。
+ */
+export const LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS = 1e5;
+/**
+ * 自复制每多出 1 kg/年 的产能要消耗多少 kg 地球物资（芯片、电子件这类月壤造不了的“维生素”）。地球送到月面的物资
+ * （launch.today.deliveredKg.lunarCargo）先进月面库存，自复制从库存里扣，库存不够就封顶。设定值，待核：M4_DATA.json 与
+ * 研究清单都没有这一项（推算：物料闭合 99.9%；NASA 1980 种子工厂估 90–96%，这里只算电子件，约占机器质量的 0.1%，二手）。
+ */
+export const LUNAR_VITAMIN_KG_PER_KG_YEAR = 1e-3;
+/** 质量投射器投出、没被接住的比例（进 cum.lostKg）。设定值。 */
+export const LUNAR_DRIVER_LOSS_SHARE = 0.01;
+/** 阶段三质量窗口的天数（“364 天里新增在轨质量过半来自月球”，设计 6.6 自行决定）；定长环形缓冲，按游戏日取模。 */
+export const LUNAR_WINDOW_DAYS = DAYS_PER_YEAR;
 
 // ---- M4-E：发射扩张（launch.ts）----
 // 归实现包 E（Starship 200 吨运力、发射台年上限档、环评扩容项目、地月货运）。

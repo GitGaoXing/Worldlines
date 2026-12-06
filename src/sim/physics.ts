@@ -207,3 +207,11 @@ export function doublings(from: number, to: number): number {
 export function lightDelaySeconds(distanceM: number): number {
   return distanceM / SPEED_OF_LIGHT_M_S;
 }
+
+// -------------------------------------------------------------------- Moon
+
+/** 地月往返光行时，s：2 × 384,400 km / c ≈ 2.565 s（M4 设计 6.4：月面遥操作的时延下限）。 */
+export const LUNAR_ROUND_TRIP_S = 2 * lightDelaySeconds(EARTH_MOON_DISTANCE_M);
+
+/** 朔望月（月面一个昼夜），天：29.530588（NASA lunar fact sheet）。赤道一带昼、夜各约 14.77 天（M4 设计 6.5）。 */
+export const LUNAR_SYNODIC_PERIOD_DAYS = 29.530588;

@@ -39,7 +39,7 @@ import {
   CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MATERIAL_COST_USD, COMMIT_MIN_LEAD_DAYS,
   COMMIT_VALUATION_BOOST_MAX, CREDIBILITY_LATE_LOSS_MAX, CREDIBILITY_LATE_LOSS_PER_MONTH, CREDIBILITY_MAX, CREDIBILITY_MIN,
   CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_MIN_WIDTH_DAYS, ETA_STAGE_FIRST, ETA_STAGE_SHRINK, ETA_STAGE_STEP,
-  FUNDING_COST, FUNDING_SPEED,
+  FUNDING_COST, FUNDING_SPEED, LUNAR_STORAGE_COST_FACTOR,
   MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES,
   SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
@@ -208,6 +208,8 @@ export function templateCostUsd(t: ProjectTemplateId, size: number, powerSource:
       return ((dataCenterShellCostPerW() + (powerSource === 'self' ? selfPowerCostPerW() : 0)) * size) / routineSlipMedian();
     case 'selfPower': return (selfPowerCostPerW() * size) / routineSlipMedian();
     case 'terafab': return START.tesla.terafabPhaseOneInvestment.value;
+    // M4-D：月面储能（size = Wh）锚 START 的 Megapack 每 Wh 价格，乘月面就地造的倍数。
+    case 'lunarStorage': return START.world.megapackPricePerWh.value * LUNAR_STORAGE_COST_FACTOR * size;
     default: throw new Error(`projects: 模板 ${t} 没有费用定义`);
   }
 }
@@ -397,6 +399,24 @@ export function fmtUsd(usd: number): string {
   return `${+(usd / 1e4).toFixed(0)} 万美元`;
 }
 
+/** M4-D：质量流 kg/年 → 「120 万吨/年」「500 吨/年」。 */
+function fmtKgPerYear(kgPerYear: number): string {
+  const t = kgPerYear / 1e3;
+  return t >= 1e4 ? `${+(t / 1e4).toFixed(1)} 万吨/年` : `${Math.round(t)} 吨/年`;
+}
+
+/** M4-D：体积 m³ → 「12 万 m³」「5000 m³」。 */
+function fmtM3(m3: number): string {
+  return m3 >= 1e4 ? `${+(m3 / 1e4).toFixed(1)} 万 m³` : `${Math.round(m3)} m³`;
+}
+
+/** M4-D：能量 Wh → 「1.2 GWh」。 */
+function fmtWh(wh: number): string {
+  if (wh >= 1e12) return `${+(wh / 1e12).toFixed(2)} TWh`;
+  if (wh >= 1e9) return `${+(wh / 1e9).toFixed(2)} GWh`;
+  return `${+(wh / 1e6).toFixed(1)} MWh`;
+}
+
 function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 'self' | null): string {
   const base = PROJECT_TEMPLATES[t].label;
   switch (t) {
@@ -404,6 +424,12 @@ function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 
     case 'selfPower': return `${base} ${fmtW(size)}`;
     case 'satelliteLine': return `${base} ${Math.round(size)} 颗/年`;
     case 'terafabModule': return `${base} ${Math.round(size / 1000)} 千片/月`; // M4-B
+    // M4-D：月面项目（完工效果在 lunar.ts）
+    case 'lunarShelterTunnel': return `${base} ${fmtM3(size)}`;
+    case 'regolithSolarPlant': case 'regolithRadiatorPlant': case 'regolithStructurePlant': return `${base} ${fmtKgPerYear(size)}`;
+    case 'lunarSolarField': return `${base} ${fmtW(size)}`;
+    case 'lunarStorage': return `${base} ${fmtWh(size)}`;
+    case 'massDriver': return `${base} ${+size.toFixed(1)} 台`;
     default: return base;
   }
 }
