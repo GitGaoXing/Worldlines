@@ -77,11 +77,12 @@ export interface SatelliteBottleneck {
 /** 门槛在等的事（没有资源在卡时）。 */
 export type PhaseWaitKey = 'reflightProject' | 'reflightFlights' | 'refuelProject' | 'refuelDemo' | 'satLine' | 'satProduction';
 
+/** 每一项门槛有“项目”和“项目之后”两个说法，读哪个看哪段更久（见 phaseWait）。 */
 export const PHASE_WAIT_LABELS: Readonly<Record<PhaseWaitKey, string>> = {
   reflightProject: '复飞研制（项目工期）',
   reflightFlights: '单船复飞（发射节奏）',
   refuelProject: '在轨加注研制（项目工期）',
-  refuelDemo: '加注演示飞行',
+  refuelDemo: '加注演示飞行（发射节奏）',
   satLine: '卫星产线建设（项目工期）',
   satProduction: '造星速度（产线产能）',
 };
@@ -105,8 +106,41 @@ function etaDaysOf(s: GameState, template: string): number | null {
 }
 
 /**
+ * 按公开信息估计造够 sats 颗星还要多少天。现有产线按年产目标造；在建的产线到公开工期中点时并入产能，
+ * 年产目标原来跟着产能走的就一起涨（和 orbital.ts 里产线完工时的规则一致）。
+ * lineDays 是其中“等在建产线完工”的那一段：算到最后一条赶得上的产线为止。
+ * 既没有产能也没有在建产线时，产线和造星各按“无期”（一年）算。
+ */
+function satBuildWait(s: GameState, sats: number): { total: number; lineDays: number } {
+  const o = s.orbital;
+  const lines: { eta: number; size: number }[] = [];
+  for (const p of s.projects.list) {
+    if (p.template !== 'satelliteLine' || p.status !== 'active') continue;
+    lines.push({ eta: Math.max(0, projectEtaInterval(s, p).mid - s.day), size: p.size });
+  }
+  if (lines.length === 0 && o.lineCapacityPerYear <= 0) return { total: 2 * DAYS_PER_YEAR, lineDays: DAYS_PER_YEAR };
+  lines.sort((a, b) => a.eta - b.eta);
+  const following = o.productionPerYear >= o.lineCapacityPerYear;
+  let cap = o.lineCapacityPerYear;
+  let rate = Math.min(o.productionPerYear, cap);
+  let t = 0, left = sats, lineDays = 0;
+  for (const l of lines) {
+    const made = rate * (l.eta - t) / DAYS_PER_YEAR;
+    if (made >= left) break; // 这条产线完工前就造够了
+    left -= made; t = l.eta; lineDays = l.eta;
+    cap += l.size;
+    if (following) rate = cap;
+  }
+  return { total: t + (rate > 0 ? (left / rate) * DAYS_PER_YEAR : DAYS_PER_YEAR), lineDays };
+}
+
+/**
  * 当前阶段门槛里最慢的一项在等什么（只用公开信息：项目公开工期区间中点、计划发射节奏、产线产能、当前设计）。
  * 阶段门槛都已达成或当前阶段没有门槛定义时返回 null。粗估，不含失败、停飞和钱的影响（那些由资源读数说）。
+ *
+ * 每一项都是“先等项目完工，再等后面那一段”（复飞：研制 → 十次复飞；加注：研制 → 演示飞行；在轨算力：产线 → 造星）。
+ * 两段里哪段更久就读成哪段：研制只剩一个月而十次复飞要飞一年半时，等的是发射节奏，不是项目工期；
+ * 在建的产线太小时，等的是产能，不是产线工期（开局 200 颗/年的线造够 1 GW 约要 29 年）。
  */
 export function phaseWait(s: GameState): PhaseWait | null {
   if (s.phase.current !== 1) return null;
@@ -118,13 +152,13 @@ export function phaseWait(s: GameState): PhaseWait | null {
   if (st.maxShipReflights < PHASE1_SHIP_REFLIGHTS) {
     const per = Math.max(STARSHIP_VEHICLE_TURNAROUND_DAYS, flightGap);
     const flights = (PHASE1_SHIP_REFLIGHTS - st.maxShipReflights) * per;
-    if (!st.reflightUnlocked) add('reflightProject', (etaDaysOf(s, 'starshipReflight') ?? DAYS_PER_YEAR) + flights);
-    else add('reflightFlights', flights);
+    const proj = st.reflightUnlocked ? 0 : etaDaysOf(s, 'starshipReflight') ?? DAYS_PER_YEAR;
+    add(proj > flights ? 'reflightProject' : 'reflightFlights', proj + flights);
   }
   if (st.refuelsDone < PHASE1_ORBITAL_REFUELS) {
     const flights = REFUEL_MISSION_FLIGHTS * flightGap;
-    if (!st.refuelUnlocked) add('refuelProject', (etaDaysOf(s, 'orbitalRefueling') ?? DAYS_PER_YEAR) + flights);
-    else add('refuelDemo', flights);
+    const proj = st.refuelUnlocked ? 0 : etaDaysOf(s, 'orbitalRefueling') ?? DAYS_PER_YEAR;
+    add(proj > flights ? 'refuelProject' : 'refuelDemo', proj + flights);
   }
   const o = s.orbital;
   if (o.metrics.effectiveW < PHASE1_ORBITAL_COMPUTE_W) {
@@ -132,14 +166,8 @@ export function phaseWait(s: GameState): PhaseWait | null {
     let queued = 0;
     for (const m of o.manifest) queued += m.count * specEffectiveW(m.spec);
     const missing = Math.max(0, PHASE1_ORBITAL_COMPUTE_W - o.metrics.effectiveW - queued);
-    const prod = Math.min(o.productionPerYear, o.lineCapacityPerYear);
-    const lineEta = etaDaysOf(s, 'satelliteLine');
-    if (prod <= 0) {
-      let planned = 0;
-      for (const p of s.projects.list) if (p.template === 'satelliteLine' && p.status === 'active') planned += p.size;
-      const build = perSat > 0 && planned > 0 ? (missing / perSat / planned) * DAYS_PER_YEAR : DAYS_PER_YEAR;
-      add('satLine', (lineEta ?? DAYS_PER_YEAR) + build);
-    } else add('satProduction', perSat > 0 ? (missing / perSat / prod) * DAYS_PER_YEAR : 0);
+    const w = satBuildWait(s, perSat > 0 ? missing / perSat : 0);
+    add(w.lineDays > w.total - w.lineDays ? 'satLine' : 'satProduction', w.total);
   }
   if (cands.length === 0) return null;
   let best = cands[0];

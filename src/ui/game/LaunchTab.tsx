@@ -35,6 +35,9 @@ function PlanCard({ v }: { v: LaunchTabView }) {
   const s = gameStore.state;
   if (!s) return null;
   const share = v.manifest.orbitalCompute;
+  // 机队撑不起计划节奏：在造的箭体到位之前，实际飞不到“实际计划节奏”那么多（刚加台、刚调高计划或刚摔了一艘之后）
+  const fleetShort = v.fleetFlightsPerYear < v.flightRate;
+  const building = v.shipsBuilding + v.boostersBuilding;
   const maxFlights = Math.max(Math.ceil(v.flightsPerYearCap * FLIGHT_SLIDER_HEADROOM), Math.ceil(v.targetFlightsPerYear), FLIGHT_SLIDER_MIN_MAX);
   const plan = (flights: number, computeShare: number) => ({
     type: 'setLaunchPlan' as const, starshipFlightsPerYear: flights, manifest: { orbitalCompute: computeShare, starlink: 1 - computeShare },
@@ -45,6 +48,10 @@ function PlanCard({ v }: { v: LaunchTabView }) {
         <ValueRow label="发射台能力" text={`${formatNumber(v.flightsPerYearCap)} 次/年`} detail={`${v.pads} 座台，单台最短周转 ${formatNumber(v.padTurnaroundDays)} 天`} />
         <ValueRow label="实际计划节奏" text={`${formatNumber(v.flightRate)} 次/年`} tone={v.targetFlightsPerYear > v.flightsPerYearCap ? 'warn' : 'default'}
           detail={v.targetFlightsPerYear > v.flightsPerYearCap ? '计划超出发射台能力，多出的要等加台' : undefined} />
+        <ValueRow label="机队撑得起" text={`${formatNumber(v.fleetFlightsPerYear)} 次/年`} tone={fleetShort ? 'warn' : 'default'}
+          detail={fleetShort
+            ? `机队不够，眼下只能飞这么多${building > 0 ? `；在造的 ${v.shipsBuilding} 艘飞船、${v.boostersBuilding} 枚助推器到位后跟上（见下方机队）` : ''}`
+            : v.reflightUnlocked ? '造好的飞船、助推器里少的那一种，每艘检修后再飞' : '复飞解锁前每次飞行消耗一艘飞船，按造船速度算'} />
         <ValueRow label="每年发射支出" text={formatUsd(v.launchSpendPerYear)} detail={`每次约 ${formatUsd(v.flightCostUsd)}，走「发射」投资线`} />
       </ValueList>
       <DraftSlider label="计划年飞行次数" value={v.targetFlightsPerYear} min={0} max={maxFlights} step={1}
@@ -52,7 +59,7 @@ function PlanCard({ v }: { v: LaunchTabView }) {
         toAction={(x) => plan(x, share)}
         preview={(x) => {
           const pv = previewLaunchPlan(s, x, share);
-          return <p class="fineprint">实际 {formatNumber(pv.effectiveFlightsPerYear)} 次/年 · 入轨成本 {formatUsd(pv.costPerKg)}/kg · 每年约 {formatUsd(pv.spendPerYear)}（固定成本按节奏摊，飞得越多每 kg 越便宜）</p>;
+          return <p class="fineprint">按计划可飞 {formatNumber(pv.effectiveFlightsPerYear)} 次/年{v.fleetFlightsPerYear < pv.effectiveFlightsPerYear ? `（机队眼下撑得起 ${formatNumber(v.fleetFlightsPerYear)} 次/年）` : ''} · 入轨成本 {formatUsd(pv.costPerKg)}/kg · 每年约 {formatUsd(pv.spendPerYear)}（固定成本按节奏摊，飞得越多每 kg 越便宜）</p>;
         }} />
       <DraftSlider label="运力份额：算力卫星" value={share} min={0} max={1} step={0.05}
         format={(x) => `算力卫星 ${formatPct(x)} · Starlink ${formatPct(1 - x)}`}
@@ -62,7 +69,7 @@ function PlanCard({ v }: { v: LaunchTabView }) {
           return (
             <div class="tradeoff">
               <div class="tradeoff__side">
-                <span class="tradeoff__label">算力卫星 → 阶段一门槛</span>
+                <span class="tradeoff__label">算力卫星 → 在轨算力门槛</span>
                 <span class="num">{formatMetric(pv.computeKgPerYear, 'kg/年')}</span>
                 <span class="tradeoff__note">只装已经造好的星，装不满的余量给 Starlink</span>
               </div>

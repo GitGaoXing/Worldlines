@@ -450,11 +450,16 @@ export const LAUNCH_BACKLOG_CLEAR_DAYS = 182;
 export const ANOMALY_EXPEDITE_STANDDOWN_FACTOR = 1 / 3;
 export const ANOMALY_EXPEDITE_COST_FLIGHTS = 1;
 export const ANOMALY_EXPEDITE_RISK_MULT = 2;
-/** 发射异常决策“彻底整改”：停飞延长到这个倍数；之后几次飞行的失败概率乘这个数。 */
-export const ANOMALY_OVERHAUL_STANDDOWN_FACTOR = 2;
-export const ANOMALY_OVERHAUL_RISK_MULT = 0.5;
-/** 上面两个风险倍数持续的飞行次数。 */
+/** “加快复飞”的风险倍数持续的飞行次数。 */
 export const ANOMALY_RISK_FLIGHTS = 5;
+/**
+ * 发射异常决策“彻底整改”：停飞延长到这个倍数；换来的可靠性相当于多攒这么多次飞行的经验，永久记在失败概率的学习曲线上
+ * （p = p0 / (1 + (飞行数 + 等效飞行数) / N_half)）。取 2 × STARSHIP_FAILURE_HALF_FLIGHTS：
+ * 飞得少、失败多的早期，整改以后少出的事故比多停的 60 天值；飞到上百次以后收益很小。
+ * 原先的设定是“之后 5 次飞行失败概率减半”，换不回多停的 60 天，是个没人会选的选项。
+ */
+export const ANOMALY_OVERHAUL_STANDDOWN_FACTOR = 2;
+export const ANOMALY_OVERHAUL_LEARNING_FLIGHTS = 40;
 
 /** FCC 部署期限：提前多少天记一条提醒日志。 */
 export const FCC_WARN_LEAD_DAYS = 364;
@@ -568,3 +573,5 @@ export const POLICY_DESIGN_MIN_GAIN = 0.01;
 export const POLICY_RELEASE_MIN_STEP_OOM = 0.1;
 /** 关键路径上的一次性项目（复飞、加注）在资金不紧时开加急档。 */
 export const POLICY_RUSH_CRITICAL = true;
+/** 发射异常：发射不卡时选“彻底整改”，但飞行经验（飞行数 + 整改换来的等效飞行数）超过这个数以后收益太小，改回常规调查。 */
+export const POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS = 100;

@@ -48,7 +48,7 @@ import { initPhases, type PhaseState } from './phases';
 import { initHistory, recordHistory, type HistoryState } from './history';
 
 /** 存档结构版本。改动 GameState 的形状（加切片、改字段）时加一，并写迁移。 */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** 世界层的每周读数（玩家看不到参数，但游戏机制读这些量；M3 的信号面板在此基础上加噪声）。 */
 export interface WorldReading {

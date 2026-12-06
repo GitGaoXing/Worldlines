@@ -58,6 +58,33 @@ describe('存档编解码', () => {
     expect(() => migrate(old, 0, 2, migrations)).toThrow(/第 1 版到第 2 版/);
   });
 
+  it('迁移 2 → 3：补 reliabilityFlights，清掉旧版“整改”留下的减半倍数，保留“加快复飞”的倍数', () => {
+    const s = played(30);
+    const mk = (riskMult: number, left: number): string => {
+      const old = JSON.parse(JSON.stringify(s)) as { schema: number; launch: { starship: Record<string, unknown> } };
+      old.schema = 2;
+      delete old.launch.starship.reliabilityFlights;
+      old.launch.starship.riskMult = riskMult;
+      old.launch.starship.riskFlightsLeft = left;
+      return JSON.stringify({ format: SAVE_FORMAT, schema: 2, state: old });
+    };
+    const halved = deserializeState(mk(0.5, 3));
+    expect(halved.ok).toBe(true);
+    if (halved.ok) {
+      expect(halved.migratedFrom).toBe(2);
+      expect(halved.state.schema).toBe(SCHEMA_VERSION);
+      const st = halved.state.launch.starship;
+      expect(st.reliabilityFlights).toBe(0);
+      expect(st.riskMult).toBe(1);
+      expect(st.riskFlightsLeft).toBe(0);
+      advance(halved.state, 30, { policy: defaultPolicy }); // 迁移后的状态能继续跑
+      expect(Number.isFinite(halved.state.launch.starship.flightsGame)).toBe(true);
+    }
+    const doubled = deserializeState(mk(2, 3));
+    expect(doubled.ok && doubled.state.launch.starship.riskMult).toBe(2);
+    expect(doubled.ok && doubled.state.launch.starship.riskFlightsLeft).toBe(3);
+  });
+
   it('拒绝坏存档和更新版本的存档', () => {
     expect(deserializeState('not json').ok).toBe(false);
     expect(deserializeState(JSON.stringify({ format: 'other', schema: 1, state: {} })).ok).toBe(false);

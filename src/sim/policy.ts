@@ -27,7 +27,7 @@ import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
   POLICY_CASH_LOW_DAYS, POLICY_CASH_RICH_DAYS, POLICY_CASH_TIGHT_RATIO, POLICY_DC_SIZE_W, POLICY_DEBT_DRAW_SHARE,
   POLICY_DEBT_MAX_RATE, POLICY_DESIGN_MIN_GAIN, POLICY_EQUITY_DRAW_SHARE, POLICY_LAUNCH_HEADROOM, POLICY_LINE_MIN_STEP,
-  POLICY_MAX_CONCURRENT_DC, POLICY_MAX_CONCURRENT_PADS, POLICY_ORDER_HYSTERESIS, POLICY_RELEASE_MIN_STEP_OOM,
+  POLICY_MAX_CONCURRENT_DC, POLICY_MAX_CONCURRENT_PADS, POLICY_ORDER_HYSTERESIS, POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS, POLICY_RELEASE_MIN_STEP_OOM,
   POLICY_RUSH_CRITICAL, POLICY_SAT_PLAN_YEARS, POLICY_SAT_PLAN_YEARS_RICH, POLICY_CASH_RICH_UTIL, POLICY_RICH_EXTRA_CONCURRENT, POLICY_SPLIT_HYSTERESIS, REFUEL_MISSION_FLIGHTS, SAT_BUS_MASS_SHARE,
   SAT_MIN_SHARE, type ProjectTemplateId,
 } from '../data/balance';
@@ -146,10 +146,13 @@ function answerFor(v: View, d: Decision): string {
       return pick('renew');
     }
     case 'launchAnomaly': {
-      // 发射异常：发射是瓶颈（有卫星在排队）且钱不紧 → 加钱加快复飞（多一次飞行的钱、之后 5 次风险翻倍，换 40 天）；
-      // 否则按常规调查。“彻底整改”多停 60 天，只把之后 5 次的风险减半，划不来。
+      // 发射异常：发射是瓶颈（有卫星在排队）→ 钱不紧就加钱加快复飞（多一次飞行的钱、之后 5 次风险翻倍，换 40 天），
+      // 钱紧按常规调查。发射不卡 → 彻底整改：多停的 60 天不耽误事，换来的可靠性以后一直有用；
+      // 但飞行经验多了以后（失败概率已经很低）整改的收益太小，按常规调查。
       const backlog = s.orbital.manifest.length > 0;
-      if (backlog && tight(v, 'launch') && !v.cashTight) return pick('expedite');
+      if (backlog && tight(v, 'launch')) return v.cashTight ? pick('investigate') : pick('expedite');
+      const st = s.launch.starship;
+      if (st.flightsGame + st.reliabilityFlights < POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS) return pick('overhaul');
       return pick('investigate');
     }
     case 'projectMilestone': {

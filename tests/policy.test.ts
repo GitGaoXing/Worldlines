@@ -1,6 +1,6 @@
 // 默认策略（src/sim/policy.ts）：纯函数、只读公开状态、回答每一类决策、按公开计划推进阶段一、行动不被拒绝。
 import { describe, expect, it } from 'vitest';
-import { DAYS_PER_YEAR, POLICY_INTERVAL_DAYS } from '../src/data/balance';
+import { DAYS_PER_YEAR, POLICY_INTERVAL_DAYS, POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS } from '../src/data/balance';
 import { applyAction, type Action } from '../src/sim/actions';
 import { makeBoardDecision } from '../src/sim/economy';
 import { makeLeaseExpiryDecision } from '../src/sim/compute';
@@ -115,6 +115,29 @@ describe('回答决策', () => {
     const t = afterMerger();
     t.events.pending = { id: 'dx', kind: 'mystery' as DecisionKind, title: 't', body: 'b', options: [{ id: 'a', label: 'a', detail: 'a' }, { id: 'z', label: 'z', detail: 'z' }], defaultOptionId: 'z', openedDay: 0, ref: null };
     expect(answerOf(defaultPolicy(t))).toBe('z');
+  });
+  it('发射异常：发射不卡时彻底整改（经验多了以后按常规）；发射卡着时钱不紧就加快复飞', () => {
+    const open = (s: GameState): void => { openDecision(s, draftFor(s, 'launchAnomaly')); };
+    // 开局：没有卫星在排队，发射不是瓶颈，飞得还少 → 整改
+    const early = afterMerger();
+    expect(early.orbital.manifest.length).toBe(0);
+    open(early);
+    expect(answerOf(defaultPolicy(early))).toBe('overhaul');
+    // 飞行经验已经很多：整改的收益太小 → 常规调查
+    const mature = afterMerger();
+    mature.launch.starship.flightsGame = POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS;
+    open(mature);
+    expect(answerOf(defaultPolicy(mature))).toBe('investigate');
+    const overhauled = afterMerger();
+    overhauled.launch.starship.reliabilityFlights = POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS;
+    open(overhauled);
+    expect(answerOf(defaultPolicy(overhauled))).toBe('investigate');
+    // 有卫星在排队而且发射需求超过供给：加快复飞
+    const bound = afterMerger();
+    bound.orbital.manifest.push({ count: 100, spec: satSpec(bound.orbital.design, currentSatTech(bound)) });
+    bound.launch.pressure.demand = 10; bound.launch.pressure.supply = 1;
+    open(bound);
+    expect(answerOf(defaultPolicy(bound))).toBe('expedite');
   });
 });
 

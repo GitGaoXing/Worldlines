@@ -23,11 +23,11 @@ import {
   templateCostUsd, templatePlannedDays, valuationBoost, type ProjectStatus,
 } from './projects';
 import { gapMonths, gapOOM } from './research';
-import { MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
+import { LAST_JUDGED_PHASE, MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
 import { currentSatTech, manifestKg, satSpec, specBinding, specEffectiveW } from './orbital';
 import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
 import {
-  padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFlightRate, starshipFlightsPerYearCap,
+  padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
   starshipStartCostInputs, verifiedReuses,
 } from './launch';
 import { availableChipsW, purchaseCapacityWPerYear, terafabOutputWPerYear } from './chips';
@@ -672,6 +672,10 @@ export interface LaunchTabView {
   /** 发射台的年能力上限与实际计划节奏（= min(计划, 能力)），次/年。 */
   flightsPerYearCap: number;
   flightRate: number;
+  /** 机队现在撑得起的年飞行次数（造好的飞船、助推器里少的那一种 × 每艘一年能飞的次数），以及在造的数量。 */
+  fleetFlightsPerYear: number;
+  shipsBuilding: number;
+  boostersBuilding: number;
   flightsTotal: number;
   flightsGame: number;
   failures: number;
@@ -726,6 +730,9 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
   return {
     pads: st.pads, padList, padTurnaroundDays: turn, targetFlightsPerYear: st.targetFlightsPerYear,
     flightsPerYearCap: starshipFlightsPerYearCap(s), flightRate: rate,
+    fleetFlightsPerYear: starshipFleetFlightsPerYear(s),
+    shipsBuilding: st.vehicles.filter((x) => x.kind === 'ship' && x.status === 'building').length,
+    boostersBuilding: st.vehicles.filter((x) => x.kind === 'booster' && x.status === 'building').length,
     flightsTotal: st.flightsTotal, flightsGame: st.flightsGame, failures: st.failures, failureP: starshipFailureP(s),
     payloadKg: st.payloadKg, costPerKg: s.launch.costPerKg, flightCostUsd: flightCost, launchSpendPerYear: flightCost * rate,
     verifiedReuses: verifiedReuses(s),
@@ -1020,10 +1027,12 @@ export interface PhaseView {
   maxPhase: number;
   thresholds: ThresholdItem[];
   enteredDay: number[];
+  /** 这一阶段的门槛是否已经接入判定；false 时进度照常显示，但达成了也不会进入下一阶段。 */
+  judged: boolean;
 }
 
 export function selectPhase(s: GameState): PhaseView {
-  return { current: s.phase.current, label: PHASE_LABELS[s.phase.current], maxPhase: MAX_PHASE, thresholds: phaseThresholds(s), enteredDay: s.phase.enteredDay.slice() };
+  return { current: s.phase.current, label: PHASE_LABELS[s.phase.current], maxPhase: MAX_PHASE, thresholds: phaseThresholds(s), enteredDay: s.phase.enteredDay.slice(), judged: s.phase.current <= LAST_JUDGED_PHASE };
 }
 
 /** 场景视图需要的少量数（Canvas 2D）。 */

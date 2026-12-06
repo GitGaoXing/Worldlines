@@ -53,12 +53,22 @@
 .hud__date-sub { font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud__date-sub.is-blocked { color: var(--warn); font-weight: var(--fw-medium); }
 .hud .segmented { flex: none; }
-.hud .segmented--sm .segmented__item { padding: 0 9px; min-width: 38px; }
+/* 最长的日期（“2028 年 12 月 28 日”）在 390 宽度下要 141 px。流速按钮收到这个宽度，日期栏有约 154 px；更窄的屏幕再收一档 */
+.hud .segmented--sm .segmented__item { padding: 0 6px; min-width: 36px; }
 .hud__menu { margin-right: -8px; }
+@media (max-width: 379px) {
+  .hud .segmented--sm .segmented__item { padding: 0 3px; min-width: 32px; }
+  .hud__date-main { font-size: var(--fs-sm); }
+}
 
 .hud__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 var(--sp-2); }
-.hud__metrics--3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.9fr); }
+.hud__metrics--2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+.hud__metrics--1 { grid-template-columns: minmax(0, 1fr); }
 .hud__metric { min-width: 0; display: grid; line-height: 1.3; }
+/* 一行里并排放说明和取值；放不下时取值折到下一行（窄于 390 的屏幕）。写在 .hud__metric 之后才盖得住它的 display */
+.hud__metric--inline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); }
+.hud__metric--inline dt { flex: none; }
+.hud__metric--inline dd { flex: 0 1 auto; min-width: 0; }
 .hud__metric dt { font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud__metric dd { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud__metric dd.is-bad { color: var(--critical); }

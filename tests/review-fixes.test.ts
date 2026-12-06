@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as B from '../src/data/balance';
-import { createInitialState, cloneState, type GameState } from '../src/sim/state';
+import { createInitialState, cloneState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
 import { applyAction, type Action } from '../src/sim/actions';
 import { advance, stepDayInPlace } from '../src/sim/tick';
 import * as E from '../src/sim/economy';
@@ -468,7 +468,7 @@ describe('存档迁移 1 → 2', () => {
     if (!r.ok) return;
     expect(r.migratedFrom).toBe(1);
     const m = r.state;
-    expect(m.schema).toBe(2);
+    expect(m.schema).toBe(SCHEMA_VERSION); // 逐版升到当前版本（1 → 2 → …）
     for (const id of ['merger', 'release', 'lease', 'grokBonus', 'eta']) expect(Number.isInteger((m.rng as Record<string, number>)[id])).toBe(true);
     for (let i = 0; i < m.projects.list.length; i++) {
       const a = m.projects.list[i], b = s.projects.list[i];

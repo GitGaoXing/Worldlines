@@ -246,6 +246,26 @@ describe('项目节点决策', () => {
     expect(resolveProjectDecision(s, d, 'rush').ok).toBe(true);
     expect(p.funding).toBe(3);
   });
+  it('已经在加急档：两种节点决策都不再给“加急”选项', () => {
+    const s = newState();
+    const p = byTemplate(s, 'starshipReflight');
+    p.funding = 3;
+    p.trueDays = p.plannedDays * 3;
+    p.workDays = p.plannedDays * 0.5 - 0.5;
+    day(s);
+    const d1 = allDecisions(s).find((x) => x.kind === 'projectMilestone' && x.ref === p.id)!;
+    expect(d1.options.map((o) => o.id)).toEqual(['skip', 'commit']);
+    expect(JSON.stringify(d1)).not.toMatch(/加急/);
+
+    const s2 = newState();
+    const q = byTemplate(s2, 'orbitalRefueling');
+    q.funding = 3;
+    applyAction(s2, { type: 'commitProject', projectId: q.id, dueDay: s2.day + COMMIT_MIN_LEAD_DAYS + 5 });
+    q.workDays = q.plannedDays * 0.5 - 0.5;
+    day(s2);
+    const d2 = allDecisions(s2).find((x) => x.kind === 'projectMilestone' && x.ref === q.id)!;
+    expect(d2.options.map((o) => o.id)).toEqual(['keep', 'delay']);
+  });
   it('公开信息不泄露隐藏量：日志、决策文字里没有拖期系数或真实工期', () => {
     const s = newState();
     for (const p of s.projects.list) p.workDays = Math.max(p.workDays, p.plannedDays * 0.5 - 0.5);

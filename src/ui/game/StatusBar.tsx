@@ -4,6 +4,7 @@
 import { SegmentedControl } from '../components/Segmented';
 import { ProgressBar } from '../components/Basics';
 import { selectPhase, selectStatusBar } from '../../sim/selectors';
+import { phaseName } from '../../sim/phases';
 import { formatKardashev, formatPower, formatFlops, formatUsd } from '../format';
 import { formatCredibility, formatDaysLeft, formatGrokGap, formatProgressPair } from './units';
 import { gameStore, useGame, useGameMeta } from './session';
@@ -12,12 +13,6 @@ import type { Speed } from './store';
 const SPEED_OPTIONS: { value: string; label: string }[] = [
   { value: '0', label: '暂停' }, { value: '1', label: '×1' }, { value: '4', label: '×4' }, { value: '16', label: '×16' },
 ];
-
-const PHASE_NUMERALS = ['', '一', '二', '三', '四', '五', '六'];
-
-export function phaseName(n: number): string {
-  return `阶段${PHASE_NUMERALS[n] ?? n}`;
-}
 
 export function StatusBar({ onMenu }: { onMenu: () => void }) {
   const bar = useGame(selectStatusBar);
@@ -55,13 +50,16 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
         </div>
         <div class="hud__metric"><dt>K 指数</dt><dd class="num">{formatKardashev(bar.kardashev)}</dd></div>
       </dl>
-      <dl class="hud__metrics hud__metrics--3">
+      <dl class="hud__metrics hud__metrics--2">
         <div class="hud__metric"><dt>Grok 对前沿</dt><dd class="num">{formatGrokGap(bar.grokGapOOM, bar.grokGapMonths)}</dd></div>
         <div class="hud__metric">
           <dt>{nc ? `最近承诺 · ${formatDaysLeft(nc.daysLeft)}` : '最近承诺'}</dt>
           <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : '没有'}</dd>
         </div>
-        <div class={`hud__metric${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
+      </dl>
+      {/* 瓶颈读数独占一行：三种说法都比一格宽（390 宽度下一格约 100 px），挤在一格里会被截断 */}
+      <dl class="hud__metrics hud__metrics--1">
+        <div class={`hud__metric hud__metric--inline${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
           <dt>{bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : bar.bottleneck.waitingLabel ? '没有资源在卡 · 门槛在等' : '最紧一环'}</dt>
           <dd>{bar.bottleneck.isBinding || !bar.bottleneck.waitingLabel ? bar.bottleneck.label : bar.bottleneck.waitingLabel}</dd>
         </div>
@@ -94,6 +92,7 @@ export function PhaseProgress() {
             valueText={formatProgressPair(t.value, t.target, t.unit)}
           />
         ))}
+        {!p.judged && <p class="fineprint">这一阶段的玩法还没做完：进度照常显示，但暂时不会进入下一阶段。</p>}
       </div>
     </details>
   );

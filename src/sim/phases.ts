@@ -11,6 +11,15 @@ import type { GameState, InitContext } from './state';
 
 export const PHASE_LABELS = ['', '地球', '近地轨道', '地月空间', '小行星带', '水星与戴森群', '套娃脑'] as const;
 export const MAX_PHASE = 6;
+/** 门槛已经接入判定的最后一个阶段（现在只有阶段一 → 二）。之后的阶段照常显示门槛进度，但还不会推进（M4/M5 接入）。 */
+export const LAST_JUDGED_PHASE = 1;
+
+const PHASE_NUMERALS = ['', '一', '二', '三', '四', '五', '六'];
+
+/** “阶段二”这样的叫法（状态栏和事件日志共用）。 */
+export function phaseName(n: number): string {
+  return `阶段${PHASE_NUMERALS[n] ?? n}`;
+}
 
 export interface PhaseState {
   /** 当前阶段，1–6。 */
@@ -69,7 +78,7 @@ export function stepPhases(s: GameState): void {
   if (next > MAX_PHASE) return;
   s.phase.current = next;
   s.phase.enteredDay[next] = s.day + 1;
-  logEvent(s, 'phase', `进入阶段${next}：${PHASE_LABELS[next]}`, 'good');
+  logEvent(s, 'phase', `进入${phaseName(next)}：${PHASE_LABELS[next]}`, 'good');
 }
 
 /** 某阶段的用时，天；未结束返回 null。 */

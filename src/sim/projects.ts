@@ -499,6 +499,8 @@ function openMilestoneDecision(s: GameState, p: Project): void {
   const rushDaily = (p.costUsd / p.plannedDays) * FUNDING_COST[3];
   const pct = Math.round(publicProgress(p) * 100);
   const range = `${formatGameDate(Math.round(eta.lo))} 到 ${formatGameDate(Math.round(eta.hi))}`;
+  // 已经在加急档（最高档）时不再给“加急”选项：选了也没有变化，文案还会写成“从 X 升到 X”。
+  const canRush = p.funding < 3;
   if (c !== null && c.status === 'pending' && eta.hi > c.dueDay) {
     const draft: DecisionDraft = {
       kind: 'projectMilestone',
@@ -507,7 +509,7 @@ function openMilestoneDecision(s: GameState, p: Project): void {
         + `逾期每个月扣 ${+(CREDIBILITY_LATE_LOSS_PER_MONTH * c.materiality).toFixed(1)} 信誉，这条承诺最多扣 ${+(CREDIBILITY_LATE_LOSS_MAX * c.materiality).toFixed(1)}。`,
       options: [
         { id: 'keep', label: '维持现状', detail: `档位和承诺都不变（每天约 ${fmtUsd(daily)}）。能不能按期看运气，赶不上就按月扣信誉。` },
-        { id: 'rush', label: '加急抢工期', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费升到约 ${fmtUsd(rushDaily)}，总花费随之上升。` },
+        ...(canRush ? [{ id: 'rush', label: '加急抢工期', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费升到约 ${fmtUsd(rushDaily)}，总花费随之上升。` }] : []),
         { id: 'delay', label: '推迟承诺', detail: `承诺日期改到公开区间的上沿 ${formatGameDate(Math.ceil(eta.hi))}：立刻扣 ${MILESTONE_DELAY_CREDIBILITY_COST} 信誉，承诺带来的估值提升按新日期重算（变小）。` },
       ],
       defaultOptionId: 'keep',
@@ -526,7 +528,7 @@ function openMilestoneDecision(s: GameState, p: Project): void {
       options: [
         { id: 'skip', label: '不承诺', detail: '保持沉默：没有估值提升，也没有逾期风险。' },
         { id: 'commit', label: `承诺 ${formatGameDate(due)}`, detail: `按公开区间的中点承诺：估值倍数马上提高，按期完工信誉加 ${(CREDIBILITY_ON_TIME_GAIN * 0.5 * commitMateriality(p)).toFixed(0)} 左右；大约一半的可能会逾期。` },
-        { id: 'rush', label: '加急，不承诺', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费从约 ${fmtUsd(daily)} 升到约 ${fmtUsd(rushDaily)}。` },
+        ...(canRush ? [{ id: 'rush', label: '加急，不承诺', detail: `切到加急档：进度快 ${Math.round((FUNDING_SPEED[3] - 1) * 100)}%，每天花费从约 ${fmtUsd(daily)} 升到约 ${fmtUsd(rushDaily)}。` }] : []),
       ],
       defaultOptionId: 'skip',
       ref: p.id,

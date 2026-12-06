@@ -22,13 +22,15 @@ vi.mock('../src/sim/economy', async (importOriginal) => {
 
 import { START } from '../src/data/start2027';
 import {
-  ANOMALY_EXPEDITE_RISK_MULT, ANOMALY_EXPEDITE_STANDDOWN_FACTOR, ANOMALY_OVERHAUL_STANDDOWN_FACTOR, DAYS_PER_YEAR,
-  PAD_TURNAROUND_DAYS_REUSE, REFUEL_MISSION_FLIGHTS, STARSHIP_STAND_DOWN_DAYS,
+  ANOMALY_EXPEDITE_RISK_MULT, ANOMALY_EXPEDITE_STANDDOWN_FACTOR, ANOMALY_OVERHAUL_LEARNING_FLIGHTS, ANOMALY_OVERHAUL_STANDDOWN_FACTOR,
+  ANOMALY_RISK_FLIGHTS, DAYS_PER_YEAR, PAD_TURNAROUND_DAYS_REUSE, REFUEL_MISSION_FLIGHTS, STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS,
+  STARSHIP_FAILURE_HALF_FLIGHTS, STARSHIP_FAILURE_P0, STARSHIP_STAND_DOWN_DAYS, STARSHIP_START_BOOSTERS, STARSHIP_START_SHIPS,
+  STARSHIP_VEHICLE_TURNAROUND_DAYS,
 } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import {
-  loadableComputeKg, starshipCostPerKgAt, starshipCostPerKgFrom, starshipFlightCostFrom, starshipFlightsPerYearCap,
-  starshipStartCostInputs, stepLaunch, resolveLaunchDecision, verifiedReuses,
+  loadableComputeKg, starshipBaseFailureP, starshipCostPerKgAt, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear,
+  starshipFlightCostFrom, starshipFlightsPerYearCap, starshipStartCostInputs, stepLaunch, resolveLaunchDecision, verifiedReuses,
 } from '../src/sim/launch';
 import { currentSatTech, satSpec, stepOrbital } from '../src/sim/orbital';
 
@@ -209,18 +211,40 @@ describe('发射异常', () => {
     runDays(s, STARSHIP_STAND_DOWN_DAYS - 2);
     expect(st.flightsGame).toBe(1);
   });
-  it('加钱加快：停飞缩短、花钱、之后几次风险更高；彻底整改：停飞更长', () => {
+  it('加钱加快：停飞缩短、花钱、之后几次风险更高；彻底整改：停飞更长，失败概率永久降低', () => {
     const s = failOnce(2);
     const dd = [s.events.pending, ...s.events.queue].find((x) => x?.kind === 'launchAnomaly')!;
     const cash = s.finance.pools.spacex;
+    const p0 = starshipBaseFailureP(s);
     expect(resolveLaunchDecision(s, dd, 'expedite').ok).toBe(true);
     expect(s.launch.starship.standDownUntil).toBe(dd.openedDay + Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_EXPEDITE_STANDDOWN_FACTOR));
     expect(s.launch.starship.riskMult).toBe(ANOMALY_EXPEDITE_RISK_MULT);
+    expect(s.launch.starship.riskFlightsLeft).toBe(ANOMALY_RISK_FLIGHTS);
+    expect(starshipFailureP(s)).toBeCloseTo(p0 * ANOMALY_EXPEDITE_RISK_MULT, 12);
+    expect(s.launch.starship.reliabilityFlights).toBe(0);
     expect(s.finance.pools.spacex).toBeLessThan(cash);
     const s2 = failOnce(3);
     const d2 = [s2.events.pending, ...s2.events.queue].find((x) => x?.kind === 'launchAnomaly')!;
+    const st2 = s2.launch.starship;
+    const pBefore = starshipFailureP(s2);
+    expect(pBefore).toBeCloseTo(STARSHIP_FAILURE_P0 / (1 + st2.flightsGame / STARSHIP_FAILURE_HALF_FLIGHTS), 12);
     expect(resolveLaunchDecision(s2, d2, 'overhaul').ok).toBe(true);
-    expect(s2.launch.starship.standDownUntil).toBe(d2.openedDay + Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_OVERHAUL_STANDDOWN_FACTOR));
+    expect(st2.standDownUntil).toBe(d2.openedDay + Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_OVERHAUL_STANDDOWN_FACTOR));
+    // 整改不是临时倍数：等效飞行经验加在学习曲线上，以后每次飞行都按更低的概率算
+    expect(st2.riskMult).toBe(1);
+    expect(st2.reliabilityFlights).toBe(ANOMALY_OVERHAUL_LEARNING_FLIGHTS);
+    const pAfter = starshipFailureP(s2);
+    expect(pAfter).toBeCloseTo(STARSHIP_FAILURE_P0 / (1 + (st2.flightsGame + ANOMALY_OVERHAUL_LEARNING_FLIGHTS) / STARSHIP_FAILURE_HALF_FLIGHTS), 12);
+    expect(pAfter).toBeLessThan(pBefore * 0.6);
+    st2.flightsGame += 100;
+    expect(starshipFailureP(s2)).toBeLessThan(STARSHIP_FAILURE_P0 / (1 + st2.flightsGame / STARSHIP_FAILURE_HALF_FLIGHTS));
+    // 决策文案里写的两个概率和实际一致
+    const s4 = failOnce(5);
+    const d4 = [s4.events.pending, ...s4.events.queue].find((x) => x?.kind === 'launchAnomaly')!;
+    const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
+    const overhaul = d4.options.find((o) => o.id === 'overhaul')!;
+    expect(overhaul.detail).toContain(`从 ${pct(starshipBaseFailureP(s4))} 降到约 ${pct(starshipBaseFailureP(s4, ANOMALY_OVERHAUL_LEARNING_FLIGHTS))}`);
+    expect(d4.options.find((o) => o.id === 'expedite')!.detail).toMatch(/多花约 [\d.,]+ (万|亿)美元/);
     // 钱不够时“加快”被拒绝，状态不变
     const s3 = failOnce(4);
     const d3 = [s3.events.pending, ...s3.events.queue].find((x) => x?.kind === 'launchAnomaly')!;
@@ -228,6 +252,26 @@ describe('发射异常', () => {
     const before = s3.launch.starship.standDownUntil;
     expect(resolveLaunchDecision(s3, d3, 'expedite').ok).toBe(false);
     expect(s3.launch.starship.standDownUntil).toBe(before);
+  });
+});
+
+describe('机队撑得起的节奏', () => {
+  it('复飞解锁前按造船速度；解锁后按造好的飞船和助推器里少的那种，在造的不算', () => {
+    const s = newState();
+    const st = s.launch.starship;
+    expect(st.reflightUnlocked).toBe(false);
+    const perVehicle = DAYS_PER_YEAR / STARSHIP_VEHICLE_TURNAROUND_DAYS;
+    const buildRate = (STARSHIP_BUILD_SLOTS * DAYS_PER_YEAR) / STARSHIP_BUILD_DAYS;
+    expect(starshipFleetFlightsPerYear(s)).toBeCloseTo(Math.min(buildRate, STARSHIP_START_BOOSTERS * perVehicle), 9);
+    // 开局的计划节奏在机队能力之内，不会一上来就提示机队不够
+    expect(starshipFleetFlightsPerYear(s)).toBeGreaterThanOrEqual(st.targetFlightsPerYear);
+    st.reflightUnlocked = true;
+    const ready = Math.min(STARSHIP_START_SHIPS, STARSHIP_START_BOOSTERS) * perVehicle;
+    expect(starshipFleetFlightsPerYear(s)).toBeCloseTo(ready, 9);
+    st.vehicles.push({ id: 's99', kind: 'ship', flights: 0, status: 'building', readyDay: s.day + 100 });
+    expect(starshipFleetFlightsPerYear(s)).toBeCloseTo(ready, 9);
+    st.vehicles = st.vehicles.filter((v) => v.kind !== 'ship' || v.status === 'building');
+    expect(starshipFleetFlightsPerYear(s)).toBe(0);
   });
 });
 

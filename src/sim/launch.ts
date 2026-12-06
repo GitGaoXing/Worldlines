@@ -15,9 +15,9 @@
 //   （STARSHIP_BUILD_DAYS，同时最多 STARSHIP_BUILD_SLOTS 艘）；造船不单独花钱，成本摊在每次飞行的价格里。
 //   飞到 STARSHIP_MAX_FLIGHTS 次退役。消耗、损失、退役的箭体从机队列表里移除。
 //   maxShipReflights = 机队里飞船出现过的最大 (flights − 1)，只增不减（阶段一门槛）。
-// - 每次飞行：从 'launch' 随机流判定成败，失败概率 = STARSHIP_FAILURE_P0 / (1 + 2027 年以来的飞行数 / STARSHIP_FAILURE_HALF_FLIGHTS)，
-//   发射异常决策选过“加快”或“整改”之后的几次飞行再乘一个倍数。失败：损失飞船和载荷，停飞 STARSHIP_STAND_DOWN_DAYS，
-//   开 'launchAnomaly' 决策。成功：载荷入轨。
+// - 每次飞行：从 'launch' 随机流判定成败，失败概率 = STARSHIP_FAILURE_P0 / (1 + 经验 / STARSHIP_FAILURE_HALF_FLIGHTS)，
+//   经验 = 2027 年以来的飞行数 + “彻底整改”换来的等效飞行数（reliabilityFlights，永久）；发射异常决策选过“加快复飞”
+//   之后的几次飞行再乘一个倍数。失败：损失飞船和载荷，停飞 STARSHIP_STAND_DOWN_DAYS，开 'launchAnomaly' 决策。成功：载荷入轨。
 // - 在轨加注：项目 orbitalRefueling 完工后做一次演示任务，占 REFUEL_MISSION_FLIGHTS 次不带载荷的飞行（目标船 + 油船），
 //   连续都成功则 refuelsDone 加一；中途失败从头再来。
 // - 载荷：每次飞行的运力按 manifest 份额分；算力卫星只装 orbital.manifest 里已经造好的（按整颗、按清单顺序），
@@ -30,7 +30,7 @@
 
 import {
   ANOMALY_EXPEDITE_COST_FLIGHTS, ANOMALY_EXPEDITE_RISK_MULT, ANOMALY_EXPEDITE_STANDDOWN_FACTOR,
-  ANOMALY_OVERHAUL_RISK_MULT, ANOMALY_OVERHAUL_STANDDOWN_FACTOR, ANOMALY_RISK_FLIGHTS, DAYS_PER_YEAR,
+  ANOMALY_OVERHAUL_LEARNING_FLIGHTS, ANOMALY_OVERHAUL_STANDDOWN_FACTOR, ANOMALY_RISK_FLIGHTS, DAYS_PER_YEAR,
   LAUNCH_BACKLOG_CLEAR_DAYS, LAUNCH_MANIFEST_START, PAD_TURNAROUND_DAYS_REUSE, PHASE1_SHIP_REFLIGHTS,
   REFUEL_MISSION_FLIGHTS, STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_FAILURE_HALF_FLIGHTS, STARSHIP_FAILURE_P0,
   STARSHIP_MAX_FLIGHTS, STARSHIP_SPARE_VEHICLES, STARSHIP_STAND_DOWN_DAYS, STARSHIP_START_BOOSTERS, STARSHIP_START_SHIPS,
@@ -40,7 +40,7 @@ import { START } from '../data/start2027';
 import { launchCostPerKg, type LaunchCostParams } from './physics';
 import { makePressure, type Pressure } from './ids';
 import { chance } from './random';
-import { trySpendExact } from './economy';
+import { formatUsdZh, trySpendExact } from './economy';
 import { logEvent, openDecision } from './events';
 import { formatGameDate } from './calendar';
 import { manifestKg } from './orbital';
@@ -93,9 +93,11 @@ export interface LaunchState {
     refuelDemoPending: boolean;
     /** 当前加注任务里已经成功的飞行次数。 */
     refuelMissionFlights: number;
-    /** 发射异常决策之后的失败概率倍数，以及还剩几次飞行有效。 */
+    /** 发射异常决策选“加快复飞”之后的失败概率倍数，以及还剩几次飞行有效。 */
     riskMult: number;
     riskFlightsLeft: number;
+    /** “彻底整改”换来的等效飞行经验（次）：加在失败概率的学习曲线上，只增不减。 */
+    reliabilityFlights: number;
   };
   falcon: {
     flightsPerYear: number;
@@ -146,6 +148,7 @@ export function initLaunch(_ctx: InitContext): LaunchState {
       refuelMissionFlights: 0,
       riskMult: 1,
       riskFlightsLeft: 0,
+      reliabilityFlights: 0,
     },
     falcon: { flightsPerYear: X.falconLaunchesPerYear.value, costPerKg: X.falconInternalCostPerKg.value },
     manifest: { ...LAUNCH_MANIFEST_START },
@@ -292,10 +295,35 @@ export function starshipFlightRate(s: GameState): number {
   return t < c ? t : c;
 }
 
+/**
+ * 机队现在撑得起的年飞行次数（界面用，不分配内存）：已经造好的飞船和助推器（含检修中的）里少的那一种 ×
+ * 每艘一年能飞的次数（364 / 检修周转）；在造的不算。复飞解锁前飞船每飞一次消耗一艘，飞船那一头按造船的速度算
+ *（同时在造的上限 / 工期）。计划节奏高于这个数时，实际飞行要等在造的箭体到位。
+ */
+export function starshipFleetFlightsPerYear(s: GameState): number {
+  const st = s.launch.starship;
+  let ships = 0, boosters = 0;
+  for (let i = 0; i < st.vehicles.length; i++) {
+    const v = st.vehicles[i];
+    if (v.status !== 'ready') continue;
+    if (v.kind === 'ship') ships++; else boosters++;
+  }
+  const perVehicle = DAYS_PER_YEAR / STARSHIP_VEHICLE_TURNAROUND_DAYS;
+  const shipRate = st.reflightUnlocked ? ships * perVehicle : (STARSHIP_BUILD_SLOTS * DAYS_PER_YEAR) / STARSHIP_BUILD_DAYS;
+  const boosterRate = boosters * perVehicle;
+  return shipRate < boosterRate ? shipRate : boosterRate;
+}
+
+/** 学习曲线上的失败概率（不含“加快复飞”的临时倍数）：extraFlights 是在现有经验之外再加的等效飞行数。 */
+export function starshipBaseFailureP(s: GameState, extraFlights = 0): number {
+  const st = s.launch.starship;
+  return STARSHIP_FAILURE_P0 / (1 + (st.flightsGame + st.reliabilityFlights + extraFlights) / STARSHIP_FAILURE_HALF_FLIGHTS);
+}
+
 /** 下一次飞行的失败概率。 */
 export function starshipFailureP(s: GameState): number {
   const st = s.launch.starship;
-  const p = STARSHIP_FAILURE_P0 / (1 + st.flightsGame / STARSHIP_FAILURE_HALF_FLIGHTS) * (st.riskFlightsLeft > 0 ? st.riskMult : 1);
+  const p = starshipBaseFailureP(s) * (st.riskFlightsLeft > 0 ? st.riskMult : 1);
   return p > 1 ? 1 : p;
 }
 
@@ -409,7 +437,8 @@ function fmtTon(kg: number): string {
 function openAnomalyDecision(s: GameState, ship: Vehicle, refuel: boolean, lostCompute: number, lostStarlink: number): void {
   const st = s.launch.starship;
   const expediteCost = ANOMALY_EXPEDITE_COST_FLIGHTS * s.launch.costPerKg * st.payloadKg;
-  const pNext = STARSHIP_FAILURE_P0 / (1 + st.flightsGame / STARSHIP_FAILURE_HALF_FLIGHTS);
+  const pNext = starshipBaseFailureP(s);
+  const pOverhaul = starshipBaseFailureP(s, ANOMALY_OVERHAUL_LEARNING_FLIGHTS);
   const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
   const lost = refuel
     ? '这是一次加注演示飞行，演示要从头再来。'
@@ -423,13 +452,13 @@ function openAnomalyDecision(s: GameState, ship: Vehicle, refuel: boolean, lostC
       { id: 'investigate', label: '按常规调查', detail: `停飞 ${STARSHIP_STAND_DOWN_DAYS} 天，之后照常飞。` },
       {
         id: 'expedite', label: '加钱加快复飞',
-        detail: `多花约 ${(expediteCost / 1e8).toFixed(1)} 亿美元，停飞缩到 ${Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_EXPEDITE_STANDDOWN_FACTOR)} 天；`
+        detail: `多花约 ${formatUsdZh(expediteCost)}，停飞缩到 ${Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_EXPEDITE_STANDDOWN_FACTOR)} 天；`
           + `但之后 ${ANOMALY_RISK_FLIGHTS} 次飞行的失败概率翻到 ${ANOMALY_EXPEDITE_RISK_MULT} 倍（约 ${pct(Math.min(1, pNext * ANOMALY_EXPEDITE_RISK_MULT))}）。`,
       },
       {
         id: 'overhaul', label: '彻底整改',
         detail: `停飞延长到 ${Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_OVERHAUL_STANDDOWN_FACTOR)} 天；`
-          + `之后 ${ANOMALY_RISK_FLIGHTS} 次飞行的失败概率降到 ${ANOMALY_OVERHAUL_RISK_MULT} 倍（约 ${pct(pNext * ANOMALY_OVERHAUL_RISK_MULT)}）。`,
+          + `可靠性相当于多攒 ${ANOMALY_OVERHAUL_LEARNING_FLIGHTS} 次飞行的经验：失败概率从 ${pct(pNext)} 降到约 ${pct(pOverhaul)}，以后一直按更低的曲线走。`,
       },
     ],
     defaultOptionId: 'investigate',
@@ -557,7 +586,7 @@ export function resolveLaunchDecision(s: GameState, d: Decision, optionId: strin
     case 'expedite': {
       const cost = ANOMALY_EXPEDITE_COST_FLIGHTS * s.launch.costPerKg * st.payloadKg;
       if (!trySpendExact(s, 'spacex', cost, 'launchOps')) {
-        return { ok: false, code: 'insufficientFunds', message: `现金或发射预算不够，加快复飞要约 ${(cost / 1e8).toFixed(1)} 亿美元` };
+        return { ok: false, code: 'insufficientFunds', message: `现金或发射预算不够，加快复飞要约 ${formatUsdZh(cost)}` };
       }
       st.standDownUntil = d.openedDay + Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_EXPEDITE_STANDDOWN_FACTOR);
       st.nextFlightDay = st.standDownUntil;
@@ -569,9 +598,8 @@ export function resolveLaunchDecision(s: GameState, d: Decision, optionId: strin
     case 'overhaul': {
       st.standDownUntil = d.openedDay + Math.round(STARSHIP_STAND_DOWN_DAYS * ANOMALY_OVERHAUL_STANDDOWN_FACTOR);
       st.nextFlightDay = st.standDownUntil;
-      st.riskMult = ANOMALY_OVERHAUL_RISK_MULT;
-      st.riskFlightsLeft = ANOMALY_RISK_FLIGHTS;
-      logEvent(s, 'launch', `彻底整改：停飞到 ${formatGameDate(st.standDownUntil)}，之后几次飞行更稳`, 'info');
+      st.reliabilityFlights += ANOMALY_OVERHAUL_LEARNING_FLIGHTS;
+      logEvent(s, 'launch', `彻底整改：停飞到 ${formatGameDate(st.standDownUntil)}，下一次飞行的失败概率降到约 ${(starshipBaseFailureP(s) * 100).toFixed(1)}%（以后一直按更低的曲线走）`, 'info');
       return { ok: true };
     }
     default:

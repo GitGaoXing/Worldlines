@@ -61,8 +61,20 @@ function migrate1to2(o: Json): Json {
   };
 }
 
+/**
+ * 第 2 版 → 第 3 版（M2 验收）：
+ * - 发射：补 starship.reliabilityFlights = 0（“彻底整改”换来的等效飞行经验）。第 2 版的“整改”是之后几次飞行的
+ *   失败概率减半（riskMult < 1），新版本没有这个机制，清掉；“加快复飞”的倍数（> 1）照旧。
+ */
+function migrate2to3(o: Json): Json {
+  const launch = o.launch as Json;
+  const st = { ...(launch.starship as Json), reliabilityFlights: 0 } as Json;
+  if (typeof st.riskMult === 'number' && st.riskMult < 1) { st.riskMult = 1; st.riskFlightsLeft = 0; }
+  return { ...o, launch: { ...launch, starship: st } };
+}
+
 /** 迁移表：键是“从哪一版”。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2 };
+export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3 };
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 
