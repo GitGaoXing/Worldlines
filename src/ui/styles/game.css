@@ -27,13 +27,13 @@
     var(--bg);
   border-bottom: 1px solid var(--border);
 }
-.game__scene-art { height: 82%; width: auto; max-width: 86%; }
-.game__scene-art .orbit { fill: none; stroke: var(--border-strong); stroke-width: 0.6; stroke-dasharray: 2 2; }
-.game__scene-art .planet { fill: color-mix(in oklab, var(--accent) 45%, var(--surface-2)); stroke: var(--accent); stroke-width: 0.6; }
+.game__scene-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .game__scene-note {
   position: absolute; left: var(--sp-3); right: var(--sp-3); bottom: 4px;
-  font-size: var(--fs-xs); color: var(--text-3); text-align: center;
+  display: flex; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap;
+  font-size: var(--fs-xs); color: var(--text-2); pointer-events: none;
 }
+.game__scene-note .is-warn { color: var(--warn); font-weight: var(--fw-bold); }
 .game__panel { padding: var(--sp-4) max(var(--sp-3), var(--safe-right)) var(--sp-5) max(var(--sp-3), var(--safe-left)); display: grid; gap: var(--sp-3); align-content: start; }
 .game__panel > * { min-width: 0; }
 .game__panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
@@ -137,12 +137,12 @@
 /* ---- 数值行（ValueRow） */
 .vlist { display: grid; }
 .vrow {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--sp-3);
+  display: grid; grid-template-columns: minmax(6em, 1fr) minmax(0, auto); align-items: baseline; gap: var(--sp-3);
   padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm);
 }
 .vrow:last-child { border-bottom: 0; }
 .vrow__label { color: var(--text-2); min-width: 0; }
-.vrow__value { text-align: right; font-weight: var(--fw-medium); color: var(--text-1); white-space: nowrap; }
+.vrow__value { text-align: right; font-weight: var(--fw-medium); color: var(--text-1); min-width: 0; overflow-wrap: anywhere; }
 .vrow__detail { display: block; font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); }
 .vrow--good .vrow__value { color: var(--good); }
 .vrow--bad .vrow__value { color: var(--critical); }
@@ -177,3 +177,104 @@
 .start__actions { display: grid; gap: var(--sp-3); }
 .start__actions > .btn, .start__resume .btn { justify-self: stretch; width: 100%; }
 .start__resume { display: grid; gap: 6px; }
+
+/* ======================================================================
+   第二波：公司、发射、建造三个页签的操作件
+   ====================================================================== */
+
+/* ---- 控件容器、预览、提示 */
+.ctl { display: grid; gap: var(--sp-2); min-width: 0; }
+.ctl__preview { min-width: 0; }
+.share-row { display: grid; gap: 2px; }
+.share-row__detail { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.45; }
+.hint {
+  font-size: var(--fs-sm); line-height: 1.5; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md);
+  border: 1px solid color-mix(in oklab, var(--warn) 60%, transparent); background: color-mix(in oklab, var(--warn) 12%, var(--surface-1));
+}
+.hint--info { border-color: var(--border-strong); background: var(--surface-2); }
+.card > .action, .op > .action { justify-items: start; }
+
+/* ---- 二次确认 */
+.confirm {
+  display: grid; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md);
+  border: 1px solid var(--border-strong); background: var(--surface-2); width: 100%;
+}
+.confirm__q { font-size: var(--fs-sm); line-height: 1.55; }
+.confirm__btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+/* ---- 各公司 */
+.entity-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.entity { min-width: 0; }
+.entity__name { font-size: var(--fs-md); font-weight: var(--fw-bold); display: flex; align-items: baseline; gap: var(--sp-2); }
+.entity__kind { font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); }
+
+/* ---- 现金流表 */
+.flow-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); table-layout: fixed; }
+.flow-table th, .flow-table td { padding: 6px 0; border-bottom: 1px solid var(--border); text-align: right; font-weight: var(--fw-regular); }
+.flow-table th:first-child { text-align: left; color: var(--text-2); width: 40%; }
+.flow-table thead th { font-size: var(--fs-xs); color: var(--text-2); }
+.flow-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: var(--sp-2); }
+.flow-table__group th { text-align: left; color: var(--text-1); font-weight: var(--fw-bold); padding-top: var(--sp-3); }
+
+/* ---- 融资操作块 */
+.op { display: grid; gap: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--border); min-width: 0; }
+.op:first-of-type { border-top: 0; padding-top: 0; }
+.op__title { font-size: var(--fs-md); font-weight: var(--fw-bold); }
+.card > .op__title { margin-top: var(--sp-2); }
+
+/* ---- 项目 */
+.project-list, .unit-list, .site-list, .bn-list { list-style: none; display: grid; gap: 0; }
+.project, .unit, .site { display: grid; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.project:first-child, .unit:first-child, .site:first-child { border-top: 0; padding-top: 0; }
+.project .disclosure { border-bottom: 0; }
+
+/* ---- 经营单元与目标 */
+.unit__head, .site__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+.unit__name, .site__name { font-size: var(--fs-md); font-weight: var(--fw-bold); min-width: 0; }
+.unit__entity { font-size: var(--fs-xs); color: var(--text-2); }
+.target-op { display: grid; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); }
+.inline-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); align-items: end; }
+.inline-form .action { align-self: end; }
+.site__status { font-size: var(--fs-xs); color: var(--good); white-space: nowrap; }
+.site__status.is-queued { color: var(--warn); }
+
+/* ---- 运力份额：两头各换来什么 */
+.tradeoff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.tradeoff__side { display: grid; gap: 2px; align-content: start; padding: var(--sp-2); border-radius: var(--r-md); background: var(--surface-2); min-width: 0; }
+.tradeoff__label { font-size: var(--fs-xs); color: var(--text-2); }
+.tradeoff__side .num { font-size: var(--fs-md); font-weight: var(--fw-bold); }
+.tradeoff__note { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.45; }
+
+/* ---- 走势线 */
+.spark { display: grid; gap: 2px; }
+.spark__svg { width: 100%; height: 56px; display: block; }
+.spark__line { fill: none; stroke: var(--accent); stroke-width: 1.75; }
+.spark__ends { display: flex; justify-content: space-between; font-size: var(--fs-xs); color: var(--text-2); }
+
+/* ---- 单星规格与瓶颈条 */
+.specs { display: grid; gap: 6px; }
+.spec { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
+.spec__label { color: var(--text-2); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.spec__flag {
+  font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text-1); white-space: nowrap;
+  padding: 0 6px; border-radius: var(--r-pill); background: color-mix(in oklab, var(--warn) 35%, var(--surface-2));
+}
+.spec__track { display: block; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.spec__fill { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width var(--dur-fast) var(--ease); }
+.spec.is-binding .spec__fill, .bn.is-binding .spec__fill { background: var(--warn); }
+.spec.is-binding .spec__label, .spec.is-binding .spec__value { color: var(--warn); font-weight: var(--fw-bold); }
+.spec__value { text-align: right; white-space: nowrap; font-weight: var(--fw-medium); }
+.spec--total { grid-template-columns: minmax(0, 1fr) auto; padding-top: 4px; border-top: 1px solid var(--border); font-size: var(--fs-md); }
+.spec--total .spec__label { color: var(--text-1); font-weight: var(--fw-bold); }
+.spec--total .spec__value { font-weight: var(--fw-bold); }
+.bn { display: grid; gap: 4px; padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.bn:last-child { border-bottom: 0; }
+.bn__head { display: flex; justify-content: space-between; gap: var(--sp-2); font-size: var(--fs-sm); }
+.bn__label { display: flex; align-items: center; gap: 6px; }
+.bn.is-binding .bn__label, .bn.is-binding .bn__util { color: var(--warn); font-weight: var(--fw-bold); }
+.bn__detail { font-size: var(--fs-xs); color: var(--text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .spec__fill { transition: none; }
+}
+

@@ -95,13 +95,8 @@ export function useGameMeta(): GameMeta {
 /** 读档前把界面要用的选择器都跑一遍：存档内容残缺时在这里失败，不会把现有的局换掉。 */
 export function checkLoadable(s: GameState): string | null {
   try {
-    selectors.selectStatusBar(s);
-    selectors.selectPhase(s);
-    selectors.selectPendingDecision(s);
-    selectors.selectEventLog(s);
-    selectors.selectCompanyTab(s);
-    selectors.selectLaunchTab(s);
-    selectors.selectBuildTab(s);
+    // 全部单参数视图（新加的选择器加进 selectAllViews）。
+    selectors.selectAllViews(s);
     return null;
   } catch (e) {
     return `存档内容不完整，读不出来（${(e as Error).message}）`;

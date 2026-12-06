@@ -1,37 +1,149 @@
-// LaunchTab.tsx — 发射页签。U0 只放只读概要（证明 selectLaunchTab 的数据通了）；
-// 第二波在这里做：发射计划（年飞行次数、载荷分配）、机队与复用、入轨成本曲线、加注任务。
+// LaunchTab.tsx — 发射页签：Starship 状态（停飞、失败概率、复飞与加注）、发射计划（年飞行次数、算力卫星与 Starlink 的
+// 运力份额，拖动时预览、松手生效）、入轨成本及其走势、机队（每艘船、每枚助推器）、发射台、待发射质量、阶段一门槛。
 
-import { Card } from '../components/Basics';
-import { selectLaunchTab } from '../../sim/selectors';
-import { useGame } from './session';
+import { Card, ProgressBar } from '../components/Basics';
+import { previewLaunchPlan, selectLaunchCostHistory, selectLaunchTab, type LaunchTabView } from '../../sim/selectors';
+import { formatGameDate } from '../../sim/calendar';
+import { formatNumber, formatPct, formatUsd } from '../format';
+import { gameStore, useGame } from './session';
+import { DraftSlider, Hint } from './controls';
+import { Sparkline } from './Sparkline';
+import { formatMetric, formatProgressPair } from './units';
 import { ValueList, ValueRow } from './ValueRow';
+
+/** 年飞行滑杆的范围：发射台能力的这么多倍（可以先把计划定得比现在的能力高），且至少到这么多次。 */
+const FLIGHT_SLIDER_HEADROOM = 1.5;
+const FLIGHT_SLIDER_MIN_MAX = 12;
+
+function StatusCard({ v }: { v: LaunchTabView }) {
+  return (
+    <Card title="Starship" level={3}>
+      {v.standDownUntil !== null && <Hint>停飞调查中，{formatGameDate(v.standDownUntil)} 起才能再飞。</Hint>}
+      <ValueList label="Starship 状态">
+        <ValueRow label="本局飞行 / 失败" text={`${v.flightsGame} / ${v.failures} 次`} detail={`累计 ${v.flightsTotal} 次（含 2027 年以前）`} />
+        <ValueRow label="下一次飞行的失败概率" text={formatPct(v.failureP, { decimals: 1 })} detail="随累计飞行下降" />
+        <ValueRow label="飞船复飞" text={v.reflightUnlocked ? '已解锁' : '未解锁'} tone={v.reflightUnlocked ? 'good' : 'muted'}
+          detail={v.reflightUnlocked ? `单船最多复飞 ${v.maxShipReflights} 次` : '解锁前每次飞行消耗一艘飞船（立项「飞船复飞」）'} />
+        <ValueRow label="在轨加注" text={v.refuelUnlocked ? `已完成 ${v.refuelsDone} 次` : '未解锁'} tone={v.refuelsDone > 0 ? 'good' : 'muted'}
+          detail={v.refuelUnlocked ? (v.refuelDemoPending ? '演示任务待飞：占两次不带载荷的飞行' : undefined) : '立项「在轨加注」完工后做一次演示'} />
+      </ValueList>
+    </Card>
+  );
+}
+
+function PlanCard({ v }: { v: LaunchTabView }) {
+  const s = gameStore.state;
+  if (!s) return null;
+  const share = v.manifest.orbitalCompute;
+  const maxFlights = Math.max(Math.ceil(v.flightsPerYearCap * FLIGHT_SLIDER_HEADROOM), Math.ceil(v.targetFlightsPerYear), FLIGHT_SLIDER_MIN_MAX);
+  const plan = (flights: number, computeShare: number) => ({
+    type: 'setLaunchPlan' as const, starshipFlightsPerYear: flights, manifest: { orbitalCompute: computeShare, starlink: 1 - computeShare },
+  });
+  return (
+    <Card title="发射计划" subtitle="实际飞行次数跟着计划走，不会自己涨；不超过发射台能力，还受机队、停飞和发射预算限制。" level={3}>
+      <ValueList label="发射能力">
+        <ValueRow label="发射台能力" text={`${formatNumber(v.flightsPerYearCap)} 次/年`} detail={`${v.pads} 座台，单台最短周转 ${formatNumber(v.padTurnaroundDays)} 天`} />
+        <ValueRow label="实际计划节奏" text={`${formatNumber(v.flightRate)} 次/年`} tone={v.targetFlightsPerYear > v.flightsPerYearCap ? 'warn' : 'default'}
+          detail={v.targetFlightsPerYear > v.flightsPerYearCap ? '计划超出发射台能力，多出的要等加台' : undefined} />
+        <ValueRow label="每年发射支出" text={formatUsd(v.launchSpendPerYear)} detail={`每次约 ${formatUsd(v.flightCostUsd)}，走「发射」投资线`} />
+      </ValueList>
+      <DraftSlider label="计划年飞行次数" value={v.targetFlightsPerYear} min={0} max={maxFlights} step={1}
+        format={(x) => `${formatNumber(x)} 次/年`}
+        toAction={(x) => plan(x, share)}
+        preview={(x) => {
+          const pv = previewLaunchPlan(s, x, share);
+          return <p class="fineprint">实际 {formatNumber(pv.effectiveFlightsPerYear)} 次/年 · 入轨成本 {formatUsd(pv.costPerKg)}/kg · 每年约 {formatUsd(pv.spendPerYear)}（固定成本按节奏摊，飞得越多每 kg 越便宜）</p>;
+        }} />
+      <DraftSlider label="运力份额：算力卫星" value={share} min={0} max={1} step={0.05}
+        format={(x) => `算力卫星 ${formatPct(x)} · Starlink ${formatPct(1 - x)}`}
+        toAction={(x) => plan(v.targetFlightsPerYear, Math.round(x * 100) / 100)}
+        preview={(x) => {
+          const pv = previewLaunchPlan(s, v.targetFlightsPerYear, x);
+          return (
+            <div class="tradeoff">
+              <div class="tradeoff__side">
+                <span class="tradeoff__label">算力卫星 → 阶段一门槛</span>
+                <span class="num">{formatMetric(pv.computeKgPerYear, 'kg/年')}</span>
+                <span class="tradeoff__note">只装已经造好的星，装不满的余量给 Starlink</span>
+              </div>
+              <div class="tradeoff__side">
+                <span class="tradeoff__label">Starlink → 现金</span>
+                <span class="num">{formatMetric(pv.starlinkKgPerYear, 'kg/年')}</span>
+                <span class="tradeoff__note">每次满载约 {formatNumber(v.starlink.satsPerFlight)} 颗 V3，用户上限 +{formatMetric(v.starlink.subsCapPerFlight, '户')}，按现在的 ARPU 约 {formatUsd(v.starlink.revenuePerFlightYear)}/年（公开估计）</span>
+              </div>
+            </div>
+          );
+        }} />
+      {v.idleSatellitesWarning && <Hint>有 {formatNumber(v.waitingCount)} 颗算力卫星在等发射，但算力卫星的运力份额是 0：一颗也发不出去。</Hint>}
+      <ValueList label="载荷">
+        <ValueRow label="待发射的算力卫星" text={`${formatNumber(v.waitingCount)} 颗 · ${formatMetric(v.waitingKg, 'kg')}`} tone={v.waitingCount > 0 && share <= 0 ? 'warn' : 'default'} />
+        <ValueRow label="累计送入轨道" text={formatMetric(v.cumDeliveredKg.orbitalCompute + v.cumDeliveredKg.starlink, 'kg')}
+          detail={`算力卫星 ${formatMetric(v.cumDeliveredKg.orbitalCompute, 'kg')} · Starlink ${formatMetric(v.cumDeliveredKg.starlink, 'kg')}`} />
+        <ValueRow label="Starlink" text={formatMetric(v.starlink.subscribers, '户')} detail={`每户月均 ${formatNumber(v.starlink.arpuUsdPerMonth)} 美元 · V3 ${formatNumber(v.starlink.v3Satellites)} 颗`} />
+      </ValueList>
+    </Card>
+  );
+}
+
+function CostCard({ v }: { v: LaunchTabView }) {
+  const h = useGame(selectLaunchCostHistory);
+  const first = h && h.usdPerKg.length > 0 ? h.usdPerKg[0] : null;
+  return (
+    <Card title="入轨成本" subtitle="内部成本，按已验证的复用次数、发射台数和节奏算；不是对外报价。" level={3}>
+      <ValueList label="入轨成本">
+        <ValueRow label="Starship" text={`${formatUsd(v.costPerKg)}/kg`} detail={`已验证复用 ${v.verifiedReuses} 次 · 单次运力 ${formatMetric(v.payloadKg, 'kg')}`} />
+        <ValueRow label="Falcon 9（公开估计）" text={`${formatUsd(v.falcon.costPerKg)}/kg`} detail={`${formatNumber(v.falcon.flightsPerYear)} 次/年`} tone="muted" />
+      </ValueList>
+      {h && <Sparkline xs={h.year} ys={h.usdPerKg} log label="Starship 入轨成本走势（对数纵轴）"
+        startText={first !== null ? `${formatUsd(first)}/kg` : undefined} endText={`${formatUsd(v.costPerKg)}/kg`} />}
+    </Card>
+  );
+}
+
+function FleetCard({ v }: { v: LaunchTabView }) {
+  const ships = v.vehicles.filter((x) => x.kind === 'ship');
+  const boosters = v.vehicles.filter((x) => x.kind === 'booster');
+  const row = (x: LaunchTabView['vehicles'][number]) => (
+    <ValueRow label={x.id.toUpperCase()} text={`${x.flights} 次`}
+      detail={x.readyDay !== null ? `${x.statusLabel}，${formatGameDate(x.readyDay)} 可用` : x.statusLabel}
+      tone={x.status === 'ready' && x.readyDay === null ? 'default' : 'muted'} />
+  );
+  return (
+    <Card title="机队与发射台" subtitle="机队不够时自动开造（造船成本摊在每次飞行里）；发射时优先用飞得最多的那艘。" level={3}>
+      <h4 class="op__title">飞船 · {ships.length} 艘</h4>
+      {ships.length > 0 ? <ValueList label="飞船">{ships.map(row)}</ValueList> : <p class="fineprint">没有飞船。</p>}
+      <h4 class="op__title">助推器 · {boosters.length} 枚</h4>
+      {boosters.length > 0 ? <ValueList label="助推器">{boosters.map(row)}</ValueList> : <p class="fineprint">没有助推器。</p>}
+      <h4 class="op__title">发射台 · {v.pads} 座</h4>
+      <ValueList label="发射台">
+        {v.padList.map((p) => <ValueRow label={p.label} text={`${formatNumber(p.flightsPerYearCap)} 次/年`} detail={`FAA 年度上限 ${p.faaCap} 次`} />)}
+      </ValueList>
+      <p class="fineprint">加发射台：公司页签立项「Starship 发射台」。</p>
+    </Card>
+  );
+}
+
+function Phase1Card({ v }: { v: LaunchTabView }) {
+  if (v.phase1.length === 0) return null;
+  return (
+    <Card title="阶段一门槛" level={3}>
+      {v.phase1.map((t) => (
+        <ProgressBar label={t.done ? `${t.label}（已达成）` : t.label} value={t.target > 0 ? t.value / t.target : 0} valueText={formatProgressPair(t.value, t.target, t.unit)} />
+      ))}
+    </Card>
+  );
+}
 
 export function LaunchTab() {
   const v = useGame(selectLaunchTab);
   if (!v) return null;
   return (
     <div class="tab-body">
-      <Card title="Starship" level={3}>
-        <ValueList label="Starship 概要">
-          <ValueRow label="入轨成本" value={v.costPerKg} unit="美元/kg" />
-          <ValueRow label="计划年飞行" value={v.targetFlightsPerYear} unit="次/年" />
-          <ValueRow label="发射台" value={v.pads} unit="座" />
-          <ValueRow label="本局飞行 / 失败" text={`${v.flightsGame} / ${v.failures} 次`} />
-          <ValueRow label="单船最多复飞" value={v.maxShipReflights} unit="次" />
-          <ValueRow label="在轨加注" value={v.refuelsDone} unit="次" />
-          <ValueRow label="复飞 · 加注" text={`${v.reflightUnlocked ? '已解锁' : '未解锁'} · ${v.refuelUnlocked ? '已解锁' : '未解锁'}`} tone="muted" />
-          {v.standDownUntil !== null && <ValueRow label="停飞调查中" text="是" tone="bad" />}
-        </ValueList>
-      </Card>
-      <Card title="载荷" level={3}>
-        <ValueList label="载荷">
-          <ValueRow label="待发射的算力卫星" value={v.waitingKg} unit="kg" />
-          <ValueRow label="累计送入轨道：算力卫星" value={v.cumDeliveredKg.orbitalCompute} unit="kg" />
-          <ValueRow label="累计送入轨道：Starlink" value={v.cumDeliveredKg.starlink} unit="kg" />
-          <ValueRow label="Falcon 年发射" value={v.falcon.flightsPerYear} unit="次/年" />
-        </ValueList>
-      </Card>
-      <p class="fineprint">发射计划的操作随第二波接入。</p>
+      <StatusCard v={v} />
+      <PlanCard v={v} />
+      <Phase1Card v={v} />
+      <CostCard v={v} />
+      <FleetCard v={v} />
     </div>
   );
 }

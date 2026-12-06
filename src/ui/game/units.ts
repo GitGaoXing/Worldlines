@@ -7,6 +7,7 @@
 // 通用的金额、功率、计数格式化仍在 src/ui/format.ts（formatUsd、formatPower、formatCount、formatFlops）。
 
 import { DAYS_PER_YEAR } from '../../data/balance';
+import { dayToDate } from '../../sim/calendar';
 import { formatCount, formatDuration, formatFlops, formatNumber, formatPower, formatSigned, formatUsd } from '../format';
 
 /** 计数后接单位：8,000 户；6,400 万户（中文数量单位后不再空格）。 */
@@ -29,6 +30,8 @@ export function formatMetric(value: number, unit: string): string {
     case 'FLOP/s': return formatFlops(value);
     case '美元': return formatUsd(value);
     case '美元/年': return `${formatUsd(value)}/年`;
+    case '美元/日': return `${formatUsd(value)}/日`;
+    case '美元/月': return `${formatUsd(value)}/月`;
     case '美元/kg': return `${formatUsd(value)}/kg`;
     case 'kg': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨` : `${formatNumber(value)} kg`;
     case 'kg/年': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨/年` : `${formatNumber(value)} kg/年`;
@@ -64,6 +67,24 @@ export function formatGrokGap(gapOOM: number, gapMonths: number | null): string 
   }
   if (Math.abs(gapMonths) < 0.5) return '与前沿持平';
   return `${gapMonths < 0 ? '落后' : '领先'} ${formatDuration(Math.abs(gapMonths) / 12)}`;
+}
+
+/** 游戏日 → 「2028 年 3 月」（区间、到期日用；精确到日的写法见 sim/calendar.formatGameDate）。 */
+export function formatMonth(day: number): string {
+  const d = dayToDate(day);
+  return `${d.year} 年 ${d.month} 月`;
+}
+
+/** 完工区间：「2028 年 3 月 – 2029 年 1 月」；两端同月时只写一个。 */
+export function formatMonthRange(lo: number, hi: number): string {
+  const a = formatMonth(lo), b = formatMonth(hi);
+  return a === b ? a : `${a} – ${b}`;
+}
+
+/** 游戏日数 → 「45 天」「1 年 3 个月」。 */
+export function formatDays(days: number): string {
+  const d = Math.max(0, Math.round(days));
+  return d < 60 ? `${d} 天` : formatDuration(d / DAYS_PER_YEAR);
 }
 
 /** 信誉（0–100）取整。 */

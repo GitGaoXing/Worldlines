@@ -1,5 +1,5 @@
 // GameShell.tsx — 游戏模式的外壳：没开局时是开局页；开局后是顶部状态栏（流速、关键数、阶段门槛、新事件提示）、
-// 中间场景 + 页签内容（自己滚动）、底部六个页签、决策弹层和菜单。
+// 中间场景（Canvas，SceneView.tsx）+ 页签内容（自己滚动）、底部六个页签、决策弹层和菜单。
 // 生命周期：有局时跑墙钟循环（loop.ts）和自动保存（每 10 秒，页面隐藏时再存一次）；离开游戏页时存一次并停下。
 
 import { useEffect, useState } from 'preact/hooks';
@@ -16,6 +16,7 @@ import { StartScreen } from './StartScreen';
 import { CompanyTab } from './CompanyTab';
 import { LaunchTab } from './LaunchTab';
 import { BuildTab } from './BuildTab';
+import { SceneView } from './SceneView';
 
 export type GameTab = 'company' | 'launch' | 'build' | 'research' | 'world' | 'data';
 
@@ -105,14 +106,7 @@ export function GameShell({ tab }: { tab: GameTab }) {
       </header>
 
       <div class="game__main">
-        <section class="game__scene" aria-label="场景视图（占位）">
-          <svg class="game__scene-art" viewBox="0 0 200 120" aria-hidden="true" preserveAspectRatio="xMidYMid meet">
-            <ellipse cx="100" cy="60" rx="88" ry="34" class="orbit" />
-            <ellipse cx="100" cy="60" rx="58" ry="22" class="orbit" />
-            <circle cx="100" cy="60" r="16" class="planet" />
-          </svg>
-          <p class="game__scene-note">场景视图：地球与轨道壳层，随第二波接入。</p>
-        </section>
+        <SceneView />
 
         <TabPanel idPrefix="game" value={spec.value}>
           <div class="game__panel">
