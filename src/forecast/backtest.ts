@@ -223,7 +223,7 @@ export const INDICATORS: Indicator[] = [
   {
     id: 'speedup2027', label: '2027 年初研究提速倍数', unit: '×', actual: A.researchSpeedup2027, logSpace: false, kind: 'consistency',
     model: (l) => l.atEnd.researchSpeedup,
-    note: '模型的 m_L^α_L，与 2027 先验隐含的 1.4 倍（1.2–1.9）比。',
+    note: '模型的 m_L^α_L，与 2027 先验隐含的起点提速倍数比（v1.1：中位 1.72，八成区间 1.29–2.60；v1 是 1.4，1.2–1.9）。',
   },
   {
     // 实际值是第三方估计而不是观测 → reference，不计入退出码（M2 第二波说明 B.1）。

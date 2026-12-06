@@ -315,7 +315,7 @@ export const ACTUAL_2026 = {
   },
   researchAutomation2027: {
     value: (AR0_PRIOR_2027.min + AR0_PRIOR_2027.max) / 2, unit: '份额', label: '2027 年初已自动化的研究任务', asOf: '2026-11',
-    source: 'https://metr.org/anthropic-ai-rd-acceleration-assessment-oct-2026.pdf', range: [AR0_PRIOR_2027.min, AR0_PRIOR_2027.max],
+    source: 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment', range: [AR0_PRIOR_2027.min, AR0_PRIOR_2027.max],
     note: '不是观测值：是 2027 先验 a_R0（均匀分布，从 priors.ts 的 PRIORS 读）的中点；v1.1 起是 0.6–0.9（v1 是 0.4–0.8），'
       + '依据是 METR 对 Anthropic 的评估和前沿实验室自己披露的研发自动化数据（WORLD_MODEL.md）。',
   },
@@ -326,9 +326,11 @@ export const ACTUAL_2026 = {
       + '原始依据：OpenAI 与 Anthropic 年化收入约 1,500 亿美元 ÷ 认知类工资约 39 万亿 ≈ 0.4%，再假设 AI 售价约为所替代工资的七分之一。没有区间。',
   },
   researchSpeedup2027: {
-    value: 1.4, unit: '×', label: '2027 年初研究提速倍数', asOf: '2026-11',
-    source: 'https://metr.org/anthropic-ai-rd-acceleration-assessment-oct-2026.pdf', range: [1.2, 1.9],
-    note: 'WORLD_MODEL.md：先验取在 METR 对 Anthropic 的评估（约 2 倍，1.3–3）和公开模型能力指数斜率（1.1 倍）之间，中位 1.4，八成区间 1.2–1.9。',
+    value: 1.72, unit: '×', label: '2027 年初研究提速倍数', asOf: '2026-11',
+    source: 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment', range: [1.29, 2.60],
+    note: '不是观测值：是 2027 先验隐含的起点软件研究提速倍数 m_0^α_L（m_0 = 1/(1 − a_R0)）。原型 v1.1（5,000 条，种子 20270101）打印的 p10 / p50 / p90 是 1.29 / 1.72 / 2.60'
+      + '（v1 是 1.2 / 1.4 / 1.9）。a_R0 或 α_L 的先验改了要跟着改，tests/backtest.test.ts 用抽样核对这三个数。'
+      + '对照：METR 2026-11 对 Anthropic 的评估是能力进展约为此前的 1.9 倍（95% 区间 1.5–2.8）。',
   },
   launchCostPerKg: {
     // M2 第二波：原来这一项是挂牌价（待 M2 时只列实际值）。现在换成第三方对 2026 年内部成本的估计，挂牌价另列在 falconListPricePerKg2026。

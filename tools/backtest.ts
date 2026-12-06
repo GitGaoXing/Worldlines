@@ -207,7 +207,12 @@ console.log('\n== 这个检验能说明什么、不能说明什么 ==');
 console.log(`- 结果：${summaryLines.join('；')}。`);
 console.log('- 部分是样本内检验。κ 是用 METR 2019 年以来的时间跨度翻倍时间反推的；g_S0（软件效率）来自 Epoch 覆盖 2012–2023 年的研究；');
 console.log('  g_η（每瓦算力）和 2027 年的 g_K0 也来自覆盖这段时期的 Epoch 趋势。时间跨度这一项能过，很大程度上是因为 κ 本来就是照它定的。');
-console.log('- 2027 年的几项“实际值”不是观测：a_R0 的 0.4–0.8、研究提速 1.4 倍、认知类在用份额（约 2.45%）都是 2027 起点的先验或设定值。');
+{
+  // 数字从数据项里读，不写死（先验改了这句话跟着变）。
+  const aR = ACTUAL_2026.researchAutomation2027, sp = ACTUAL_2026.researchSpeedup2027, cog = ACTUAL_2026.cognitiveInUse2027;
+  console.log(`- 2027 年的几项“实际值”不是观测：a_R0 的 ${aR.range ? `${aR.range[0]}–${aR.range[1]}` : aR.value}、研究提速 ${sp.value} 倍、`
+    + `认知类在用份额（约 ${(cog.value * 100).toFixed(2)}%）都是 2027 起点的先验或设定值。`);
+}
 console.log('  这几项检验的是“从 2019 起跑能不能到达 2027 年预测的起点”，即两套起点设定是否自洽，所以单列为自洽性检验，不决定退出码。');
 // 未解决的问题：认知类在用份额（数字从本次运行和敏感度里读，不写死）
 const aCogRes = results.find((r) => r.indicator.id === 'aCog2027');

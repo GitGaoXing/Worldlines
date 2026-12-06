@@ -205,6 +205,25 @@ describe('backtest2019.ts data', () => {
       }
     }
   });
+
+  it('the 2027 start speed-up datum matches what the 2027 priors imply (sampled m_0^α_L)', () => {
+    // 与原型打印的“起点软件研究提速倍数”同一个量；先验改了而这个数据项没跟着改，这里会失败。
+    const rng = createRng(20270101);
+    const xs: number[] = [];
+    for (let i = 0; i < 5000; i++) { const p = sampleParams(rng); xs.push(Math.pow(1 / (1 - p.aR0), p.aL)); }
+    xs.sort((a, b) => a - b);
+    const q = (f: number): number => xs[Math.round(f * (xs.length - 1))];
+    const d = ACTUAL_2026.researchSpeedup2027;
+    expect(Math.abs(q(0.5) - d.value)).toBeLessThan(0.03);
+    expect(Math.abs(q(0.1) - d.range![0])).toBeLessThan(0.05);
+    expect(Math.abs(q(0.9) - d.range![1])).toBeLessThan(0.08);
+  });
+
+  it('the 2027 research-automation datum is read from the 2027 prior', () => {
+    const spec = PRIORS.find((x) => x.key === 'aR0');
+    expect(spec?.kind).toBe('uniform');
+    if (spec?.kind === 'uniform') expect(ACTUAL_2026.researchAutomation2027.range).toEqual([spec.min, spec.max]);
+  });
 });
 
 describe('M2 backtest: Falcon 9 launch cost (reference)', () => {
