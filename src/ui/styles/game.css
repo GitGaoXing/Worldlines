@@ -226,6 +226,8 @@
 .flow-table th:first-child { text-align: left; color: var(--text-2); width: 40%; }
 .flow-table thead th { font-size: var(--fs-xs); color: var(--text-2); }
 .flow-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: var(--sp-2); }
+.flow-table__sub th, .flow-table__sub td { font-size: var(--fs-xs); color: var(--text-2); }
+.flow-table__sub td { white-space: normal; }
 .flow-table__group th { text-align: left; color: var(--text-1); font-weight: var(--fw-bold); padding-top: var(--sp-3); }
 
 /* ---- 融资操作块 */

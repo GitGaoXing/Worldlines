@@ -1,5 +1,5 @@
 // MoonTab.tsx — 月面页签（阶段三起开放）：基地与电力、月面可用率及三个因子、掩体、月壤产线与封顶、质量投射器、月面库存、
-// 地月货运，以及阶段三两个门槛的进度（给“SPS 发电”留了一行）。阶段三之前只显示“要到阶段三”。
+// 地月货运，以及阶段三两个门槛的进度（太空功率含 SPS 发电）。阶段三之前只显示“要到阶段三”。
 // 新项目（月面基地、掩体、产线、电源、储能、投射器）在公司页签立项，规模单位见各项目。读数是情景，不是预测。
 
 import { Card, ProgressBar } from '../components/Basics';
@@ -10,6 +10,15 @@ import { useGame } from './session';
 import { Hint } from './controls';
 import { formatMetric, formatShareOf } from './units';
 import { ValueList, ValueRow } from './ValueRow';
+
+/** 自主度的说明只看两个条件：机器人里程碑公开了没有（robPublic）、读数本身（autonomy 与它同一时刻算出，见 selectLunarTab）。
+ *  先看读数：公开了但读数不到 100% 时是机器人还没落地（ROB 提前布局的规则，见 lunar.lunarAutonomy），不说“完全自主”（合并时补，调度方）。 */
+export function autonomyText(v: Pick<LunarTabView, 'robPublic' | 'autonomy'>): string {
+  if (v.robPublic && v.autonomy >= 1) return '机器人里程碑已公开，月面机器人完全自主';
+  if (v.robPublic) return '机器人里程碑已公开，但机器人还没在月面落地：眼下仍靠地面遥操作';
+  if (v.autonomy >= 1) return '遥操作的效率已经到顶（100%）';
+  return '还靠地面遥操作（时延大）；地月中继节点能提高；机器人里程碑公开、机器人落地后变成 100%';
+}
 
 function BaseCard({ v }: { v: LunarTabView }) {
   const b = v.base;
@@ -23,7 +32,7 @@ function BaseCard({ v }: { v: LunarTabView }) {
       </ValueList>
       <ValueList label="月面可用率">
         <ValueRow label="可用率" text={formatPct(v.availability)} tone={v.availability < 0.5 ? 'warn' : 'default'} />
-        <ValueRow label="自主度" text={formatPct(v.autonomy)} detail={v.robPublic ? '机器人已自主' : '还靠地面遥操作（时延大）；地月中继节点能提高'} />
+        <ValueRow label="自主度" text={formatPct(v.autonomy)} detail={autonomyText(v)} />
         <ValueRow label="月夜因子" text={formatPct(v.nightFactor)} tone={v.inNight && v.nightFactor < 1 ? 'warn' : 'default'} detail={v.inNight ? '现在是月夜' : '现在是白天'} />
         <ValueRow label="剂量因子" text={formatPct(v.doseFactor)} detail="掩体盖得越全越高" />
       </ValueList>
@@ -75,12 +84,18 @@ function ThresholdCard({ v }: { v: LunarTabView }) {
     <Card title="阶段三门槛" level={3}>
       <ProgressBar label="新增在轨质量来自月球" value={v.moonMassShareTarget > 0 ? v.moonMassShare / v.moonMassShareTarget : 0}
         valueText={`${formatShareOf(v.moonMassShare)} / ${formatShareOf(v.moonMassShareTarget)}`} />
+      <p class="fineprint">
+        口径：近 364 天装配进卫星（算力卫星与 SPS）的月面质量 ÷（它 + 同期从地球送上轨道的质量）。只投射上轨道、还没装进卫星的月面物料不算。
+        现在窗口里：月面 {formatMetric(v.moonMassWindow.moonKg, 'kg')}，地球 {formatMetric(v.moonMassWindow.earthKg, 'kg')}。
+      </p>
       <ProgressBar label="太空功率" value={v.spacePowerTargetW > 0 ? v.spacePowerW / v.spacePowerTargetW : 0}
         valueText={`${formatPower(v.spacePowerW)} / ${formatPower(v.spacePowerTargetW)}`} />
       <ValueList label="太空功率的组成">
-        <ValueRow label="在轨卫星发电" text={formatPower(v.spacePowerParts.orbitalW)} />
+        <ValueRow label="在轨计算卫星发电" text={formatPower(v.spacePowerParts.orbitalW)} />
+        <ValueRow label="SPS 发电（地球同步轨道）" text={formatPower(v.spacePowerParts.spsW)} tone={v.spacePowerParts.spsW > 0 ? 'default' : 'muted'}
+          detail="太阳能发电卫星的太阳阵发电；在建造页签的 SPS 卡里造" />
         <ValueRow label="月面电源" text={formatPower(v.spacePowerParts.lunarW)} />
-        <ValueRow label="SPS 发电（地球同步轨道）" text={v.spsPowerW === null ? '—' : formatPower(v.spsPowerW)} tone="muted" detail="太阳能发电卫星，还没开放" />
+        <ValueRow label="合计（太空功率）" text={formatPower(v.spacePowerW)} detail="三项相加" />
       </ValueList>
     </Card>
   );

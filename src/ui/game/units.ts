@@ -8,7 +8,7 @@
 
 import { DAYS_PER_YEAR } from '../../data/balance';
 import { dayToDate } from '../../sim/calendar';
-import { formatCount, formatDuration, formatFlops, formatNumber, formatPct, formatPower, formatSigned, formatUsd } from '../format';
+import { formatBig, formatCount, formatDuration, formatFlops, formatNumber, formatPct, formatPower, formatSigned, formatUsd } from '../format';
 import type { ProjectSizeUnit } from '../../sim/selectors';
 
 /** 计数后接单位：8,000 户；6,400 万户（中文数量单位后不再空格）。 */
@@ -126,4 +126,17 @@ export function formatShareOf(x: number): string {
 /** 信誉（0–100）取整。 */
 export function formatCredibility(c: number): string {
   return Number.isFinite(c) ? String(Math.round(c)) : '—';
+}
+
+/** 带宽（bit/s）：数值与单位前缀之间留空格，前缀紧贴 bit/s：56.1 Tbit/s、800 Gbit/s、500 bit/s。 */
+export function formatBps(bps: number): string {
+  const b = formatBig(bps);
+  const m = /^(−?[\d,.]+)([kMGTPE]?)$/.exec(b);
+  return m ? `${m[1]} ${m[2]}bit/s` : `${b} bit/s`;
+}
+
+/** 人年（劳动量）：31.7 万人年、4,600 人年；到“万”以上用中文数量单位。 */
+export function formatPersonYears(x: number): string {
+  const c = formatCount(x);
+  return /[万亿]$/.test(c) ? `${c}人年` : `${c} 人年`;
 }

@@ -7,22 +7,36 @@ import { formatGameDate } from '../../sim/calendar';
 import { formatNumber, formatPct, formatPower, formatUsd } from '../format';
 import { gameStore, useGame } from './session';
 import { DraftSlider, Hint, ShareSliders } from './controls';
-import { formatDays, formatMetric } from './units';
+import { formatDays, formatMetric, formatPersonYears } from './units';
 import { ValueList, ValueRow } from './ValueRow';
+
+/** 单线上限的说法：立项规模有基础上限；满产再乘科技倍数（阶段二起）。 */
+export function lineCapText(v: Pick<OptimusTabView, 'lineMaxPerYear' | 'lineTechMultiplier' | 'lineMaxWithTechPerYear' | 'maxLines'>): string {
+  const base = `立项时单条规模最多 ${formatMetric(v.lineMaxPerYear, '台/年')}（基础上限）`;
+  const tech = v.lineTechMultiplier > 1.0001
+    ? `；科技倍数 ×${formatNumber(v.lineTechMultiplier)}，单线满产最多 ${formatMetric(v.lineMaxWithTechPerYear, '台/年')}`
+    : '；研究「百万台产线」后单线满产还能再乘倍数';
+  return `${base}${tech}。产线（含在建）最多 ${v.maxLines} 条`;
+}
+
+/** 产线的显示名：按序号（产线 1、产线 2…），不露内部 id。 */
+export function lineName(index: number): string {
+  return `产线 ${index + 1}`;
+}
 
 function LinesCard({ v }: { v: OptimusTabView }) {
   return (
     <Card title="产线与年产" subtitle="每条线从满产的一小部分起步，朝年产目标爬坡。新产线在公司页签立项「Optimus 产线」（阶段二起）；年产目标在公司页签的经营单元里设。" level={3}>
       <ValueList label="Optimus 产量">
         <ValueRow label="当前年产" text={formatMetric(v.perYear, '台/年')} detail={v.targetPerYear !== null ? `目标 ${formatMetric(v.targetPerYear, '台/年')}` : '没设目标，维持现产量'} />
-        <ValueRow label="各线满产合计" text={formatMetric(v.capacityPerYear, '台/年')} detail={`单条最多 ${formatMetric(v.lineMaxPerYear, '台/年')}，产线（含在建）最多 ${v.maxLines} 条`} />
+        <ValueRow label="各线满产合计" text={formatMetric(v.capacityPerYear, '台/年')} detail={lineCapText(v)} />
         <ValueRow label="在建产线" text={`${v.linesBuilding} 条`} tone={v.linesBuilding > 0 ? 'warn' : 'muted'} />
       </ValueList>
       <ul class="site-list">
-        {v.lines.map((l) => (
+        {v.lines.map((l, i) => (
           <li class="site">
-            <div class="site__head"><span class="site__name">产线 {l.id}</span><span class="site__status">{formatGameDate(l.onlineDay)} 投产</span></div>
-            <ProgressBar label={`${l.id} 爬坡`} value={l.capacityPerYear > 0 ? l.perYear / l.capacityPerYear : 0}
+            <div class="site__head"><span class="site__name">{lineName(i)}</span><span class="site__status">{formatGameDate(l.onlineDay)} 投产</span></div>
+            <ProgressBar label={`${lineName(i)} 爬坡`} value={l.capacityPerYear > 0 ? l.perYear / l.capacityPerYear : 0}
               valueText={`${formatMetric(l.perYear, '台/年')} / ${formatMetric(l.capacityPerYear, '台/年')}`} tone="phys" />
           </li>
         ))}
@@ -38,7 +52,7 @@ function StockCard({ v }: { v: OptimusTabView }) {
     <Card title="存量与部署" subtitle="新造的 Optimus 按部署份额分到四处：自家工厂（提供劳动）、对外（体力市场）、月面、闲置。滑杆是目标份额，松手生效。" level={3}>
       <ValueList label="Optimus 存量">
         <ValueRow label="合计" text={formatMetric(v.stock.total, '台')} detail={`累计造出 ${formatMetric(v.cumBuilt, '台')}`} />
-        <ValueRow label="自家工厂" text={formatMetric(v.stock.factory, '台')} detail={`提供劳动约 ${formatNumber(v.labourFromOptimusPersonYears)} 人年/年`} />
+        <ValueRow label="自家工厂" text={formatMetric(v.stock.factory, '台')} detail={`提供劳动约 ${formatPersonYears(v.labourFromOptimusPersonYears)}/年`} />
         <ValueRow label="对外（体力市场）" text={formatMetric(v.stock.external, '台')} />
         <ValueRow label="月面" text={formatMetric(v.stock.lunar, '台')} tone={v.moonBaseBuilt ? 'default' : 'muted'} />
         <ValueRow label="闲置" text={formatMetric(v.stock.idle, '台')} tone="muted" />
@@ -73,7 +87,7 @@ function CostCard({ v }: { v: OptimusTabView }) {
           </>
         ) : <ValueRow label="芯片需求与单位成本" text="阶段二起计" tone="muted" />}
         <ValueRow label="Grok 能力系数" text={formatPct(v.capabilityFactor)} detail="Grok 的能力够不够驾驭体力工作；低了会拖累 Optimus 的实际产出" tone={v.capabilityFactor < 1 ? 'warn' : 'good'} />
-        {v.phase2Open && <ValueRow label="人手" text={`需求 ${formatNumber(v.labour.demand)} / 供给 ${formatNumber(v.labour.supply)} 人年/年`} tone={labourShort ? 'warn' : 'default'} detail={labourShort ? `在建项目被人手拖慢，推进速度 × ${formatNumber(v.labourFactor)}` : '人手够用'} />}
+        {v.phase2Open && <ValueRow label="人手" text={`需求 ${formatPersonYears(v.labour.demand)}/年 · 供给 ${formatPersonYears(v.labour.supply)}/年`} tone={labourShort ? 'warn' : 'default'} detail={labourShort ? `在建项目被人手拖慢，推进速度 × ${formatNumber(v.labourFactor)}` : '人手够用'} />}
       </ValueList>
     </Card>
   );

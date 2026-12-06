@@ -149,6 +149,7 @@ export function NewProjectCard() {
         <ValueRow label="计划工期" text={formatDays(pv.plannedDays)} />
         <ValueRow label="预计完工（公开估计）" text={formatMonthRange(pv.etaLoDay, pv.etaHiDay)} detail={`计划工期的 ${formatNumber(pv.etaFactorLo, 2)}–${formatNumber(pv.etaFactorHi, 2)} 倍`} />
         <ValueRow label="典型总花费" text={formatUsd(pv.typicalTotalUsd)} detail="按拖期的中位数估" />
+        {pv.rectennaAreaKm2 !== null && <ValueRow label="占地" text={`约 ${formatNumber(pv.rectennaAreaKm2)} km²`} detail="按 1978 年参考系统的整流天线折算（规模是直流输出）" />}
       </ValueList>
       {pv.blocked && <Hint>现在不能立项：「{t.label}」{pv.blocked}。</Hint>}
       <ActionButton label={`立项：${t.label}${t.sizeUnit ? ' ' + formatProjectSize(t.sizeUnit, sz) : ''}`} disabled={pv.blocked !== null}

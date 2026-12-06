@@ -60,7 +60,14 @@ export function CashFlowCard({ v }: { v: CompanyTabView }) {
           <thead><tr><th scope="col">项目</th><th scope="col">上月</th><th scope="col">本年至今</th></tr></thead>
           <tbody>
             <tr class="flow-table__group"><th scope="rowgroup" colSpan={3}>收入</th></tr>
-            {rev.map((r) => <tr><th scope="row">{r.label}</th><td class="num">{formatUsd(r.prevMonth)}</td><td class="num">{formatUsd(r.yearToDate)}</td></tr>)}
+            {rev.map((r) => (
+              <>
+                <tr><th scope="row">{r.label}</th><td class="num">{formatUsd(r.prevMonth)}</td><td class="num">{formatUsd(r.yearToDate)}</td></tr>
+                {r.line === 'otherRevenue' && v.spsRevenuePerYear > 0 && (
+                  <tr class="flow-table__sub"><th scope="row">其中 SPS 售电</th><td colSpan={2}>{formatUsd(v.spsRevenuePerYear)}/年（按现在的售出量年化）</td></tr>
+                )}
+              </>
+            ))}
             <tr class="flow-table__group"><th scope="rowgroup" colSpan={3}>支出</th></tr>
             {cost.map((r) => <tr><th scope="row">{r.label}</th><td class="num">{formatUsd(r.prevMonth)}</td><td class="num">{formatUsd(r.yearToDate)}</td></tr>)}
           </tbody>

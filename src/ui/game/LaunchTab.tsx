@@ -8,12 +8,18 @@ import { formatNumber, formatPct, formatUsd } from '../format';
 import { gameStore, useGame } from './session';
 import { DraftSlider, Hint, ShareSliders } from './controls';
 import { Sparkline } from './Sparkline';
-import { formatMetric, formatProgressPair } from './units';
+import { formatMetric, formatProgressPair, formatShareOf } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
 /** 年飞行滑杆的范围：发射台能力的这么多倍（可以先把计划定得比现在的能力高），且至少到这么多次。 */
 const FLIGHT_SLIDER_HEADROOM = 1.5;
 const FLIGHT_SLIDER_MIN_MAX = 12;
+
+/** 待发射清单的说法：算力卫星（含计算套件）与 SPS 套件分开写。 */
+export function waitingText(v: LaunchTabView): string {
+  const w = v.waiting;
+  return w.spsCount > 0 ? `${formatNumber(w.satCount)} 颗算力卫星 + ${formatNumber(w.spsCount)} 件 SPS 套件` : `${formatNumber(w.satCount)} 颗算力卫星`;
+}
 
 function StatusCard({ v }: { v: LaunchTabView }) {
   return (
@@ -69,9 +75,9 @@ function PlanCard({ v }: { v: LaunchTabView }) {
           return <p class="fineprint">按计划可飞 {formatNumber(pv.effectiveFlightsPerYear)} 次/年{v.fleetFlightsPerYear < pv.effectiveFlightsPerYear ? `（机队眼下撑得起 ${formatNumber(v.fleetFlightsPerYear)} 次/年）` : ''} · 入轨成本 {formatUsd(pv.costPerKg)}/kg · 每年约 {formatUsd(pv.spendPerYear)}（固定成本按节奏摊，飞得越多每 kg 越便宜）</p>;
         }} />
       {lunarOpen && (
-        <ShareSliders label="运力份额：算力卫星、Starlink、地月货运"
+        <ShareSliders label="运力份额：算力卫星与套件（含 SPS）、Starlink、地月货运"
           items={[
-            { key: 'compute', label: '算力卫星', value: share },
+            { key: 'compute', label: '算力卫星与套件（含 SPS）', value: share },
             { key: 'starlink', label: 'Starlink', value: v.manifest.starlink },
             { key: 'lunar', label: '地月货运（送月面）', value: lunarShare },
           ]}
@@ -86,9 +92,12 @@ function PlanCard({ v }: { v: LaunchTabView }) {
                   <span class="tradeoff__note">占运力 {formatMetric(pv.lunarCapacityKgPerYear, 'kg/年')}；一次送到月面要 {formatNumber(v.lunar.cislunarMultiplier)} 架次（含加注），所以只有 1/{formatNumber(v.lunar.cislunarMultiplier)} 到月面</span>
                 </div>
                 <div class="tradeoff__side">
-                  <span class="tradeoff__label">算力卫星 → 在轨算力门槛</span>
+                  <span class="tradeoff__label">算力卫星与套件 → 太空功率与月面质量门槛</span>
                   <span class="num">{formatMetric(pv.computeKgPerYear, 'kg/年')}</span>
-                  <span class="tradeoff__note">Starlink 约 {formatMetric(pv.starlinkKgPerYear, 'kg/年')}；三项之和是 100%</span>
+                  <span class="tradeoff__note">
+                    算力卫星、计算套件和 SPS 套件共用这份运力，套件先装载。{v.spsKitKgPerYear > 0 ? `按现在的 SPS 年建造量，SPS 套件一年要 ${formatMetric(v.spsKitKgPerYear, 'kg/年')}${pv.computeKgPerYear > 0 ? `（占这份运力的 ${formatShareOf(Math.min(1, v.spsKitKgPerYear / pv.computeKgPerYear))}${v.spsKitKgPerYear > pv.computeKgPerYear ? '，不够装' : ''}）` : '，这份运力是 0，装不上'}。` : ''}
+                    Starlink 约 {formatMetric(pv.starlinkKgPerYear, 'kg/年')}；三项之和是 100%
+                  </span>
                 </div>
               </div>
             );
@@ -115,9 +124,10 @@ function PlanCard({ v }: { v: LaunchTabView }) {
             </div>
           );
         }} />}
-      {v.idleSatellitesWarning && <Hint>有 {formatNumber(v.waitingCount)} 颗算力卫星在等发射，但算力卫星的运力份额是 0：一颗也发不出去。</Hint>}
+      {v.idleSatellitesWarning && <Hint>有 {waitingText(v)} 在等发射，但算力卫星与套件的运力份额是 0：一件也发不出去。</Hint>}
       <ValueList label="载荷">
-        <ValueRow label="待发射的算力卫星" text={`${formatNumber(v.waitingCount)} 颗 · ${formatMetric(v.waitingKg, 'kg')}`} tone={v.waitingCount > 0 && share <= 0 ? 'warn' : 'default'} />
+        <ValueRow label="待发射" text={`${waitingText(v)} · ${formatMetric(v.waitingKg, 'kg')}`} tone={v.waitingCount > 0 && share <= 0 ? 'warn' : 'default'}
+          detail={v.waiting.spsCount > 0 ? `其中 SPS 套件 ${formatMetric(v.waiting.spsKg, 'kg')}；套件排在整星前面先装载` : undefined} />
         <ValueRow label="累计送入轨道" text={formatMetric(v.cumDeliveredKg.orbitalCompute + v.cumDeliveredKg.starlink, 'kg')}
           detail={`算力卫星 ${formatMetric(v.cumDeliveredKg.orbitalCompute, 'kg')} · Starlink ${formatMetric(v.cumDeliveredKg.starlink, 'kg')}`} />
         {v.lunar.open && <ValueRow label="已送到月面" text={formatMetric(v.lunar.deliveredKg, 'kg')} detail={`单次运力 ${formatMetric(v.lunar.payloadClassKg, 'kg')} · 累计损失 ${formatMetric(v.lunar.lostKg, 'kg')}`} />}

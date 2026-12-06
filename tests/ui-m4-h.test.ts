@@ -160,7 +160,7 @@ describe('Optimus 页', () => {
 });
 
 describe('月面页', () => {
-  it('阶段三之前显示锁定原因，之后给出读数；SPS 发电位置留空', () => {
+  it('阶段三之前显示锁定原因，之后给出读数；还没有 SPS 时它的发电为 0', () => {
     const s = fresh(2);
     const a = selectLunarTab(s);
     expect(a.open).toBe(false);
@@ -170,7 +170,7 @@ describe('月面页', () => {
     expect(b.open).toBe(true);
     expect(b.base.built).toBe(false);
     expect(b.availability).toBe(0);
-    expect(b.spsPowerW).toBeNull();
+    expect(b.spsPowerW).toBe(0);   // M4-H2：SPS 发电已接入（原为 null）
     expect(b.moonMassShareTarget).toBeGreaterThan(0);
     expect(b.spacePowerTargetW).toBeGreaterThan(b.spacePowerW);
   });

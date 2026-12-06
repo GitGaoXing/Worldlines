@@ -282,10 +282,15 @@ export function lunarNightFactor(s: GameState): number {
 
 /** 月面可用率 = 自主度 × 月夜因子 × 剂量因子（设计 6.2）。基地没建成时为 0。 */
 export function lunarAvailability(s: GameState): number {
+  return lunarAvailabilityAt(s, s.lunar.autonomy);
+}
+
+/** 同一条式子，自主度由调用方给（只读）：界面用实时的 lunarAutonomy(s)，与切片里每天开头才更新的 autonomy 可能差一天（M4-H2 合并时抽出，调度方）。 */
+export function lunarAvailabilityAt(s: GameState, autonomy: number): number {
   const L = s.lunar;
   if (!L.base.built) return 0;
   const cov = coverageOf(L);
-  return L.autonomy * nightFactorOf(s.day, L, cov) * doseFactorOf(cov);
+  return autonomy * nightFactorOf(s.day, L, cov) * doseFactorOf(cov);
 }
 
 /** 投射器电力系数 = min(1, 基地发电 / 投射器总耗电)。 */

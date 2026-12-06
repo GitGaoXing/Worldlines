@@ -7,11 +7,11 @@ import { Card, Disclosure, ProgressBar } from '../components/Basics';
 import { SegmentedControl } from '../components/Segmented';
 import type { BuildTabView, HazardTier, MoonAssemblyView, OrbitView, ShellView } from '../../sim/selectors';
 import { formatGameDate } from '../../sim/calendar';
-import { formatBig, formatFlops, formatNumber, formatPct, formatPower } from '../format';
+import { formatFlops, formatNumber, formatPct, formatPower } from '../format';
 import type { ShellId, SatSizeClass } from '../../sim/orbital';
 import { useAction, ActionError } from './ActionButton';
 import { ConfirmAction, Hint } from './controls';
-import { formatMetric, formatShareOf } from './units';
+import { formatBps, formatMetric, formatShareOf } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
 export const HAZARD_LABELS: Readonly<Record<HazardTier, string>> = {
@@ -20,6 +20,12 @@ export const HAZARD_LABELS: Readonly<Record<HazardTier, string>> = {
   cap: '已满：新卫星要在地面等位置',
 };
 const HAZARD_TONES: Readonly<Record<HazardTier, 'good' | 'warn' | 'bad'>> = { low: 'good', warn: 'warn', cap: 'bad' };
+
+/** 日照相对太阳同步轨道的说法：基准壳层（倍数为 1）不再“跟自己比”。 */
+export function sunText(sunGain: number): string {
+  if (Math.abs(sunGain - 1) < 0.005) return '日照是各壳层比较的基准';
+  return `日照是太阳同步轨道的 ${formatNumber(sunGain)} 倍`;
+}
 
 /** 壳层与规格档的选择、各壳层的拥挤程度、整机队的比功率与出力、回传带宽。 */
 export function OrbitCard({ o }: { o: OrbitView }) {
@@ -39,7 +45,7 @@ export function OrbitCard({ o }: { o: OrbitView }) {
       {classNow && (
         <p class="fineprint">
           {classNow.label}：整星约 {formatMetric(classNow.massKg, 'kg')}，平台占 {formatPct(classNow.busShare)}。
-          {shellNow ? `${shellNow.label}：日照是太阳同步轨道的 ${formatNumber(shellNow.sunGain)} 倍，不加固时年剂量约 ${formatNumber(shellNow.doseRadPerYear)} rad。` : ''}
+          {shellNow ? `${shellNow.label}：${sunText(shellNow.sunGain)}，不加固时年剂量约 ${formatNumber(shellNow.doseRadPerYear)} rad。` : ''}
         </p>
       )}
       <ValueList label="各壳层的拥挤程度">
@@ -53,7 +59,7 @@ export function OrbitCard({ o }: { o: OrbitView }) {
         <ValueRow label="出力系数" text={formatPct(o.availability)} tone={o.availability < 1 ? 'warn' : 'default'} detail={o.availability < 1 ? '太阳风暴安全模式中' : '平时是 100%'} />
         <ValueRow label="扣下的卫星" text={`${formatNumber(o.heldCount)} 颗`} tone={o.heldCount > 0 ? 'warn' : 'muted'} detail="壳层暂停交付或到了硬上限，暂不发射" />
         {o.open && (
-          <ValueRow label="回传带宽" text={`${formatBig(o.backhaulBps)} bit/s`}
+          <ValueRow label="回传带宽" text={formatBps(o.backhaulBps)}
             detail={`在轨算力 ${formatFlops(o.orbitalFlops)} 里最多能卖 ${formatFlops(o.sellableFlops)}（${o.orbitalFlops > 0 ? formatShareOf(Math.min(1, o.sellableFlops / o.orbitalFlops)) : '—'}）；训练不占回传`} />
         )}
       </ValueList>
@@ -65,7 +71,7 @@ export function OrbitCard({ o }: { o: OrbitView }) {
 function ShellRow({ x }: { x: ShellView }) {
   return (
     <ValueRow label={<>{x.label}{x.selected && <span class="spec__flag">新星投这里</span>}</>}
-      text={`${formatBig(x.sats)} / ${formatBig(x.capacity)} 颗 · ${formatShareOf(x.utilization)}`}
+      text={`${formatMetric(x.sats, '颗')} / ${formatMetric(x.capacity, '颗')} · ${formatShareOf(x.utilization)}`}
       tone={HAZARD_TONES[x.tier]} detail={x.cascading ? '碰撞级联中' : HAZARD_LABELS[x.tier]} />
   );
 }
@@ -101,12 +107,12 @@ export function MoonAssemblyCard({ m, phase }: { m: MoonAssemblyView; phase: num
         <ValueRow label="太阳翼物料" text={formatMetric(m.depotKg.panel, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.panel, 'kg')}`} />
         <ValueRow label="散热板物料" text={formatMetric(m.depotKg.radiator, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.radiator, 'kg')}`} />
         <ValueRow label="结构件物料" text={formatMetric(m.depotKg.structure, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.structure, 'kg')}`} />
-        <ValueRow label="等物料的套件" text={`${formatNumber(m.kitsWaiting)} 套`} detail={`${formatMetric(m.kitsKg, 'kg')}；已在待发清单里预订 ${formatMetric(m.reservedKg.panel + m.reservedKg.radiator + m.reservedKg.structure, 'kg')} 物料`} tone={m.kitsWaiting > 0 ? 'warn' : 'default'} />
+        <ValueRow label="等物料的套件" text={`${formatNumber(m.kitsWaiting)} 套`} detail={`${m.depotSpsKits > 0 ? `含 SPS 套件 ${formatNumber(m.depotSpsKits)} 件；` : ''}${formatMetric(m.kitsKg, 'kg')}；已在待发清单里预订 ${formatMetric(m.reservedKg.panel + m.reservedKg.radiator + m.reservedKg.structure, 'kg')} 物料`} tone={m.kitsWaiting > 0 ? 'warn' : 'default'} />
         <ValueRow label="已丢弃的物料" text={formatMetric(m.scrappedKg, 'kg')} tone={m.scrappedKg > 0 ? 'warn' : 'muted'} detail="仓满了当天丢掉的；在涨说明月面产线造得比卫星装得快" />
       </ValueList>
       {m.scrappedKg > 0 && <Hint>物料仓在丢弃物料：月面产出超过了在轨装配的速度。先别急着再扩月壤产线，多造套件或多发地球件。</Hint>}
       <ValueList label="待发清单与月面装配的卫星">
-        <ValueRow label="待发清单" text={`整星 ${formatNumber(m.manifestWhole)} 颗 · 套件 ${formatNumber(m.manifestKits)} 套`} detail="套件先排队装载" />
+        <ValueRow label="待发清单" text={`整星 ${formatNumber(m.manifestWhole)} 颗 · 计算套件 ${formatNumber(m.manifestKits)} 套${m.manifestSpsKits > 0 ? ` · SPS 套件 ${formatNumber(m.manifestSpsKits)} 件` : ''}`} detail="套件先排队装载" />
         <ValueRow label="月面装配的卫星" text={`${formatNumber(m.moon.satellites)} 颗`} detail={`有效功率 ${formatPower(m.moon.effectiveW)} · 其中月面物料 ${formatMetric(m.moon.moonKg, 'kg')}`} />
         <ValueRow label="整星比功率" text={`${formatNumber(m.moon.specificPowerWPerKg)} W/kg`} detail="按整星质量（含月面物料）" />
         <ValueRow label="按地球发射质量的比功率" text={`${formatNumber(m.moon.earthSpecificPowerWPerKg)} W/kg`} detail="只算从地球发射的那部分" />

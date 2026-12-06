@@ -14,6 +14,7 @@ import { DraftSlider, Hint, ShareSliders } from './controls';
 import { formatDays, formatGrokGap, formatMetric } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 import { MoonAssemblyCard, OrbitCard, TerafabCard } from './OrbitPanel';
+import { SpsCard } from './SpsPanel';
 
 /** 年产滑杆：产线能力的这么多倍为上限（可以先定高于现有产线的目标），至少到这么多颗，步长。 */
 const PROD_SLIDER_HEADROOM = 1.5;
@@ -48,6 +49,12 @@ function SatSpecRows({ d }: { d: SatDesignView }) {
   );
 }
 
+/** 待发射清单的说法：算力卫星（含计算套件）与 SPS 套件分开写（它们走同一条清单、同一份运力）。 */
+function waitingText(v: BuildTabView): string {
+  const sats = v.manifestCount - v.manifestSpsCount;
+  return v.manifestSpsCount > 0 ? `待发射 ${formatNumber(sats)} 颗算力卫星 + ${formatNumber(v.manifestSpsCount)} 件 SPS 套件` : `待发射 ${formatNumber(sats)} 颗`;
+}
+
 function SatelliteCard({ v }: { v: BuildTabView }) {
   const s = gameStore.state;
   if (!s) return null;
@@ -78,7 +85,7 @@ function SatelliteCard({ v }: { v: BuildTabView }) {
       {v.chips.orbitalStarved && <Hint>在轨的芯片份额是 0：卫星产线领不到芯片，一颗也造不出来。到下面「芯片」里给在轨分一些。</Hint>}
       {v.launchShareZero && v.lineCapacityPerYear > 0 && <Hint>算力卫星的运力份额是 0：造好的星会一直等在地面。到发射页签调运力份额。</Hint>}
       <ValueList label="在轨机队">
-        <ValueRow label="在轨卫星" text={`${formatNumber(v.fleet.satellites)} 颗`} detail={`待发射 ${formatNumber(v.manifestCount)} 颗`} />
+        <ValueRow label="在轨卫星" text={`${formatNumber(v.fleet.satellites)} 颗`} detail={waitingText(v)} />
         <ValueRow label="在轨有效功率" text={formatPower(v.fleet.effectiveW)} detail={`发电 ${formatPower(v.fleet.powerW)} · 散热 ${formatPower(v.fleet.heatW)} · 芯片 ${formatPower(v.fleet.chipW)}`} />
         <ValueRow label="在轨算力" text={formatFlops(v.fleet.flops)} />
       </ValueList>
@@ -226,6 +233,7 @@ export function BuildTab() {
       <SatelliteCard v={v} />
       <OrbitCard o={v.orbit} />
       <MoonAssemblyCard m={v.orbit.moonAssembly} phase={v.phase} />
+      <SpsCard v={v.sps} />
       <ChipsCard v={v} />
       <TerafabCard v={v} />
       <ComputeCard v={v} />
