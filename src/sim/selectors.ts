@@ -565,6 +565,8 @@ const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
   orbitalRefueling: '解锁在轨加注演示（两次不带载荷的飞行）。阶段一门槛要 1 次。',
   launchPad: '多一座 Starship 发射台：年发射能力增加（每座台另有 FAA 年度上限）。',
   satelliteLine: '算力卫星产线：规模是每年能造多少颗。造星还要芯片（建造页签里给在轨分芯片）。',
+  starshipV3: '把 Starship 单次运力升到 200 吨（Google Suncatcher 论文采用的目标，设定值）。阶段二起可立项。',
+  launchSiteExpansion: '发射场环评扩容：把年上限最低的一座台的年上限乘 1.5；做过扩容的台在“一天多次发射”节点解锁后可升到每年 200 次。阶段二起可立项，可重复。',
   terafab: '自建晶圆厂：完工后每年自产芯片，成本约为外购价的一半，不占外购配额。Tesla 与 SpaceX 各出一半。',
 };
 

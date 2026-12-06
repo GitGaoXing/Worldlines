@@ -49,7 +49,7 @@ export type ProjectAction =
   | { type: 'cancelProject'; projectId: string }
   | { type: 'commitProject'; projectId: string; dueDay: number };
 
-export type LaunchAction = { type: 'setLaunchPlan'; starshipFlightsPerYear: number; manifest: { orbitalCompute: number; starlink: number } };
+export type LaunchAction = { type: 'setLaunchPlan'; starshipFlightsPerYear: number; manifest: { orbitalCompute: number; starlink: number; /** M4-E：地月货运份额；不传 = 保持原值 */ lunarCargo?: number } };
 
 export type OrbitalAction =
   | { type: 'setSatelliteDesign'; panelShare: number; radiatorShare: number; computeShare: number }
@@ -163,7 +163,9 @@ export function validateShape(a: unknown): ActionResult | null {
     case 'setLaunchPlan': {
       const m = x.manifest as Record<string, unknown> | undefined;
       if (!isNonNeg(x.starshipFlightsPerYear)) return fail('invalid', '年发射次数不能为负');
-      if (!m || !isShare(m.orbitalCompute) || !isShare(m.starlink)) return fail('invalid', '载荷份额必须在 0–100% 之间');
+      if (!m || !isShare(m.orbitalCompute) || !isShare(m.starlink) || (m.lunarCargo !== undefined && !isShare(m.lunarCargo))) {
+        return fail('invalid', '载荷份额必须在 0–100% 之间');
+      }
       return null;
     }
     case 'setSatelliteDesign':

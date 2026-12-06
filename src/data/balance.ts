@@ -157,7 +157,9 @@ export type ProjectTemplateId =
   | 'orbitalRefueling'   // 在轨加注（一次性）
   | 'launchPad'          // 新增 Starship 发射台（一次性，可重复）
   | 'satelliteLine'      // 算力卫星产线（size = 年产颗数）
-  | 'terafab';           // Terafab 一期（建设期读 START.tesla.terafabBuildMonths）
+  | 'terafab'            // Terafab 一期（建设期读 START.tesla.terafabBuildMonths）
+  | 'starshipV3'         // M4-E：Starship V3 运力升到 200 吨（一次性，阶段二起）
+  | 'launchSiteExpansion'; // M4-E：发射场环评扩容（可重复，阶段二起；size 不起作用）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -193,6 +195,9 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 300, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
   satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2e6, repeatable: true, unit: 'starlink', expensed: false },
   terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'projects', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab', expensed: false },
+  // M4-E：设定值，待核：见 M4 研究清单 R-2（V3/V4 运力没有一手目标，M4_DATA.json 第 12 项；200 吨取自 START.spacex.starshipPayloadTarget）
+  starshipV3: { label: 'Starship V3（200 吨运力）', slip: 'mature', costLine: 'projects', plannedDays: 365, costUsd: 3e9, costPerSize: null, repeatable: false, unit: 'launch', minPhase: 2, expensed: true }, // M4-E
+  launchSiteExpansion: { label: '发射场环评扩容', slip: 'mature', costLine: 'projects', plannedDays: 240, costUsd: 1e9, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 2, expensed: false }, // M4-E
 };
 
 /**
@@ -342,7 +347,7 @@ export const CAPITAL_ALLOCATION_START = { launch: 0.2, ground: 0.25, orbital: 0.
 /** 开局时新芯片在地面与在轨之间的分配份额（AI1 首飞前全给地面）。 */
 export const CHIP_SPLIT_START = { ground: 1, orbital: 0 } as const;
 /** 开局时 Starship 运力在算力卫星与 Starlink 之间的份额。 */
-export const LAUNCH_MANIFEST_START = { orbitalCompute: 0, starlink: 1 } as const;
+export const LAUNCH_MANIFEST_START = { orbitalCompute: 0, starlink: 1, lunarCargo: 0 } as const;
 /** 开局时 Neuralink 等级（PLAN：1 级“意念操控”已在人体实现）。 */
 export const NEURALINK_START_LEVEL = 1;
 /** 资金压力的平滑时间常数，天。 */
@@ -865,6 +870,16 @@ export const OPTIMUS_FIRST_UNIT_COST_USD = 1e5;
 // ---- M4-E：发射扩张（launch.ts）----
 // 归实现包 E（Starship 200 吨运力、发射台年上限档、环评扩容项目、地月货运）。
 // 放：PAD_ANNUAL_CAP_*（一天多次发射的上限档，调度方 R-2：项目 + 节点双解锁）、LAUNCH_SITE_EXPANSION_MUL、POLICY_MAX_CONCURRENT_PADS_LATE 等。
+
+/**
+ * 一天多次档的发射台年上限，次/年（≈ 每 1.8 天一次）。设定值；FAA 现值 25 / 44 仍在 START 不动。
+ * 只有“做过环评扩容的台”且 multiDailyLaunch 节点解锁（techUnlocked 'padCapMultiDaily'）时才升到这个数（调度方 R-2 双解锁）。
+ */
+export const PAD_ANNUAL_CAP_MULTIDAILY = 200;
+/** 一次环评扩容把一个发射台的年上限乘多少（设定值）。 */
+export const LAUNCH_SITE_EXPANSION_MUL = 1.5;
+/** 阶段 ≥ 2 默认策略同时在建的发射台数上限（给包 I 用；本包不改 policy.ts）。设定值，对应设计第 11 节“14 台”量级。 */
+export const POLICY_MAX_CONCURRENT_PADS_LATE = 6;
 
 /**
  * 地月货运：一次送到月面要几次 Starship 飞行（含在轨加注），launch.cislunarMultiplier 的初值（越小越好；deepSpaceTug 节点改善）。

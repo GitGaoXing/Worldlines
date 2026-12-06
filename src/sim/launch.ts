@@ -30,13 +30,23 @@
 //
 // 【M4 地基新增的字段】（M4 实现包 E 接上；地基只给初值，阶段一逐位不变）
 // - PayloadKg.lunarCargo（地月货运，today / cum 里恒为 0）；payloadClassKg（各类别的单次运力）；cislunarMultiplier（地月一次几架次）。
-// - starship.padAnnualCap：每个台的年上限（初值 FAA 上限，新台启用时追加）。能力仍按 padFaaCap 算，E 包改成读它。
-// - 发射计划（manifest 份额）没有加地月货运的份额：怎么给月面分运力由 E 包定（见地基报告）。
+// - starship.padAnnualCap：每个台的年上限（初值 FAA 上限，新台启用时追加）。
+//
+// 【M4-E 发射扩张】
+// - 年发射能力读 padAnnualCap（padCapAt）：环评扩容项目（launchSiteExpansion）完工时把“当前年上限最低的台”（并列取序号小的）乘
+//   LAUNCH_SITE_EXPANSION_MUL；做过扩容的台（padAnnualCap[i] > FAA 上限）在 multiDailyLaunch 节点解锁（techUnlocked 'padCapMultiDaily'）
+//   之后，有效上限升到 PAD_ANNUAL_CAP_MULTIDAILY（R-2 双解锁；有效上限每天现算，不写回 padAnnualCap，不另存标志）。
+// - 项目 starshipV3 完工：starship.payloadKg = START.spacex.starshipPayloadTarget（200 吨）。阶段 ≥ 2 起每天把 payloadClassKg 的两类
+//   都同步成当前 payloadKg（地月货运用同一型号的飞船，单次运力 = payloadKg；阶段一保持地基初值，逐位不变）。
+// - 地月货运：发射计划 manifest.lunarCargo 是每次飞行运力里分给月面的份额。每次飞行分到的运力 = payloadKg × 份额，除以
+//   cislunarMultiplier（= LUNAR_CARGO_FLIGHTS_PER_DELIVERY × techEffect('cislunarMultiplier')，一次送到月面要几架次）后记进
+//   today / cum.deliveredKg.lunarCargo（送到月面的 kg）；失败的同口径记 lostKg.lunarCargo。lunarCargo 不进 orbitalCompute 的质量账。
 
 import {
   ANOMALY_EXPEDITE_COST_FLIGHTS, ANOMALY_EXPEDITE_RISK_MULT, ANOMALY_EXPEDITE_STANDDOWN_FACTOR,
   ANOMALY_OVERHAUL_LEARNING_FLIGHTS, ANOMALY_OVERHAUL_STANDDOWN_FACTOR, ANOMALY_RISK_FLIGHTS, DAYS_PER_YEAR,
-  LAUNCH_BACKLOG_CLEAR_DAYS, LAUNCH_MANIFEST_START, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PAD_TURNAROUND_DAYS_REUSE, PHASE1_SHIP_REFLIGHTS,
+  LAUNCH_BACKLOG_CLEAR_DAYS, LAUNCH_MANIFEST_START, LAUNCH_SITE_EXPANSION_MUL, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PAD_ANNUAL_CAP_MULTIDAILY,
+  PAD_TURNAROUND_DAYS_REUSE, PHASE1_SHIP_REFLIGHTS,
   REFUEL_MISSION_FLIGHTS, STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_FAILURE_HALF_FLIGHTS, STARSHIP_FAILURE_P0,
   STARSHIP_MAX_FLIGHTS, STARSHIP_SPARE_VEHICLES, STARSHIP_STAND_DOWN_DAYS, STARSHIP_START_BOOSTERS, STARSHIP_START_SHIPS,
   STARSHIP_VEHICLE_TURNAROUND_DAYS,
@@ -49,7 +59,7 @@ import { formatUsdZh, trySpendExact } from './economy';
 import { logEvent, openDecision } from './events';
 import { formatGameDate } from './calendar';
 import { manifestKg } from './orbital';
-import { techEffect } from './tech';
+import { techEffect, techUnlocked } from './tech';
 import type { ActionResult, LaunchAction } from './actions';
 import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
@@ -116,8 +126,8 @@ export interface LaunchState {
     /** 内部成本，美元/kg（START）。 */
     costPerKg: number;
   };
-  /** 发射计划：Starship 运力在两类载荷之间的份额，之和为 1。 */
-  manifest: { orbitalCompute: number; starlink: number };
+  /** 发射计划：Starship 运力在三类载荷之间的份额，之和为 1（lunarCargo 是 M4-E 加的地月货运份额，阶段 ≥ 3 才能设成正数；类型上可选只是为了不逼旧测试改，缺省按 0 读，initLaunch 和迁移都写 0）。 */
+  manifest: { orbitalCompute: number; starlink: number; lunarCargo?: number };
   /** 发件箱：当天。 */
   today: { flights: number; deliveredKg: PayloadKg; lostKg: PayloadKg };
   /** 2027 年以来的累计。 */
@@ -303,11 +313,22 @@ export function padFaaCap(i: number): number {
   return i === 0 ? START.spacex.starshipFaaCapStarbase.value : START.spacex.starshipFaaCapLc39a.value;
 }
 
-/** 年发射能力上限（次/年）= Σ 每个台 min(364 / 周转, FAA 上限)。不含机队和停飞的限制。 */
+/**
+ * 第 i 个发射台现在的有效年上限（次/年）：读 padAnnualCap；做过环评扩容（padAnnualCap > FAA 上限）的台在
+ * multiDailyLaunch 节点解锁后升到 PAD_ANNUAL_CAP_MULTIDAILY（R-2 双解锁）。
+ */
+export function padCapAt(s: GameState, i: number): number {
+  const faa = padFaaCap(i);
+  const base = s.launch.starship.padAnnualCap[i] ?? faa;   // 台数被直接改过而没追加时，按 FAA 上限算
+  if (base > faa && base < PAD_ANNUAL_CAP_MULTIDAILY && techUnlocked(s, 'padCapMultiDaily')) return PAD_ANNUAL_CAP_MULTIDAILY;
+  return base;
+}
+
+/** 年发射能力上限（次/年）= Σ 每个台 min(364 / 周转, 该台的有效年上限)。不含机队和停飞的限制。 */
 export function starshipFlightsPerYearCap(s: GameState): number {
   const perPad = DAYS_PER_YEAR / padTurnaroundDays(s);
   let cap = 0;
-  for (let i = 0; i < s.launch.starship.pads; i++) { const f = padFaaCap(i); cap += perPad < f ? perPad : f; }
+  for (let i = 0; i < s.launch.starship.pads; i++) { const f = padCapAt(s, i); cap += perPad < f ? perPad : f; }
   return cap;
 }
 
@@ -423,9 +444,36 @@ function applyCompletions(s: GameState): void {
         st.padAnnualCap.push(padFaaCap(st.pads - 1));
         logEvent(s, 'launch', `第 ${st.pads} 个 Starship 发射台启用（FAA 年上限 ${padFaaCap(st.pads - 1)} 次）`, 'good');
         break;
+      case 'starshipV3': {
+        const target = START.spacex.starshipPayloadTarget.value;
+        if (target > st.payloadKg) {
+          st.payloadKg = target;
+          syncPayloadClasses(s);
+          logEvent(s, 'launch', `Starship V3 投入使用：单次运力升到 ${fmtTon(target)}`, 'good');
+        }
+        break;
+      }
+      case 'launchSiteExpansion': {
+        // 作用在当前年上限最低的台（并列取序号小的）：各台轮流扩容，不会把一个台堆到顶。
+        let best = 0;
+        for (let i = 1; i < st.padAnnualCap.length; i++) if (st.padAnnualCap[i] < st.padAnnualCap[best]) best = i;
+        if (st.padAnnualCap.length > 0) {
+          st.padAnnualCap[best] *= LAUNCH_SITE_EXPANSION_MUL;
+          logEvent(s, 'launch', `第 ${best + 1} 个发射台环评扩容：年上限升到 ${+st.padAnnualCap[best].toFixed(1)} 次`, 'good');
+        }
+        break;
+      }
       default: break;
     }
   }
+}
+
+/** 阶段 ≥ 2：各载荷类别的单次运力跟着 payloadKg（地月货运用同一型号飞船）。阶段一不动（保持地基初值）。 */
+function syncPayloadClasses(s: GameState): void {
+  if (s.phase.current < 2) return;
+  const L = s.launch;
+  L.payloadClassKg.orbitalCompute = L.starship.payloadKg;
+  L.payloadClassKg.lunarCargo = L.starship.payloadKg;
 }
 
 /** 机队维护：建成的转为可用；不够就开造（不分配内存，开造时除外）。 */
@@ -493,10 +541,14 @@ function openAnomalyDecision(s: GameState, ship: Vehicle, refuel: boolean, lostC
 function fly(s: GameState, ship: Vehicle, booster: Vehicle): boolean {
   const L = s.launch, st = L.starship;
   const refuel = st.refuelDemoPending;
-  let computeKg = 0, starlinkKg = 0;
+  let computeKg = 0, starlinkKg = 0, lunarKg = 0;
   if (!refuel) {
     computeKg = loadableComputeKg(s, st.payloadKg * L.manifest.orbitalCompute);
-    starlinkKg = st.payloadKg - computeKg;
+    // 地月货运：分到的运力 ÷ 架次倍数 = 送到月面的 kg（lunarCargo 缺省或 0 时不进这一支，阶段一逐位不变）。
+    const lc = L.manifest.lunarCargo ?? 0;
+    if (lc > 0) lunarKg = (L.payloadClassKg.lunarCargo * lc) / L.cislunarMultiplier;
+    starlinkKg = st.payloadKg - computeKg - (lc > 0 ? L.payloadClassKg.lunarCargo * lc : 0);
+    if (starlinkKg < 0) starlinkKg = 0;
   }
   const failed = chance(s.rng, 'launch', starshipFailureP(s));
   if (st.riskFlightsLeft > 0) { st.riskFlightsLeft--; if (st.riskFlightsLeft === 0) st.riskMult = 1; }
@@ -515,6 +567,7 @@ function fly(s: GameState, ship: Vehicle, booster: Vehicle): boolean {
     if (refuel) st.refuelMissionFlights = 0;
     L.today.lostKg.orbitalCompute += computeKg; L.today.lostKg.starlink += starlinkKg;
     L.cum.lostKg.orbitalCompute += computeKg; L.cum.lostKg.starlink += starlinkKg;
+    L.today.lostKg.lunarCargo += lunarKg; L.cum.lostKg.lunarCargo += lunarKg;
     st.standDownUntil = s.day + STARSHIP_STAND_DOWN_DAYS;
     st.nextFlightDay = st.standDownUntil;
     logEvent(s, 'launch', `Starship 飞行失败，飞船 ${ship.id} 损失${refuel ? '（加注演示）' : computeKg > 0 ? `，算力卫星 ${fmtTon(computeKg)} 随之损失` : ''}；停飞调查`, 'bad');
@@ -524,6 +577,7 @@ function fly(s: GameState, ship: Vehicle, booster: Vehicle): boolean {
 
   L.today.deliveredKg.orbitalCompute += computeKg; L.today.deliveredKg.starlink += starlinkKg;
   L.cum.deliveredKg.orbitalCompute += computeKg; L.cum.deliveredKg.starlink += starlinkKg;
+  L.today.deliveredKg.lunarCargo += lunarKg; L.cum.deliveredKg.lunarCargo += lunarKg;
   ship.flights++;
   if (st.reflightUnlocked) {
     const r = ship.flights - 1;
@@ -559,6 +613,9 @@ export function stepLaunch(s: GameState): void {
   clearPayload(t.deliveredKg);
   clearPayload(t.lostKg);
   applyCompletions(s);
+  // 地月一次送到月面要几架次（科技越好越小）；阶段 ≥ 2 起各类别运力跟着 payloadKg。
+  L.cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY * techEffect(s, 'cislunarMultiplier');
+  syncPayloadClasses(s);
 
   const cap = starshipFlightsPerYearCap(s);
   const rate = st.targetFlightsPerYear < cap ? st.targetFlightsPerYear : cap;
@@ -595,10 +652,13 @@ export function stepLaunch(s: GameState): void {
 
 /** 发射计划：写入计划年飞行次数和载荷份额（数值已由 actions.ts 做过形状校验）。 */
 export function handleLaunchAction(s: GameState, a: LaunchAction): ActionResult {
-  const sum = a.manifest.orbitalCompute + a.manifest.starlink;
+  // lunarCargo 不传 = 保持原值（现有调用方不用改）。
+  const lunar = a.manifest.lunarCargo ?? s.launch.manifest.lunarCargo ?? 0;
+  if (lunar > 0 && s.phase.current < 3) return { ok: false, code: 'blocked', message: '地月货运要到阶段三才能分配运力' };
+  const sum = a.manifest.orbitalCompute + a.manifest.starlink + lunar;
   if (Math.abs(sum - 1) > 1e-6) return { ok: false, code: 'invalid', message: '载荷份额之和必须是 100%' };
   s.launch.starship.targetFlightsPerYear = a.starshipFlightsPerYear;
-  s.launch.manifest = { orbitalCompute: a.manifest.orbitalCompute, starlink: a.manifest.starlink };
+  s.launch.manifest = { orbitalCompute: a.manifest.orbitalCompute, starlink: a.manifest.starlink, lunarCargo: lunar };
   return { ok: true };
 }
 

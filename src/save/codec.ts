@@ -266,6 +266,7 @@ function migrate4to5(o: Json): Json {
   const launchV5: Json = {
     ...launch,
     starship: { ...st, padAnnualCap },
+    manifest: { ...(launch.manifest as Json), lunarCargo: 0 },
     today: { ...today, deliveredKg: withLunar(today.deliveredKg), lostKg: withLunar(today.lostKg) },
     cum: { ...cum, deliveredKg: withLunar(cum.deliveredKg), lostKg: withLunar(cum.lostKg) },
     payloadClassKg: { orbitalCompute: st.payloadKg as number, lunarCargo: 0 },
