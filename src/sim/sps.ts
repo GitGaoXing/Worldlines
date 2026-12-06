@@ -3,7 +3,7 @@
 // 【所有权】state.orbital 的子对象 orbital.sps（与 orbital.ts 同一个切片、同一个写者：只由 stepOrbital 调进来，行动经 handleOrbitalAction）。
 // 单开一个文件是为了把 SPS 的规则放在一处；清单、物料仓、装配、质量链这些管线仍在 orbital.ts。
 // 读：phase.current；projects.completedToday（rectenna 完工）；ground.metrics.effectiveW（自家地面机房开局之后新增的用电）；
-// world.reading.aiPowerGW（世界 AI 用电：公开统计量，设计第 9 节，与 markets 读世界读数的惯例相同）；START（1978 参考系统、电费）。
+// markets.snapshot.aiPowerGW（世界 AI 用电：M4-M 起读季度市场快照，与 markets 同一个快照；设计第 9 节）；START（1978 参考系统、电费）。
 // 写：orbital.sps；在轨移除记进 orbital.cumRemovedKg / cumRemovedMoonKg（与算力卫星同一套质量链）、造套件记 orbital.cumBuiltKg；
 // 钱经 economy（造套件 trySpendExact 记 'orbitalCapex'，售电 earn）。
 //
@@ -368,7 +368,7 @@ export function stepSpsPower(s: GameState): void {
   const potential = dc * SPS_ETA_GRID;
   const extra = s.ground.metrics.effectiveW - START.spacex.computePower.value;
   const self = extra > 0 ? (potential < extra ? potential : extra) : 0;
-  const capW = s.world.reading.aiPowerGW * W_PER_GW * SPS_WORLD_AI_SHARE_MAX;
+  const capW = s.markets.snapshot.aiPowerGW * W_PER_GW * SPS_WORLD_AI_SHARE_MAX;   // M4-M：全球 AI 用电读季度市场快照
   const cap = capW > 0 ? capW : 0;
   const rest = potential - self;
   const sold = rest < cap ? rest : cap;

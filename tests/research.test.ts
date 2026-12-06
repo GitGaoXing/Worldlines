@@ -14,11 +14,15 @@ import { defaultPolicy } from '../src/sim/policy';
 import { findJsonHazard } from '../src/sim/invariants';
 import { LN10 } from '../src/data/priors';
 import { playerResearchMultiplier } from '../src/sim/research';
+import { snapshotFromReading } from '../src/sim/markets';
 
 const SEED = 99;
 const fresh = (): GameState => createInitialState(SEED, { worldLine: 'reference' });
 
-/** 只推进 research 和世界层（训练算力保持开局值）。 */
+/**
+ * 只推进 research 和世界层（训练算力保持开局值）。M4-M：面向玩家的前沿读数（差距、拆分、反超）读季度市场快照；这里只看研究的
+ * 动力学，让快照每天跟着真值走（不带冲击、不按季度），下面的断言照旧拿世界层的真值比。
+ */
 function runResearch(s: GameState, days: number): void {
   for (let i = 0; i < days; i++) {
     stepResearch(s);
@@ -29,6 +33,7 @@ function runResearch(s: GameState, days: number): void {
       s.world.reading = toReading(observeWorld(s.world.state, s.world.params), prevG);
     }
     s.day++;
+    s.markets.snapshot = snapshotFromReading(s.world.reading, s.day);
   }
 }
 

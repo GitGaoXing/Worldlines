@@ -82,10 +82,13 @@ function seedStock(s: GameState, n: number): void {
 const cat = (s: GameState, key: string) => s.markets.cats.find((m) => m.key === key)!;
 const catIndex = (key: string): number => CATS.findIndex((c) => c.key === key);
 
-/** 让玩家自己的 Grok 能做大部分认知类工作：认知四类的 c_j(G) 摆到 0.9，玩家追平前沿（不落后），加权可卖份额 = 0.9。 */
+/**
+ * 让玩家自己的 Grok 能做大部分认知类工作：认知四类的 c_j(G) 摆到 0.9，玩家追平前沿（不落后），加权可卖份额 = 0.9。
+ * M4-M：门槛（playerCognitiveShare）读季度市场快照，所以摆的是快照。
+ */
 function capableGrok(s: GameState): void {
-  for (let j = 0; j < N_CATS; j++) if (!CATS[j].phys) s.world.reading.capTarget[j] = 0.9;
-  s.grok.G = s.world.reading.G;
+  for (let j = 0; j < N_CATS; j++) if (!CATS[j].phys) s.markets.snapshot.capTarget[j] = 0.9;
+  s.grok.G = s.markets.snapshot.G;
 }
 
 describe('Optimus：产线与产量', () => {
@@ -512,7 +515,7 @@ describe('体力市场', () => {
     const m = cat(s, 'physUnstructured');
     expect(m.revenuePerYear).toBeGreaterThan(0);
     expect(m.revenuePerYear).toBe(Math.min(4e4 * OPTIMUS_REVENUE_PER_UNIT_YEAR, m.capPerYear));
-    expect(m.playerShare).toBe(s.world.reading.capTarget[catIndex('physUnstructured')]);
+    expect(m.playerShare).toBe(s.markets.snapshot.capTarget[catIndex('physUnstructured')]); // M4-M：读季度市场快照
     expect(rel((s.finance.books.today.otherRevenue - o0) * DAYS_PER_YEAR, m.revenuePerYear)).toBeLessThan(1e-9);
     checkInvariants(s);
 
@@ -545,8 +548,8 @@ describe('体力市场', () => {
     expect(cybercabCapacityPerYear(s)).toBe(2 * START.tesla.cybercabDesignCapacity.value);
     // 封顶：aHat × 倍数超过 1 时按 1 算（这里 0.5 × 3 → 1，对照 0.5 × 1）
     const j = catIndex('physStructured');
-    s.world.reading.aHat[j] = 0.5;
-    base.world.reading.aHat[j] = 0.5;
+    s.markets.snapshot.aHat[j] = 0.5;     // M4-M：体力上限读季度市场快照的 aHat
+    base.markets.snapshot.aHat[j] = 0.5;
     stepCompute(s); stepMarkets(s);
     stepCompute(base); stepMarkets(base);
     expect(rel(cat(s, 'physStructured').capPerYear, 2 * cat(base, 'physStructured').capPerYear)).toBeLessThan(1e-12);
@@ -575,7 +578,7 @@ describe('岗位交给 Grok', () => {
     expect(set(0.5).ok).toBe(true);
     expect(s.oversight.jobsToGrok).toEqual({ share: 0.5, appliedDay: 100 });
 
-    for (let j = 0; j < N_CATS; j++) if (!CATS[j].phys) s.world.reading.capTarget[j] = 0.1; // 门槛又不满足了
+    for (let j = 0; j < N_CATS; j++) if (!CATS[j].phys) s.markets.snapshot.capTarget[j] = 0.1; // 门槛又不满足了（M4-M：快照）
     s.day = 120;
     expect(set(0.2).ok).toBe(true); // 调低总是允许
     expect(s.oversight.jobsToGrok).toEqual({ share: 0.2, appliedDay: 120 });

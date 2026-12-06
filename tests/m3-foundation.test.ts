@@ -10,7 +10,7 @@ import { openDecision, makeRegulatoryDecision, makeWorldMilestoneDecision, type 
 import { makeForecastDecision, SIGNAL_KINDS, type ForecastQuestion } from '../src/sim/signals';
 import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, makeAlignmentIncidentDecision, oversightCapacity } from '../src/sim/oversight';
 import { techBonus, techEffect, techUnlocked, initTech, recomputeTechEffects } from '../src/sim/tech';
-import { initMarkets } from '../src/sim/markets';
+import { initMarkets, snapshotFromReading } from '../src/sim/markets';
 import { initOversight } from '../src/sim/oversight';
 import { initSignals } from '../src/sim/signals';
 import { padTurnaroundDays, starshipBaseFailureP } from '../src/sim/launch';
@@ -36,6 +36,13 @@ function started(seed = 3): GameState {
 /** 游戏日数 → 刚好够推进这么多天的离线毫秒数（多给半天，取整后正好是 days）。 */
 const msForDays = (days: number): number => ((days + 0.5) / BASE_DAYS_PER_MINUTE) * 60_000;
 
+/** 去掉 M4-M 的季度市场快照、冲击与 marketShock 流（5 → 6 迁移按设计重取，见用处）。 */
+function withoutMarketSnapshot(s: GameState): unknown {
+  const o = JSON.parse(json(s)) as Record<string, any>;
+  delete o.markets.snapshot; delete o.markets.shock; delete o.markets.shockVar; delete o.rng.marketShock;
+  return o;
+}
+
 function initCtx(s: GameState): InitContext {
   return { rng: s.rng, params: s.world.params, reading: s.world.reading };
 }
@@ -44,7 +51,7 @@ describe('M3 地基：新切片与桩', () => {
   it('开局有四个新切片，初值是中性的，状态是纯 JSON', () => {
     const s = createInitialState(1);
     expect(s.schema).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(5); // M4 地基升到 5（新切片 optimus、lunar），4 → 5 的迁移见 tests/m4-foundation.test.ts
+    expect(SCHEMA_VERSION).toBe(6); // M4 地基升到 5（新切片 optimus、lunar），4 → 5 的迁移见 tests/m4-foundation.test.ts；M4-M 升到 6（季度市场快照），5 → 6 见 tests/m4-m.test.ts
     expect(s.markets.cats.map((m) => m.revenuePerYear)).toEqual([0, 0, 0, 0, 0, 0]);
     for (const k of TECH_EFFECT_KEYS) expect(techEffect(s, k)).toBe(1);
     for (const k of TECH_BONUS_KEYS) expect(techBonus(s, k)).toBe(0);
@@ -157,6 +164,7 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     delete o.markets; delete o.tech; delete o.oversight; delete o.signals;
     o.grok.tree = {};
     delete o.rng.tech; delete o.rng.oversight;
+    delete o.rng.marketShock; // M4-M 的流（第 6 版才有；markets 整个删了，快照与冲击也跟着没了）
     for (const k of ['gwpUsdPerYear', 'gwpGrowthPerYear', 'robotStock', 'robotProductionPerYear', 'spacePowerW']) delete o.world.reading[k];
     return JSON.stringify({ format: SAVE_FORMAT, schema: 3, state: o });
   }
@@ -167,7 +175,13 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.migratedFrom).toBe(3);
-      expect(r.state).toEqual(s);
+      // M4-M：5 → 6 迁移按设计给季度市场快照取迁移时的真值、冲击与其方差全为 0、marketShock 流取派生种子；新开局的冲击是从这条流抽的。
+      // 这几处另比（5 → 6 的专门测试在 tests/m4-m.test.ts），其余逐键相同。
+      expect(withoutMarketSnapshot(r.state)).toEqual(withoutMarketSnapshot(s));
+      expect(r.state.markets.shock.every((z) => z === 0)).toBe(true);
+      expect(r.state.markets.shockVar.every((v) => v === 0)).toBe(true);
+      expect(r.state.markets.snapshot).toEqual(snapshotFromReading(s.world.reading, s.day));
+      expect(r.state.rng.marketShock).toBe(deriveStreamSeed(5, 'marketShock'));
     }
   });
 
@@ -182,6 +196,12 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const a = r.state, b = cloneState(s);
+    // M4-M：5 → 6 迁移把季度市场快照重取为存档那天的真值、冲击与其方差归零、marketShock 流取派生种子（按设计）；没存过档的那一局
+    // 在同一天照样换成这几样，其余照旧逐位比（比的是 3 → 4 → 5 的迁移）。
+    b.markets.snapshot = JSON.parse(JSON.stringify(a.markets.snapshot)) as GameState['markets']['snapshot'];
+    b.markets.shock = a.markets.shock.slice();
+    b.markets.shockVar = a.markets.shockVar.slice();
+    b.rng.marketShock = a.rng.marketShock;
     advance(a, 120, { policy: defaultPolicy });
     advance(b, 120, { policy: defaultPolicy });
     expect(a.day).toBe(b.day);

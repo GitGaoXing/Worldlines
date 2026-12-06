@@ -10,7 +10,7 @@ import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
 import { checkInvariants } from '../src/sim/invariants';
 import { serveRevenueStartPerYear, servePriceFactor, stepCompute } from '../src/sim/compute';
-import { initMarkets, marketCalibration, physicalSalesCapacity, stepMarkets, wageBillPerYear } from '../src/sim/markets';
+import { initMarkets, marketCalibration, physicalSalesCapacity, snapshotFromReading, stepMarkets, wageBillPerYear } from '../src/sim/markets';
 import { cloneWorldState, observeWorld } from '../src/sim/world';
 
 const json = (s: GameState): string => JSON.stringify(s);
@@ -62,7 +62,7 @@ describe('上限公式', () => {
     const { priceShare } = marketCalibration();
     const pf = servePriceFactor(s);
     for (let j = 0; j < N_CATS; j++) {
-      const want = wageBillPerYear(s, j) * s.world.reading.aHat[j] * priceShare * pf;
+      const want = wageBillPerYear(s, j) * s.markets.snapshot.aHat[j] * priceShare * pf;   // M4-M：aHat 读季度市场快照
       expect(rel(s.markets.cats[j].capPerYear, want), CATS[j].key).toBeLessThan(1e-12);
     }
   });
@@ -72,7 +72,7 @@ describe('上限公式', () => {
     expect(priceShare).toBeGreaterThan(0.2);
     expect(priceShare).toBeLessThan(0.4);
     const s = started(3);
-    s.world.reading.aHat = CATS.map((c) => c.done0);
+    s.markets.snapshot.aHat = CATS.map((c) => c.done0);   // M4-M：上限读季度市场快照的 aHat
     computeAndMarkets(s);
     expect(rel(s.markets.totalDemandPerYear, SERVE_DEMAND_HEADROOM_START * REV0)).toBeLessThan(1e-12);
   });
@@ -92,7 +92,8 @@ describe('开局收入与 M2 一致', () => {
     expect(rel(sv.marketCapPerYear, m2Cap)).toBeLessThan(0.01);
   });
 
-  it('开局与世界线无关：可卖份额、服务收入逐位相同，上限只差一周的部署（< 2%）', () => {
+  // M4-M：开局快照里的 aHat 是“开局读数（已按世界线走了一周）的进展 × 部署冲击因子”，种子不同冲击也不同，所以上限的差从 < 2% 放到 < 5%。
+  it('开局与世界线无关：可卖份额、服务收入逐位相同，上限只差一周的部署（带部署冲击，< 5%）', () => {
     const lines = [started(1), started(1, 'sampled'), started(2, 'sampled')].map(computeAndMarkets);
     const gAgi = lines.map((s) => s.world.params.G_AGI);
     expect(Math.max(...gAgi) - Math.min(...gAgi)).toBeGreaterThan(5);   // 种子 1、2 的 G_AGI 约 1.4 与 9.1
@@ -100,13 +101,14 @@ describe('开局收入与 M2 一致', () => {
     for (const b of lines) {
       expect(b.markets.cats.map((m) => m.playerShare)).toEqual(a.markets.cats.map((m) => m.playerShare));
       expect(b.compute.serve.revenuePerYear).toBe(a.compute.serve.revenuePerYear);
-      for (let j = 0; j < N_CATS; j++) expect(rel(b.markets.cats[j].capPerYear, a.markets.cats[j].capPerYear)).toBeLessThan(0.02);
+      for (let j = 0; j < N_CATS; j++) expect(rel(b.markets.cats[j].capPerYear, a.markets.cats[j].capPerYear)).toBeLessThan(0.05);
     }
   });
 });
 
 describe('落后的代价', () => {
-  it('参考世界线：可卖份额就是世界层的 c_j 按已发布版本的 G 取值（开局和一年后都是）', () => {
+  it('参考世界线：快照不带冲击时（= 真值），可卖份额就是世界层的 c_j 按已发布版本的 G 取值（开局和一年后都是）', () => {
+    // M4-M：可卖份额按季度市场快照算。开局的快照就是开局读数（份额的进展为 0、前沿冲击从 0 起）；一年后把快照换成当天的真值再比。
     const s = started(4);
     computeAndMarkets(s);
     const check = (): void => {
@@ -116,6 +118,7 @@ describe('落后的代价', () => {
     check();
     expect(s.grok.Grel).toBeCloseTo(-START.spacex.grokGapToFrontier.value, 12);
     advance(s, 364, { policy: defaultPolicy });
+    s.markets.snapshot = snapshotFromReading(s.world.reading, s.day);
     computeAndMarkets(s);
     expect(s.grok.Grel).toBeGreaterThan(-1);
     expect(s.world.reading.G - s.grok.Grel).toBeGreaterThan(0.5);
@@ -140,19 +143,19 @@ describe('落后的代价', () => {
     let prev: number[] = COG.map(() => 0);
     for (const behind of [2.5, 1.3, 0.6, 0.2]) {
       const s = cloneState(base);
-      s.grok.Grel = s.world.reading.G - behind;
+      s.grok.Grel = s.markets.snapshot.G - behind;   // M4-M：落后量级按季度市场快照里的前沿算（开局快照 = 开局读数）
       computeAndMarkets(s);
       const now = COG.map((j) => s.markets.cats[j].playerShare);
       for (let i = 0; i < COG.length; i++) expect(now[i], CATS[COG[i]].key).toBeGreaterThan(prev[i]);
       prev = now;
     }
     const s = cloneState(base);
-    s.grok.Grel = s.grok.G = s.world.reading.G + 0.3;
+    s.grok.Grel = s.grok.G = s.markets.snapshot.G + 0.3;
     computeAndMarkets(s);
     expect(servePriceFactor(s)).toBe(1);
     for (const j of COG) {
       const m = s.markets.cats[j];
-      expect(rel(m.playerShare, s.world.reading.capTarget[j])).toBeLessThan(1e-12);
+      expect(rel(m.playerShare, s.markets.snapshot.capTarget[j])).toBeLessThan(1e-12);
       expect(rel(m.demandPerYear, m.capPerYear)).toBeLessThan(1e-12);
     }
   });
@@ -212,8 +215,9 @@ describe('体力两类', () => {
 
 describe('不变量与确定性', () => {
   it('两年（默认策略，一条会出现需求不足的抽样世界线）：每天不变量成立，收入不超过上限；同种子两次逐位相同', () => {
+    // M4-M：市场按季度快照算以后，原来的种子 14 两年里不再出现需求不足；种子 31（G_AGI ≈ 10 的慢世界线）第 91 天起出现，共约 280 天。
     const run = (): { s: GameState; bound: number } => {
-      const s = started(14, 'sampled');
+      const s = started(31, 'sampled');
       let bound = 0;
       for (let d = 0; d < 728; d++) {
         advance(s, 1, { policy: defaultPolicy, ctx: { checkInvariants: true } });
@@ -227,11 +231,13 @@ describe('不变量与确定性', () => {
     expect(json(a.s)).toBe(json(b.s));
   });
 
-  it('切片没有记忆：把市场切片换成初值再步进，结果与原来逐位相同', () => {
+  it('切片没有记忆（季度快照与冲击除外）：把其余字段换成初值再步进，结果与原来逐位相同', () => {
+    // M4-M：snapshot、shock、shockVar 是季度之间的记忆（AR(1)），原样留着；initMarkets 会从 marketShock 流抽开局冲击，所以给它一份流的拷贝。
     const s = started(10, 'sampled');
     advance(s, 200, { policy: defaultPolicy });
     const a = cloneState(s), b = cloneState(s);
-    b.markets = initMarkets({ rng: b.rng, params: b.world.params, reading: b.world.reading });
+    const init = initMarkets({ rng: { ...b.rng }, params: b.world.params, reading: b.world.reading });
+    b.markets = { ...init, snapshot: b.markets.snapshot, shock: b.markets.shock, shockVar: b.markets.shockVar };
     stepMarkets(a);
     stepMarkets(b);
     expect(json(a)).toBe(json(b));

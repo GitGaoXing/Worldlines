@@ -245,7 +245,7 @@ describe('套件 → 装配 → 发电 → 送电 → 售电（直接推进在�
     stepProjects(s);
     const kg = deliverAll(s);
     s.ground.metrics.effectiveW = START.spacex.computePower.value + 5e7;
-    s.world.reading.aiPowerGW = 0.4;
+    s.markets.snapshot.aiPowerGW = 0.4; // M4-M：售电上限读季度市场快照
     const rev0 = s.finance.books.year.otherRevenue;
     orbitalDay(s);
     const sp = s.orbital.sps;
@@ -285,7 +285,7 @@ describe('套件 → 装配 → 发电 → 送电 → 售电（直接推进在�
     expect([t.orbital.sps.metrics.rectennaDcW, t.orbital.sps.metrics.deliveredW, t.orbital.sps.metrics.revenueUsdPerYear]).toEqual([0, 0, 0]);
     expect(t.orbital.sps.metrics.generationW).toBe(m.generationW);
     const u = cloneState(s);
-    u.world.reading.aiPowerGW = 0;
+    u.markets.snapshot.aiPowerGW = 0;
     stepSpsPower(u);
     expect(u.orbital.sps.metrics.soldW).toBe(0);
     expect(near(u.orbital.sps.metrics.selfUseW, 5e7)).toBe(true);
@@ -585,7 +585,7 @@ describe('存档与不变量', () => {
   it('第 12 组能抓住的错：发电读数、波束、整流天线、自用 + 售出、需求上限、收入、建造进度、GEO 容量、清单里装配好的 SPS、阶段三之前不在初值', () => {
     const base = rig();
     base.orbital.sps.rectennaW = 1e8;
-    base.world.reading.aiPowerGW = 0.2;
+    base.markets.snapshot.aiPowerGW = 0.2; // M4-M：售电上限读季度市场快照
     withSps(base, 3);
     base.day = 1;
     checkInvariants(base);

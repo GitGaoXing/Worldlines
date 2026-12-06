@@ -2307,8 +2307,23 @@ export interface SignalReadingView {
   values: SignalValueView[];
 }
 
+/**
+ * （M4-M）季度市场数据的日期。世界页签的市场（上限、能卖进去的、可卖份额、收入）与前沿差距都来自这份季度快照：每季度更新一次，
+ * 围绕世界线的趋势波动，整季度不变（markets.ts 文件头【季度市场快照】）。
+ */
+export interface MarketDataView {
+  /** 数据所属的游戏日（季度更新的 = 新季度的第一天；开局 = 0；旧存档迁移来的 = 迁移那天）与日期。 */
+  asOfDay: number;
+  asOfDateText: string;
+  /** 下次更新：从这一天起看到新一季的数（= 快照更新日的第二天，新季度的第一天）与日期。 */
+  nextUpdateDay: number;
+  nextUpdateDateText: string;
+}
+
 export interface WorldTabView {
   frontier: GrokPositionView;
+  /** （M4-M）市场与前沿读数所属的季度快照的日期。 */
+  marketData: MarketDataView;
   /** 六个市场，顺序同 priors.CATS（认知四类在前）。 */
   markets: MarketView[];
   /** 六类收入合计；认知四类需求合计；服务算力能挣的钱（不考虑需求），美元/年。 */
@@ -2344,8 +2359,10 @@ export function selectWorldTab(s: GameState): WorldTabView {
       values: SIGNAL_KINDS.map((k) => ({ kind: k, label: SIGNAL_LABELS[k].label, unit: SIGNAL_LABELS[k].unit, value: r.values[k] })),
     });
   }
+  const snap = mk.snapshot, next = snap.nextDay + 1;
   return {
     frontier: grokPosition(s), markets,
+    marketData: { asOfDay: snap.asOfDay, asOfDateText: formatGameDate(snap.asOfDay), nextUpdateDay: next, nextUpdateDateText: formatGameDate(next) },
     revenuePerYear: mk.totalRevenuePerYear, cognitiveDemandPerYear: mk.totalDemandPerYear, serveCapacityPerYear: mk.serveCapacityPerYear,
     serveLimitedBy: mk.serveCapacityPerYear < mk.totalDemandPerYear ? 'compute' : 'demand',
     readings, readingCount: rs.length, noiseMultiplier: signalNoiseMultiplier(s),

@@ -182,8 +182,8 @@ describe('地面机房', () => {
     expect(wait).toBeLessThan(med * GRID_QUEUE_SPREAD[1] * DAYS_PER_YEAR * 3);
     // 日志里不出现接通日
     expect(s.events.log.some((e) => e.text.includes(String(site.gridReadyDay)))).toBe(false);
-    // 同一个随机流状态，电力封顶时排队 × 系数
-    a.world.reading.powerCapBinds = true;
+    // 同一个随机流状态，电力封顶时排队 × 系数（M4-M：并网排队读季度市场快照里的电力封顶）
+    a.markets.snapshot.powerCapBinds = true;
     completeProject(a, 'groundDataCenter', 5e8, 'grid');
     stepGround(a);
     const siteA = a.ground.sites[a.ground.sites.length - 1];

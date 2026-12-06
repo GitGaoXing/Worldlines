@@ -308,7 +308,8 @@ describe('世界页签：市场与前沿', () => {
     expect(v.markets.map((m) => m.phys)).toEqual(CATS.map((c) => c.phys));
     expect(v.revenuePerYear).toBeCloseTo(s.markets.totalRevenuePerYear, 9);
     const sum = v.markets.reduce((a, m) => a + m.revenuePerYear, 0);
-    expect(sum).toBeCloseTo(v.revenuePerYear, 6);
+    // 相对误差（收入在 1e10 量级，按绝对 5e-7 比等于要求逐位相同，M4-M 的快照换了数以后差 1 ulp 就过不了）
+    expect(Math.abs(sum - v.revenuePerYear) / v.revenuePerYear).toBeLessThan(1e-12);
     for (const m of v.markets) {
       expect(m.capPerYear).toBeGreaterThanOrEqual(0);
       if (m.phys) {

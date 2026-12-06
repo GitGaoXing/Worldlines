@@ -89,7 +89,7 @@ export function SpsCard({ v }: { v: SpsView }) {
           detail={`容量 ${formatPower(p.rectennaCapW)}${p.rectennaCapW > 0 ? `（占地约 ${formatNumber(p.rectennaAreaKm2)} km²）` : ''}${p.rectennaBuilding > 0 ? ` · 另有 ${p.rectennaBuilding} 座在建` : ''}`} />
         <ValueRow label="送到地面" text={formatPower(p.deliveredW)} detail={`自用 ${formatPower(p.selfUseW)} + 售出 ${formatPower(p.soldW)}`} />
         <ValueRow label="自用（抵电费）" text={formatPower(p.selfUseW)} detail="抵自家地面机房开局之后新增的用电" />
-        <ValueRow label="售出" text={formatPower(p.soldW)} detail={`卖给世界的 AI 机房，需求上限 ${formatPower(p.demandCapW)}`} />
+        <ValueRow label="售出" text={formatPower(p.soldW)} detail={`卖给世界的 AI 机房，需求上限 ${formatPower(p.demandCapW)}（按季度市场数据里的世界 AI 用电）`} />
         <ValueRow label="弃电" text={formatPower(p.curtailedW)} tone={p.curtailedW > 0 ? 'warn' : 'muted'} detail="整流天线收得下、但自用和售出都用不掉的部分" />
         <ValueRow label="电价" text={`${formatUsd(p.priceUsdPerWYear)}/W/年`} detail="世界电费的一个折扣" />
         <ValueRow label="售电年收入" text={`${formatUsd(p.revenueUsdPerYear)}/年`} tone={p.revenueUsdPerYear > 0 ? 'good' : 'muted'} detail="按现在的售出量年化，记在「其他收入」里" />

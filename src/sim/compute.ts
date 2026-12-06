@@ -1,7 +1,10 @@
 // compute.ts — 算力合计与分配（合同租约 / 现货出租 / 跑服务 / 训练）、租约；Grok 服务收入的镜像（M3 起由 markets.ts 算）。
 //
 // 【所有权】切片 state.compute。读：ground.metrics、orbital.metrics、grok（servePriceFactor：已发布版本落后前沿的量级）、
-// world.reading（电力封顶、全球 AI 用电）、chips.flopsPerJ、events.isWinter。随机流：'lease'（要求维持高价时租户是否接受）。
+// markets.snapshot（M4-M：季度市场快照里的电力封顶、全球 AI 用电；不读 world.reading）、chips.flopsPerJ、events.isWinter（寒冬是公开事件）。
+// 随机流：'lease'（要求维持高价时租户是否接受）。
+// 【季度市场快照】（M4-M）stepCompute 第一件事调 markets.stepMarketSnapshot：每季度最后一天在这里（tick 8 的开头）更新快照，
+// 当天 tick 8 起的模块都读新快照，界面在季度翻页时一起变（markets.ts 文件头【季度市场快照】）。
 //
 // 【分配】总有效功率 = ground.metrics.effectiveW + orbital.metrics.effectiveW。合同租约先占（不超过总量）；
 // 剩下的按 alloc 的三个份额分：alloc.lease = 现货出租、alloc.serve = 跑 Grok 服务、alloc.train = 训练（之和为 1；键名沿用
@@ -48,6 +51,7 @@ import { formatGameDate, isoToDay } from './calendar';
 import { earn } from './economy';
 import { isWinter, logEvent } from './events';
 import { uniform } from './random';
+import { stepMarketSnapshot } from './markets';
 import { gapOOM, releasedBehindOOM } from './research';
 import type { ActionResult, ComputeAction } from './actions';
 import type { Decision, DecisionDraft } from './events';
@@ -177,15 +181,15 @@ export function activeLeasedW(c: ComputeState): number {
   return w;
 }
 
-/** 现货市场最多能吃下的玩家算力，W。 */
+/** 现货市场最多能吃下的玩家算力，W（全球 AI 用电读季度市场快照）。 */
 export function spotCapW(s: GameState): number {
-  return SPOT_MARKET_SHARE_OF_WORLD_AI_POWER * s.world.reading.aiPowerGW * W_PER_GW;
+  return SPOT_MARKET_SHARE_OF_WORLD_AI_POWER * s.markets.snapshot.aiPowerGW * W_PER_GW;
 }
 
-/** 当代芯片的现货单价（不含老芯片折价），美元/W/年。 */
+/** 当代芯片的现货单价（不含老芯片折价），美元/W/年（电力封顶读季度市场快照）。 */
 export function spotBaseUsdPerWYear(s: GameState): number {
   let k = SPOT_SCARCITY_BASE;
-  if (s.world.reading.powerCapBinds) k *= SPOT_SCARCITY_POWERCAP_FACTOR;
+  if (s.markets.snapshot.powerCapBinds) k *= SPOT_SCARCITY_POWERCAP_FACTOR;
   if (isWinter(s)) k *= SPOT_WINTER_FACTOR;
   return START.world.dataCenterTcoPerWattYear.value * k;
 }
@@ -325,6 +329,7 @@ function expireLease(s: GameState, l: Lease): void {
 /** 每日算力分配、租金（tick 顺序 8）。服务收入在紧随其后的 markets.stepMarkets（8b）。 */
 export function stepCompute(s: GameState): void {
   const c = s.compute;
+  stepMarketSnapshot(s);   // M4-M：季度最后一天更新季度市场快照（见文件头）
 
   // ---- 租约到期
   for (let i = 0; i < c.leases.length; i++) {

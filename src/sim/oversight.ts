@@ -54,7 +54,8 @@
 //   效果：staffCostFactor = 1 − share × JOBS_TO_GROK_SAVING_MAX，乘进 Tesla、SpaceX 经营成本里认知类人力那一份
 //   （economy.staffAdjustedOpex）；新立的常规类项目的 slip 乘 jobsToGrokSlipFactor = 1 − share × JOBS_TO_GROK_SLIP_GAIN（projects）。
 //   门槛（只管调高；调低、归零总是允许）：阶段二起，且玩家自己的 grok.G 下认知四类按工资加权的可卖份额 > JOBS_TO_GROK_MIN_COG_SHARE
-//   （markets.playerCognitiveShare，读公开的 capTarget，不读隐藏的 G_AGI）。
+//   （markets.playerCognitiveShare，读季度市场快照里的 c_j 与前沿 G——M4-M，与世界页签、认知市场同一个快照；不读隐藏的 G_AGI，
+//   也不读 world.reading 的真值）。
 //   share = 0 时以上全部不生效（不加占用、不乘成本、不改 slip、不多抽随机数），与没有这个设置逐位相同。
 // 【不许碰】别的切片；DELEGATION_DOMAINS 的成员（改要先和调度方商量）。
 
@@ -273,7 +274,7 @@ export function jobsToGrokSlots(s: GameState, share: number = s.oversight.jobsTo
 
 /**
  * 不能调高份额的原因（不带句号）；可以时为 null。阶段二起，且玩家自己的 grok.G 下认知四类按工资加权的可卖份额
- * （markets.playerCognitiveShare）> JOBS_TO_GROK_MIN_COG_SHARE。调低、归零不受它限制。
+ * （markets.playerCognitiveShare，读季度市场快照）> JOBS_TO_GROK_MIN_COG_SHARE。调低、归零不受它限制。
  */
 export function jobsToGrokBlockedReason(s: GameState): string | null {
   if (s.phase.current < 2) return '要到阶段二才能把岗位交给 Grok';

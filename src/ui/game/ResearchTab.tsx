@@ -247,7 +247,7 @@ function TreeCard({ v }: { v: ResearchTabView }) {
 
 function GrokCard({ g, day }: { g: GrokPositionView; day: number }) {
   return (
-    <Card title="Grok 相对前沿" subtitle="差距按有效算力的量级算（训练算力 × 软件效率），折成月数是按前沿现在的推进速度换的。" level={3}>
+    <Card title="Grok 相对前沿" subtitle="差距按有效算力的量级算（训练算力 × 软件效率）。前沿是季度市场数据（围绕趋势波动，每季度更新），折成月数按这一季前沿的推进速度换。" level={3}>
       <ValueList label="前沿位置">
         <ValueRow label="在训版本" text={formatGrokGap(g.gapOOM, g.gapMonths)}
           detail={`差距拆开：训练算力 ${formatSigned(g.computeGapOOM)} 个量级 · 软件效率 ${formatSigned(g.softwareGapOOM)} 个量级`}

@@ -3,7 +3,7 @@
 // 存档 = 信封 { format, schema, state }，JSON。导出字符串 = 存档 JSON 的 UTF-8 再 base64（便于复制粘贴）。
 // 读档时若 schema 比当前旧，按 MIGRATIONS 逐版升级；比当前新则拒绝（新版本的存档旧代码读不了）。
 // 改动 GameState 形状时：state.ts 的 SCHEMA_VERSION 加一，并在 MIGRATIONS 里加一条“从 n 到 n+1”的迁移；同时检查上一条迁移
-// 有没有调当前代码的 initX 或键表，有的话先把它冻结成写死的第 n 版形状（3 → 4 在 M4 地基冻结，见下）。
+// 有没有调当前代码的 initX 或键表，有的话先把它冻结成写死的第 n 版形状（3 → 4 在 M4 地基冻结，见下；4 → 5 的随机流键表在 M4-M 冻结）。
 
 import { SCHEMA_VERSION, type GameState, type InitContext, type WorldReading } from '../sim/state';
 import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
@@ -221,13 +221,14 @@ function migrate3to4(o: Json): Json {
  * - tech（M4-G 改）：补 preResearched = []（预研完成、还没生效的节点）、levels = {}（可重复节点的级数）；效果、加成、标志的缓存
  *   按当前节点表从 done 重算（sim/tech.techCacheFor，与新开局同一份代码；M4-G 改了一些节点的效果，旧缓存会过时。阶段一节点
  *   新加的效果——factoryDuty、cybercabMass、dexterousHand——在阶段一没有读点，所以阶段一照样逐位相同）。
- * 注意：和 M3 的 3 → 4 一样，这里调的是当前代码的 initOptimus / initLunar 和当前的键表，一波实现包改了这两个切片的初值或加了键，
- * 迁移自动跟上；到第 6 版若再改形状，要像上面的 3 → 4 一样把这里改成写死第 5 版的形状。
+ * 注意：和 M3 的 3 → 4 一样，这里调的是当前代码的 initOptimus / initLunar / initDepot / initGrowth / initSps / initMassDay、techCacheFor
+ * 和当前的键表。M4-M 升到第 6 版时只改了 markets 切片和随机流：随机流的键表在这里冻结成第 5 版的 V5_STREAM_IDS（第 6 版的 marketShock
+ * 由 5 → 6 补）；上面这些 initX 第 6 版没有改，照旧调当前代码——以后谁改了它们的形状，要先把这里对应的部分写死成第 5 版的值。
  */
 function migrate4to5(o: Json): Json {
   const seed = (o.seed as number) | 0;
   const rng = { ...(o.rng as Json) };
-  for (const id of STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
+  for (const id of V5_STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
   const world = o.world as Json;
   const ctx: InitContext = { rng: rng as unknown as RngStreams, params: world.params as WorldParams, reading: world.reading as WorldReading };
 
@@ -339,8 +340,40 @@ function migrate4to5(o: Json): Json {
   };
 }
 
+/** 第 5 版的随机流（冻结；种子由名字派生，顺序无关）。 */
+const V5_STREAM_IDS = [...V4_STREAM_IDS, 'orbit', 'optimus', 'lunar'] as const;
+
+/** 第 6 版的季度市场快照更新间隔，天（= 一个季度；冻结在迁移里，以后改 balance 不影响第 6 版的迁移结果）。 */
+const V6_SNAPSHOT_INTERVAL_DAYS = 91;
+/** 第 6 版的冲击状态个数（六类 × 2 + 7，见 markets.MARKET_SHOCK_COUNT）。 */
+const V6_SHOCK_COUNT = 19;
+
+/**
+ * 第 5 版 → 第 6 版（M4-M，调度方 R-21：世界层读数的信息边界）：
+ * - rng：补随机流 marketShock（种子由主种子和流名派生；已有的流不动）。
+ * - markets：补季度市场快照 snapshot、冲击 shock 与冲击的方差 shockVar（markets.ts 文件头【季度市场快照】）。按任务书：快照取迁移时的
+ *   真值（world.reading 原样，不加冲击），冲击全为 0（方差也为 0）；下次更新日 = 存档那天所在季度的最后一天（同 markets.snapshotDueDay），
+ *   那天起照常按 AR(1) 加冲击，冲击从 0 起，头几个季度长到平稳方差。所以旧存档迁移后到下次更新之前，市场与前沿读数和旧版本一样精确（一次性的）。
+ *   不调 initMarkets（它要抽随机数），形状写死在这里（第 6 版冻结）。
+ */
+function migrate5to6(o: Json): Json {
+  const seed = (o.seed as number) | 0;
+  const rng = { ...(o.rng as Json) };
+  if (typeof rng.marketShock !== 'number') rng.marketShock = deriveStreamSeed(seed, 'marketShock');
+  const rd = (o.world as Json).reading as WorldReading;
+  const day = o.day as number;
+  const snapshot: Json = {
+    asOfDay: day, nextDay: day - (day % V6_SNAPSHOT_INTERVAL_DAYS) + V6_SNAPSHOT_INTERVAL_DAYS - 1,
+    G: rd.G, dGdtPerYear: rd.dGdtPerYear, hardwareOOM: rd.hardwareOOM, softwareOOM: rd.softwareOOM, gwpUsdPerYear: rd.gwpUsdPerYear,
+    aHat: rd.aHat.slice(), capTarget: rd.capTarget.slice(), aiPowerGW: rd.aiPowerGW, powerCapBinds: rd.powerCapBinds,
+  };
+  const shock: number[] = [], shockVar: number[] = [];
+  for (let i = 0; i < V6_SHOCK_COUNT; i++) { shock.push(0); shockVar.push(0); }
+  return { ...o, rng, markets: { ...(o.markets as Json), snapshot, shock, shockVar } };
+}
+
 /** 迁移表：键是“从哪一版”。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4, 4: migrate4to5 };
+export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4, 4: migrate4to5, 5: migrate5to6 };
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 

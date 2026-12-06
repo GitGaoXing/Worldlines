@@ -36,7 +36,7 @@ function sampleValue(s: GameState, c: HistoryColumn): number {
     case 'groundW': return s.ground.metrics.effectiveW;
     case 'orbitalW': return s.orbital.metrics.effectiveW;
     case 'launchUsdPerKg': return s.launch.costPerKg;
-    case 'grokGapOOM': return s.grok.G - s.world.reading.G;
+    case 'grokGapOOM': return s.grok.G - s.markets.snapshot.G;   // = research.gapOOM（M4-M：前沿读季度市场快照，不读 world.reading）
     case 'credibility': return s.projects.credibility;
     case 'kardashev': return playerKardashev(s);
     case 'bottleneck': return groupBindingIndex(s);

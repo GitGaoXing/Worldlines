@@ -2,7 +2,7 @@
 //
 // 【所有权】切片 state.ground。
 // 读：projects.completedToday（groundDataCenter 完工 → 新机房进入并网排队或用自建电源；selfPower 完工 → 电源分给最缺电的
-// 机房），chips（调 chips.takeChips 装芯片），world.reading.powerCapBinds。随机流：'grid'。
+// 机房），chips（调 chips.takeChips 装芯片），markets.snapshot.powerCapBinds（M4-M：季度市场快照）。随机流：'grid'。
 //
 // 【M2 的行为】
 // - 机房 = 一栋按 IT 功率 capacityW 建好的楼。芯片最多装到 min(capacityW, 已接通的供电)。
@@ -190,13 +190,13 @@ function buildSite(s: GameState, projectId: string, sizeW: number, source: 'grid
   } else {
     const med = START.world.gridQueueMedianYears.value;
     let years = lognormal90(s.rng, 'grid', med, med * GRID_QUEUE_SPREAD[0], med * GRID_QUEUE_SPREAD[1]) * techEffect(s, 'gridQueue');
-    if (s.world.reading.powerCapBinds) years *= GRID_QUEUE_POWERCAP_FACTOR;
+    if (s.markets.snapshot.powerCapBinds) years *= GRID_QUEUE_POWERCAP_FACTOR;   // M4-M：电力封顶读季度市场快照
     years /= regulatorySlowdownFactor(s); // 监管减速：并网审批排队更久
     site.queuedGridW = sizeW;
     site.gridReadyDay = s.day + Math.max(1, Math.round(years * DAYS_PER_YEAR));
     g.sites.push(site);
     energizePending(s);
-    logEvent(s, 'ground', `${site.label} 建成（${fmtGW(sizeW)}），进入并网排队：美国并网排队中位 ${med} 年以上${s.world.reading.powerCapBinds ? '，眼下全球电力建设吃紧，可能更久' : ''}。可以配自建电源先开机`, 'info');
+    logEvent(s, 'ground', `${site.label} 建成（${fmtGW(sizeW)}），进入并网排队：美国并网排队中位 ${med} 年以上${s.markets.snapshot.powerCapBinds ? '，本季度的市场数据显示全球电力建设吃紧，可能更久' : ''}。可以配自建电源先开机`, 'info');
   }
   if (site.selfPowerW > 0) site.status = 'online';
 }

@@ -1,11 +1,12 @@
 // WorldTab.tsx — 世界页签：前沿对手（玩家 Grok 落后几个量级、折合几个月）、六个市场（每类的上限、你的收入与可卖份额，
 // 体力两类标明后续版本才能卖）、信号面板（季度读数与由它推断的隐藏参数与里程碑区间，见 SignalPanel.tsx）。
+// M4-M：前沿与市场的数来自季度市场快照（每季度更新、围绕趋势波动、整季度不变），两张卡都写明这一点和下次更新的日期。
 //
 // 这一页都是世界层推出来的情景，不是对现实的预测，也不构成投资建议。
 
 import { Card } from '../components/Basics';
 import { Chip } from '../components/Tag';
-import { selectWorldTab, type GrokPositionView, type MarketView, type WorldTabView } from '../../sim/selectors';
+import { selectWorldTab, type GrokPositionView, type MarketDataView, type MarketView, type WorldTabView } from '../../sim/selectors';
 import { formatGameDate } from '../../sim/calendar';
 import { formatNumber, formatPct, formatSigned, formatUsd } from '../format';
 import { SignalPanel } from './SignalPanel';
@@ -19,12 +20,12 @@ const CHANNEL_LABELS: Readonly<Record<'optimus' | 'cybercab', string>> = {
   cybercab: 'Cybercab 车队',
 };
 
-function FrontierCard({ g }: { g: GrokPositionView }) {
+function FrontierCard({ g, md }: { g: GrokPositionView; md: MarketDataView }) {
   return (
     <Card title="前沿对手" subtitle="前沿是世界上最强的那个模型（不是你）。差距按有效算力的量级算：训练算力 × 软件效率。" level={3}>
       <ValueList label="与前沿的差距">
         <ValueRow label="在训版本" text={formatGrokGap(g.gapOOM, g.gapMonths)}
-          detail={g.gapMonths !== null ? `按前沿现在的推进速度，差距折合 ${formatNumber(Math.abs(g.gapMonths))} 个月` : '前沿暂时没动，折不出月数'}
+          detail={g.gapMonths !== null ? `按这一季前沿的推进速度，差距折合 ${formatNumber(Math.abs(g.gapMonths))} 个月` : '前沿暂时没动，折不出月数'}
           tone={g.isFrontier ? 'good' : g.gapOOM < 0 ? 'warn' : 'default'} />
         <ValueRow label="差在哪" text={`算力 ${formatSigned(g.computeGapOOM)} · 软件 ${formatSigned(g.softwareGapOOM)}`} detail="个量级（负数 = 落后）：算力靠买卡建电，软件靠研究" />
         <ValueRow label="已发布版本" text={g.releasedBehindOOM > 0 ? `落后前沿 ${formatNumber(g.releasedBehindOOM)} 个量级` : '就是前沿'}
@@ -33,7 +34,7 @@ function FrontierCard({ g }: { g: GrokPositionView }) {
           detail={g.isFrontier ? '在前沿就没有扩散追赶了：往前全靠自己' : '落后时别人的进展会扩散过来，帮你追一点'} tone={g.isFrontier ? 'good' : 'default'} />
         {g.overtakeDay !== null && <ValueRow label="追上前沿" text={formatGameDate(g.overtakeDay)} tone="good" />}
       </ValueList>
-      <p class="fineprint">研究队列与发布节奏在研究页签。</p>
+      <p class="fineprint">前沿的数是季度市场数据，围绕趋势波动，整季度不变，下次更新 {md.nextUpdateDateText}；你自己的能力每天更新。研究队列与发布节奏在研究页签。</p>
     </Card>
   );
 }
@@ -64,6 +65,7 @@ function MarketRow({ m }: { m: MarketView }) {
 function MarketsCard({ v }: { v: WorldTabView }) {
   return (
     <Card title="六个市场" subtitle="世界把工作交给 AI 的四类认知工作和两类体力工作。上限由世界层推演给出，你只能卖进自己触达得到的那部分。" level={3}>
+      <p class="fineprint">季度市场数据，围绕趋势波动：{v.marketData.asOfDateText}起的这一季，上限、能卖进去的、可卖份额都按这一份算，收入也按它结算。下次更新 {v.marketData.nextUpdateDateText}。</p>
       <ValueList label="合计">
         <ValueRow label="你的 AI 收入" text={`${formatUsd(v.revenuePerYear)}/年`} detail="六类合计（认知四类现在是全部）" />
         <ValueRow label="认知类能卖的需求" text={`${formatUsd(v.cognitiveDemandPerYear)}/年`}
@@ -85,7 +87,7 @@ export function WorldTab() {
   if (!v) return null;
   return (
     <div class="tab-body">
-      <FrontierCard g={v.frontier} />
+      <FrontierCard g={v.frontier} md={v.marketData} />
       <MarketsCard v={v} />
       <SignalPanel readings={v.readings} readingCount={v.readingCount} noiseMultiplier={v.noiseMultiplier} />
       <p class="fineprint">世界页签上的数都是这局的情景推演，不是对现实的预测，也不构成投资建议。</p>

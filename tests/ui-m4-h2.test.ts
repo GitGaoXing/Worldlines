@@ -38,7 +38,7 @@ function withSps(n: number, rectennaW: number): GameState {
   const k = spsKitSpec();
   addSpsBatch(s, n, { ...k, kit: false, massKg: k.panelKg + k.radiatorKg + k.computeKg + k.busKg });
   s.orbital.sps.rectennaW = rectennaW;
-  s.world.reading.aiPowerGW = 1e4;   // 世界 AI 用电足够大：售电不先卡在需求上限
+  s.markets.snapshot.aiPowerGW = 1e4;   // 世界 AI 用电足够大：售电不先卡在需求上限（M4-M：读季度市场快照）
   stepSpsPower(s);
   return s;
 }
@@ -98,7 +98,7 @@ describe('SPS 卡：阶段三的读数', () => {
 
   it('弃电来自需求上限：世界 AI 用电很小时，整流天线够大也有弃电，且不是整流天线卡', () => {
     const s = withSps(40, 1e12);
-    s.world.reading.aiPowerGW = 1e-3;
+    s.markets.snapshot.aiPowerGW = 1e-3;
     stepSpsPower(s);
     const v = selectSps(s);
     expect(v.power.rectennaLimited).toBe(false);

@@ -36,6 +36,7 @@
 // 【以后的扩展点】M5 新增 meta（结局、校准分、洞见）。新增切片时提高 SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS
 // 里写迁移（给旧存档补初值）。M3 的四个切片在第 4 版加入（3→4 迁移）；Neuralink 等级仍在 companies，监督容量读它
 // （oversight.neuralinkLevel 再并上科技解锁）。M4 的两个切片（optimus、lunar）和既有切片的新字段在第 5 版加入（4→5 迁移）。
+// M4-M 的季度市场快照（markets.snapshot、markets.shock、markets.shockVar）与随机流 marketShock 在第 6 版加入（5→6 迁移）。
 
 import { MEDIAN, sampleParams, Y0_USD, type WorldParams } from '../data/priors';
 import { initWorld, observeWorld, stepWorld, type WorldObservation, type WorldState } from './world';
@@ -60,9 +61,12 @@ import { initLunar, type LunarState } from './lunar';
 import { initHistory, recordHistory, type HistoryState } from './history';
 
 /** 存档结构版本。改动 GameState 的形状（加切片、改字段）时加一，并写迁移。 */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
-/** 世界层的每周读数（玩家看不到参数，但游戏机制读这些量；M3 的信号面板在此基础上加噪声）。 */
+/**
+ * 世界层的每周读数（真值；玩家看不到参数）。M4-M 起面向玩家的机制不直接读它：市场与前沿经 markets.snapshot（季度快照，带冲击），
+ * 信号面板经 signals.ts（季度读数，带噪声），世界线事件经 events.ts 的公开日志。
+ */
 export interface WorldReading {
   /** 读数时刻，小数年。 */
   t: number;

@@ -76,7 +76,7 @@ describe('阶段一逐位不变（抽查）', () => {
   it('阶段一不封顶：在轨算力远大于地面、回传带宽为 0 时，分法与 M3 逐位相同，backhaulLimited = false、soldFlops = 0', () => {
     const s = started(2);
     setFleet(s, 1e9, 9e9, 0);
-    s.world.reading.aiPowerGW = 1e6;
+    s.markets.snapshot.aiPowerGW = 1e6; // M4-M：现货上限读季度市场快照
     s.compute.alloc = { lease: 0.3, serve: 0.6, train: 0.1 };
     summarizeCompute(s);
     const e = m3Split(s), m = s.compute.metrics;
@@ -119,7 +119,7 @@ describe('回传带宽封顶（阶段 ≥ 2）', () => {
     const s = started(2);
     toPhase2(s);
     setFleet(s, groundW, orbitalW, sellShare);
-    s.world.reading.aiPowerGW = 1e6; // 现货市场吃得下
+    s.markets.snapshot.aiPowerGW = 1e6; // 现货市场吃得下（M4-M：现货上限读季度市场快照）
     s.compute.alloc = alloc;
     summarizeCompute(s);
     return s;
@@ -327,7 +327,7 @@ describe('默认策略的 computeAlloc 规则（设计 5.8）', () => {
     const base = (TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR * START.engineering.chipEfficiencyH100.value) / spotBaseUsdPerWYear(s);
     const behind = 1 / (kL * base) - 1;
     expect(behind).toBeGreaterThanOrEqual(0);
-    s.grok.G = s.world.reading.G - behind;
+    s.grok.G = s.markets.snapshot.G - behind; // M4-M：差距按季度市场快照里的前沿算
     expect(gapOOM(s)).toBeCloseTo(-behind, 9);
     const vT = trainShadowUsdPerFlopsYear(s), vL = spotUsdPerFlopsYear(s);
     expect(vL / vT).toBeCloseTo(kL, 9);

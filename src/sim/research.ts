@@ -47,8 +47,12 @@
 // - 已发布与训练中：G 是训练中的能力（每天更新，tick 每周把它传给世界层）；Grel 是已发布版本的能力，服务定价（compute）读它。
 //   模型发布决策（events 按 MODEL_RELEASE_INTERVAL_DAYS 排程）：现在发布 → Grel = G；再训一轮 → GROK_EXTRA_TRAIN_DAYS 天后
 //   自动发布，额外多走一步软件效率（GROK_EXTRA_TRAIN_BONUS_OOM 区间里均匀抽，'grokBonus' 流），期间服务按旧版本定价。
-// - 反超：G 超过前沿（世界层自己的 hardwareOOM + softwareOOM，不含玩家的贡献）时 isFrontier = true，第一次记 overtakeDay，
-//   每次进出前沿都记日志。
+// - 反超：G 超过前沿（世界层自己的 hardwareOOM + softwareOOM，不含玩家的贡献；M4-M 起读季度市场快照，与界面上的差距同一个数）
+//   时 isFrontier = true，第一次记 overtakeDay，每次进出前沿都记日志。
+// - 【信息边界】（M4-M，调度方 R-21）面向玩家的前沿读数——差距 gapOOM、拆分 computeGapOOM / softwareGapOOM、折合月数 gapMonths、
+//   前沿自己的能力 frontierOwnG（服务价格系数、发布决策与日志、反超）——读季度市场快照 state.markets.snapshot（markets.ts 文件头
+//   【季度市场快照】：季度最后一天按 world.reading 取、带持续性冲击、整季度不变）。研究机制本身不变：扩散追的仍是世界层的
+//   softwareOOM，m_full 仍按 world.params 与前沿的研究提速算（这两处是玩家自己研究的动力学，不是读数）。
 
 import {
   AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DIFFUSION_LAMBDA, GROK_EXTRA_TRAIN_BONUS_OOM, GROK_EXTRA_TRAIN_DAYS, GROK_GAP_SOFTWARE_SHARE,
@@ -120,21 +124,22 @@ export function calibrateGrokBaseline(s: GameState): void {
 // 纯查询
 // ============================================================================
 
-/** 前沿自己的能力（世界层的硬件 + 软件，不含玩家的反超与在轨算力），OOM。 */
+/** 前沿自己的能力（世界层的硬件 + 软件，不含玩家的反超与在轨算力；读季度市场快照），OOM。 */
 export function frontierOwnG(s: GameState): number {
-  return s.world.reading.hardwareOOM + s.world.reading.softwareOOM;
+  const snap = s.markets.snapshot;
+  return snap.hardwareOOM + snap.softwareOOM;
 }
 
-/** 玩家 Grok 相对前沿的差距，OOM（负数 = 落后）。 */
+/** 玩家 Grok 相对前沿的差距，OOM（负数 = 落后；前沿读季度市场快照）。 */
 export function gapOOM(s: GameState): number {
-  return s.grok.G - s.world.reading.G;
+  return s.grok.G - s.markets.snapshot.G;
 }
 
 /** 差距里的训练算力部分，OOM（负数 = 落后）= log10(C̄_p / C_p0) − 前沿硬件进步 − 开局的算力差距。 */
 export function computeGapOOM(s: GameState): number {
   const g = s.grok;
   const c = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? Math.log10(g.trainFlopsSmooth / g.Cp0Flops) : 0;
-  return c - s.world.reading.hardwareOOM - startGapParts().compute;
+  return c - s.markets.snapshot.hardwareOOM - startGapParts().compute;
 }
 
 /** 玩家软件效率的绝对值（与前沿同一基准），自然对数。 */
@@ -144,7 +149,7 @@ export function lnSpAbs(g: GrokState): number {
 
 /** 差距里的软件效率部分，OOM（负数 = 落后）。 */
 export function softwareGapOOM(s: GameState): number {
-  return lnSpAbs(s.grok) / LN10 - s.world.reading.softwareOOM;
+  return lnSpAbs(s.grok) / LN10 - s.markets.snapshot.softwareOOM;
 }
 
 /** 已发布版本落后前沿的量级（≥ 0；领先时为 0）。compute 的服务定价用。 */
@@ -159,9 +164,9 @@ export function grokGFromInputs(g: GrokState, trainFlops: number): number {
   return g.G0 + cTerm + g.lnSp / LN10;
 }
 
-/** 差距折算成“领先 / 落后 N 个月”：差距 ÷ 前沿每月的进步。前沿不动时返回 null。 */
+/** 差距折算成“领先 / 落后 N 个月”：差距 ÷ 前沿每月的进步（读季度市场快照）。前沿不动时返回 null。 */
 export function gapMonths(s: GameState): number | null {
-  const rate = s.world.reading.dGdtPerYear;
+  const rate = s.markets.snapshot.dGdtPerYear;
   if (!(rate > 1e-9)) return null;
   return (gapOOM(s) / rate) * 12;
 }
