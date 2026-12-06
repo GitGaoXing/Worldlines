@@ -277,3 +277,7 @@ select.field__input { appearance: auto; }
 .form-errors { display: grid; gap: 4px; padding: var(--sp-3) var(--sp-3) var(--sp-3) 2em; border-radius: var(--r-md); font-size: var(--fs-sm);
   border: 1px solid color-mix(in oklab, var(--critical) 60%, transparent); background: color-mix(in oklab, var(--critical) 10%, var(--surface-1)); }
 .stack--tight { gap: var(--sp-3); }
+
+/* 错误边界的说明卡（ErrorBoundary.tsx） */
+.error-notice .card { justify-items: start; }
+.error-notice__detail { overflow-wrap: anywhere; }

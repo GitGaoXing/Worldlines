@@ -12,6 +12,7 @@ import { SegmentedControl, Tabs, TabPanel } from '../components/Segmented';
 import { Slider } from '../components/Slider';
 import { Chip, Tag } from '../components/Tag';
 import { Sheet } from '../components/Sheet';
+import { ErrorNotice } from '../components/ErrorBoundary';
 import { sampleDisplacement, samplePriorVsUpdated } from './sampleData';
 import { formatCount, formatDuration, formatHours, formatPct, formatPersonTime, formatUsd } from '../format';
 import type { Tier } from '../charts/types';
@@ -170,6 +171,10 @@ export function GalleryPage() {
           <ProgressBar label="阶段一门槛" value={0.62} />
           <ProgressBar label="电网接入排队" value={0.91} tone="warn" valueText="91%，接近上限" />
         </div>
+      </Card>
+
+      <Card title="ErrorNotice · 页面出错时" level={2} subtitle="某一页渲染出错时整页换成这张卡；这里的按钮不会真的刷新。">
+        <ErrorNotice message="starshipFleetFlightsPerYear is not defined" onReload={() => undefined} />
       </Card>
 
       <Card title="Sheet · 决策事件" level={2} subtitle="手机上从底部升起，宽屏居中。Esc 或点遮罩关闭。">

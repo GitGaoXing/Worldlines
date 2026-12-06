@@ -56,6 +56,14 @@ describe('资金压力', () => {
   });
 });
 
+describe('还没接入的一环', () => {
+  it('人手在 M2 只有占位：读数标成 modeled = false，其余四环是 true', () => {
+    const r = analyzeBottleneck(settled()).group.readings;
+    expect(r.filter((x) => !x.modeled).map((x) => x.key)).toEqual(['labour']);
+    expect(r.find((x) => x.key === 'labour')).toMatchObject({ demand: 0, supply: 0, utilization: 0 });
+  });
+});
+
 describe('门槛在等什么', () => {
   it('复飞和加注都完成以后，在等的是在轨算力（产线或造星）', () => {
     const s = settled();

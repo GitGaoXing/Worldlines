@@ -189,14 +189,16 @@ function BottleneckCard({ v }: { v: BuildTabView }) {
         {g.readings.map((r) => {
           const on = r.key === g.binding && g.isBinding;
           const u = Math.max(0, r.utilization);
+          // 还没接入模拟的一环（现在是人手）读数恒为 0，不显示成“0%，很松”
+          const idle = !r.modeled;
           return (
             <li class={`bn${on ? ' is-binding' : ''}`}>
               <div class="bn__head">
                 <span class="bn__label">{r.label}{on && <span class="spec__flag">正在卡</span>}</span>
-                <span class="bn__util num">{u >= UTILIZATION_STUCK ? '卡死' : formatPct(u)}</span>
+                <span class="bn__util num">{idle ? '—' : u >= UTILIZATION_STUCK ? '卡死' : formatPct(u)}</span>
               </div>
               <span class="spec__track" aria-hidden="true"><span class="spec__fill" style={{ width: `${Math.min(1, u) * 100}%` }} /></span>
-              <span class="bn__detail">需求 {formatMetric(r.demand, r.unit)} · 供给 {formatMetric(r.supply, r.unit)}</span>
+              <span class="bn__detail">{idle ? '这一环还没接入，暂时不会卡' : `需求 ${formatMetric(r.demand, r.unit)} · 供给 ${formatMetric(r.supply, r.unit)}`}</span>
             </li>
           );
         })}

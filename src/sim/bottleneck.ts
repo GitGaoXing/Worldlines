@@ -32,6 +32,9 @@ const UNITS: Readonly<Record<GroupConstraint, string>> = {
   cash: '美元/日', chips: 'W/年', power: 'W', launch: 'kg/年', labour: '人年/年',
 };
 
+/** 还没接入模拟的约束：人手在 M2 只有占位（companies.labour 的需求和供给恒为 0）。接入以后从这里删掉。 */
+const UNMODELED: readonly GroupConstraint[] = ['labour'];
+
 function pressureOf(s: GameState, k: GroupConstraint): Pressure {
   switch (k) {
     case 'cash': return s.finance.pressure;
@@ -59,6 +62,8 @@ export interface ConstraintReading {
   supply: number;
   unit: string;
   utilization: number;
+  /** 这一环是否已经接入模拟；false 时读数恒为 0，界面不该把它显示成“很松”。 */
+  modeled: boolean;
 }
 
 export const SAT_CONSTRAINT_LABELS: Readonly<Record<Constraint, string>> = { power: '发电', heat: '散热', chips: '芯片' };
@@ -193,7 +198,7 @@ export interface BottleneckAnalysis {
 export function analyzeBottleneck(s: GameState): BottleneckAnalysis {
   const readings: ConstraintReading[] = GROUP_CONSTRAINTS.map((k) => {
     const p = pressureOf(s, k);
-    return { key: k, label: GROUP_CONSTRAINT_LABELS[k], demand: p.demand, supply: p.supply, unit: UNITS[k], utilization: utilization(p) };
+    return { key: k, label: GROUP_CONSTRAINT_LABELS[k], demand: p.demand, supply: p.supply, unit: UNITS[k], utilization: utilization(p), modeled: !UNMODELED.includes(k) };
   });
   const bi = groupBindingIndex(s);
   const binding = GROUP_CONSTRAINTS[bi];

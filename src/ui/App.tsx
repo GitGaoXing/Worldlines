@@ -2,6 +2,7 @@
 
 import { useEffect } from 'preact/hooks';
 import { useHashRoute } from './router';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ReportPage } from './forecast/ReportPage';
 import { GalleryPage } from './gallery/GalleryPage';
 import { GAME_TABS, GameShell, type GameTab } from './game/GameShell';
@@ -34,9 +35,12 @@ export function App() {
         </div>
       </header>
       <main id="main" class="app__main" tabIndex={-1}>
-        {section === 'report' && <ReportPage />}
-        {section === 'gallery' && <GalleryPage />}
-        {section === 'game' && <GameShell tab={gameTab} />}
+        {/* key：换到另一个入口时边界重新挂载，出过错的页面不会一直挡着 */}
+        <ErrorBoundary key={section}>
+          {section === 'report' && <ReportPage />}
+          {section === 'gallery' && <GalleryPage />}
+          {section === 'game' && <GameShell tab={gameTab} />}
+        </ErrorBoundary>
       </main>
     </div>
   );

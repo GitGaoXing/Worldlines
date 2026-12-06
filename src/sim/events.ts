@@ -149,11 +149,11 @@ export const MILESTONE_LABELS: Readonly<Partial<Record<MilestoneKey, string>>> =
   PEARTH: 'AI 用电触及地球可用电力的上限',
   K1: '太空功率达到卡尔达舍夫 1 级',
   K2: '太空功率达到卡尔达舍夫 2 级',
-  C1: '远程长程认知工作过半已被 AI 取代',
-  C2: '现场与关系型工作过半已被 AI 取代',
-  C3: '持证问责型工作过半已被 AI 取代',
-  C4: '结构化体力工作过半已被机器取代',
-  C5: '非结构化体力工作过半已被机器取代',
+  C1: '远程长程认知工作过半由 AI 完成',
+  C2: '现场与关系型工作过半由 AI 完成',
+  C3: '持证问责型工作过半由 AI 完成',
+  C4: '结构化体力工作过半由机器完成',
+  C5: '非结构化体力工作过半由机器完成',
 };
 
 const MILESTONE_KEYS = Object.keys(MILESTONE_LABELS) as MilestoneKey[];
