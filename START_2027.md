@@ -81,8 +81,58 @@
 | Landauer 极限 | 300 K 下每擦除 1 bit 至少耗能 2.87×10⁻²¹ J | 算力能效的终极上限 | [Wikipedia](https://en.wikipedia.org/wiki/Landauer%27s_principle) |
 | 芯片能效 | H100 约 1.4×10¹² FLOP/J（FP16）；CMOS 的上限约为它的 200 倍 | η 和 η\_max | [arXiv 2312.08595](https://arxiv.org/abs/2312.08595) |
 | 学习率 | 累计产量每翻一倍，成本下降：光伏组件 20–27%，锂电约 20%，发射约 21%（同一火箭家族内只有约 6%） | Wright 定律 | [Our World in Data](https://ourworldindata.org/learning-curve)、[MIT](https://dspace.mit.edu/handle/1721.1/132660)、[PNAS Nexus](https://doi.org/10.1093/pnasnexus/pgag217) |
-| 入轨成本的地板 | Starship 目前约 1,000 美元/kg；复用 10 次约 60 美元/kg，100 次约 15 美元/kg，其中推进剂约 8 美元/kg | 发射成本公式 | [Google](https://arxiv.org/abs/2511.19468) |
+| 入轨成本的地板 | Google 论文按运力 200 吨估算：不复用约 460 美元/kg，复用 10 次不高于约 60 美元/kg，复用 100 次低于约 15 美元/kg，其中推进剂约 8 美元/kg。Starship 现在的约 1,000 美元/kg 是另一个口径（每次约 1 亿美元、运力 100 吨、不复用），见上面的集团家底 | 发射成本公式 | [Google](https://arxiv.org/abs/2511.19468) |
 | 自复制 | NASA 1980 年的方案：100 吨的种子工厂 1 年复制一次；光伏的能量回收期约 1 年 | T\_ind 和 T\_sp 的锚点 | [NASA 1980](https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5.3)、[Fraunhofer](https://www.ise.fraunhofer.de/content/dam/ise/de/documents/publications/studies/Photovoltaics-Report.pdf) |
 | 月面质量投射器 | O'Neill 1975 年的方案：出口速度 2.4 km/s，每年 110 万吨，耗电 192 MW | 地月阶段 | [NSS](https://settlement.nss.org/75SummerStudy/Chapt5.html) |
 | 水星 | 质量 3.30×10²³ kg，逃逸速度 4.25 km/s（9.0 MJ/kg），引力结合能约 1.8×10³⁰ J，日照 9,083 W/m² | 戴森群阶段 | [NASA](https://nssdc.gsfc.nasa.gov/planetary/factsheet/mercuryfact.html)，结合能自行计算 |
 | “Elon 时间” | 实际用时与公开承诺之比：硬件 2–4 倍（Falcon Heavy 3 倍，Model 3 周产 5,000 辆 2 倍，Cybertruck 2 倍，Semi 2.5–4 倍）；Starship 入轨 7–14 倍；自动驾驶 8 倍以上 | 承诺与信誉机制 | 由维基百科的公开日期计算：[Falcon Heavy](https://en.wikipedia.org/wiki/Falcon_Heavy)、[Starship](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[FSD](https://en.wikipedia.org/wiki/List_of_predictions_for_autonomous_Tesla_vehicles_by_Elon_Musk) |
+
+## M2 补充：财务、发射与工程数据
+
+做阶段一的经济和发射模块时补查的数（2026-12-05），都已写进 `src/data/start2027.ts`。标“未核实”的是二手转述，或者没有打开原文；标“设定”的没有公开数据，是游戏取的值。
+
+**Tesla 财务**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 债务 | 债务与融资租赁合计 95.23 亿美元，其中无追索权债务 92.65 亿（2026-09-30） | 95 亿美元 | [Q3 2026 股东信](https://www.sec.gov/Archives/edgar/data/1318605/000162828026066738/exhibit9914.htm) |
+| 分部营收 | 2026 年前三季度：汽车 573.1 亿美元（含租赁、监管积分和 FSD 订阅），能源 84.28 亿（储能加光伏），服务及其他 129.31 亿 | 每辆车对应汽车营收 4.33 万美元（573.1 亿 ÷ 132.5 万辆）；每 Wh 储能对应能源营收 0.234 美元（84.28 亿 ÷ 36.0 GWh）。两个都是推算值 | Q3 2026 股东信 |
+| 费用 | 2026 年前三季度研发 70.78 亿美元，销售与管理 58.3 亿 | 不直接用；经营成本由“年营收 1,050 亿、自由现金流 25 亿”反推 | Q3 2026 股东信 |
+| 薪酬方案的 12 档 | 市值门槛依次是 2.0、2.5、3.0、3.5、4.0、4.5、5.0、5.5、6.0、6.5、7.5、8.5 万亿美元；经营目标是累计交付 2,000 万辆车、FSD 活跃订阅 1,000 万、交付 100 万台机器人、100 万辆 Robotaxi 投入运营，加上调整后 EBITDA 的 8 个门槛（500、800、1,300、2,100、3,000 亿美元，以及三个 4,000 亿）；每档 35,311,992 股 | 同现实值 | [SEC 委托书](https://www.sec.gov/Archives/edgar/data/1318605/000110465925087598/tm252289-4_pre14a.htm) |
+
+**SpaceX 财务**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 现金 | 现金及等价物 512.94 亿美元，有价证券 385.61 亿，合计 898.55 亿（2026-09-30） | 900 亿美元 | [10-Q](https://www.sec.gov/Archives/edgar/data/1181412/000162828026066880/spcx-20260930.htm) |
+| 债务 | 债务与融资租赁合计 388.44 亿美元（流动 26.98 亿，非流动 361.46 亿）；XAI 担保优先票据的票面利率是 12.5%；各项债务的本金和未动用授信没有查到 | 债务 388 亿美元；12.5% 用作信誉最低时的发债利率 | 10-Q |
+| 现金流 | 2026 年前三季度：营收 270.83 亿美元，经营现金流 130.97 亿，购置固定资产 480.69 亿，折旧与摊销 89.34 亿；Q3 营业利润 27.91 亿，前三季度合计 7.05 亿 | 经营现金流占营收 48%（推算），用来定起点的经营成本 | 10-Q |
+| 分部营收（Q3） | 发射与航天 17.67 亿美元，通信 52.48 亿；AI 板块里“解决方案与基础设施”70.22 亿、广告 5.38 亿。算力出租和 Grok 的订阅、接口收入合在“解决方案与基础设施”里，没有分开披露；Google 的租约 2026 年 10 月才开始，不在 Q3 里 | 起点年化营收约 693 亿美元：Starlink 订阅 113 亿，其他通信 97 亿，广告 22 亿，发射与航天 71 亿，算力租金 260 亿，Grok 服务 131 亿。比上表的“年化 600 亿”高，因为算进了 Google 的租约 | 10-Q |
+
+**Starship 与发射**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 造价与运力 | V3 运力的公开说法在 100–200 吨之间，没有官方数字；Google 论文按 200 吨算，不复用约 460 美元/kg，折合每次约 9,200 万美元；Payload Research 估计整箭约 9,000 万美元（二手转述） | 运力 100 吨（设定：每次约 1 亿美元 ÷ 约 1,000 美元/kg）；整箭造价 9,000 万美元（未核实） | [Wikipedia](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[Google 论文](https://arxiv.org/html/2511.19468v2)、[Payload Research](https://payloadspace.com/payload-research-starships-progress-and-exploring-expendable-configuration/) |
+| 可靠性 | 15 次综合飞行里 10 次成功（其中 3 次损失了助推器或飞船），5 次失败；最近 6 次都成功（2026-11-13） | 同现实值 | Wikipedia |
+| FAA 年发射上限 | Starbase 每年最多 25 次发射、25 次着陆（2025-05，已核对 Federal Register 原文）；LC-39A 每年 44 次（2026-01，二手转述，未核实） | 第 1 个发射台按 Starbase，以后新增的按 LC-39A | [Federal Register](https://www.govinfo.gov/content/pkg/FR-2025-05-12/html/2025-08232.htm)、Wikipedia |
+| Starmind 批文 | 批准 100 万颗，轨道高度 500–1,002 km；批文没有给卫星质量、散热板温度和单次发射颗数 | 同现实值 | [FCC DA 26-1273](https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt) |
+
+**世界基线**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 利率 | 美国投资级公司债收益率 5.99%，高收益债 8.42%（2026-12-03）；联邦基金目标利率 3.75%–4.00%（2026-10-28） | 发债利率按信誉在 5.99%（信誉 100）和 12.5%（信誉 0）之间插值 | FRED（[投资级](https://fred.stlouisfed.org/series/BAMLC0A0CMEY)、[高收益](https://fred.stlouisfed.org/series/BAMLH0A0HYM2EY)）、[美联储](https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm) |
+| 数据中心的成本构成 | 造价里服务器占 56%，设施约 30%，网络约 13%；1 GW 的年化总成本约 85 亿美元（服务器约 60%，设施 16%，网络 14%，能源 7%） | 芯片每瓦 21.3 美元，机房其余部分每瓦 16.7 美元；年化总成本每瓦 8.5 美元，用作算力现货租金的成本底 | [Epoch](https://epoch.ai/data-insights/ai-datacenter-cost-breakdown) |
+| 自建电源 | 燃气联合循环全项目造价 1,116–2,157 美元/kW，新机组交期 2–6 年（2026-04）；Megapack 261–332 美元/kWh，不含安装；Colossus 1 从开工到通电 122 天（xAI 自述）。三项都是二手转述，未核实 | 燃气电厂每瓦 1.6 美元，Megapack 每 Wh 0.30 美元；每瓦配 1 小时储能，合计每瓦 1.9 美元 | [Bloomberg](https://www.bloomberg.com/news/articles/2026-04-01/gas-turbine-prices-surge-crimping-efforts-to-power-data-centers)、[Teslarati](https://www.teslarati.com/?p=255029)、[Cleanview](https://cleanview.co/reports/behind-the-meter-data-centers/full-report/colossus) |
+| 在轨设备的寿命 | SemiAnalysis 假设可用 5 年，辐射造成的可用率 95%，冗余约 20% | 5 年 | [SemiAnalysis](https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters) |
+
+**工程数据**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 散热板 | 白漆涂层的发射率 0.80–0.90（二手转述，未核实）；AI1 的 160 m² 双面散热板散掉 175 kW 要 322 K，散掉 210 kW 要 337 K（自行计算） | 发射率 0.9，工作温度 330 K | [NASA 技术备忘录](https://ntrs.nasa.gov/api/citations/20260002733/downloads/20260002733%20TM%20Final.pdf)、Stefan–Boltzmann 定律 |
+| 计算载荷比功率 | 地面的 GB200 NVL72 整柜约 1,360–1,470 kg、132 kW，约 90–97 W/kg（二手转述） | 400 W/kg（设定：在轨载荷不带机柜钢结构和液冷管路，按地面整柜的约 4 倍取，没有公开数据） | [HPE](https://www.hpe.com/int/en/collaterals/collateral.a50009224enw.html) |
+| AI1 的质量拆分 | 没有公开数据 | 由别的数推出：整星 = 175 kW ÷ 60 W/kg ≈ 2,917 kg；平台占 15%（设定），约 438 kg；散热板 160 m² × 5 kg/m² = 800 kg；计算载荷 175 kW ÷ 400 W/kg ≈ 438 kg；剩下的太阳翼约 1,242 kg，对应 210 kW，约 169 W/kg，高于 ROSA 实测的 71–124 W/kg。发电里能供给计算载荷的比例是 175 ÷ 210 ≈ 0.83 | 推算 |
+| 入轨成本的构成 | Google 论文（运力 200 吨）：每次翻修约为整箭造价的 1%；敏感性分析取 15% 时，复用 100 次的成本升到 38 美元/kg。论文里的“现价”用的是 Falcon 9 的 3,600 美元/kg，没有给 Starship 的现价 | 每次成本 = 整箭造价 ÷ 复用次数 + 翻修 + 推进剂 + 发射场固定成本的分摊。发射场固定成本由起点（每次约 1 亿美元、一年 6 飞）反推，约每个发射台每年 4,500 万美元。按这条公式，运力 200 吨、频次很高时，复用 1、10、100 次约为 462、58、17 美元/kg | Google 论文 |
+| 卫星平台成本 | SemiAnalysis 估计太空算力成本约为地面的 4 倍 | 第一颗的平台成本由这个 4 倍反推：4 × 38 − 21.3 − 1,000 ÷ 60 ≈ 114 美元/W，一颗 AI1 约 2,000 万美元；之后按 Wright 定律下降，学习率取锂电的 20%（设定） | SemiAnalysis |
