@@ -19,7 +19,8 @@ import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
 import { initOptimus, optimusUnitCostUsd, seedBuiltByYear } from '../sim/optimus';
 import { initLunar } from '../sim/lunar';
-import { initDepot, initGrowth, shellDoseRadPerYear } from '../sim/orbital';
+import { initDepot, initGrowth, initMassDay, shellDoseRadPerYear } from '../sim/orbital';
+import { initSps } from '../sim/sps';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -211,6 +212,8 @@ function migrate3to4(o: Json): Json {
  *   metrics 的 backhaulBps、sellableFlops 为 0，specificPowerWPerKg = 有效功率 / 在轨质量（与 summarizeOrbital 同式），出力系数 1；
  *   M4-A 的新字段取初值：cumRemovedMoonKg = 0、held = []、stagedSpaceChipW = 0、stormSafeUntilDay = -1。
  *   M4-K：规格补 earthKg = massKg、kit = false（地球整星）；depot（物料仓）、growth（不变量 I-6 的参照）取 initDepot / initGrowth 的初值。
+ *   M4-L：sps（太阳能发电卫星）、massDay（moonMassShare 窗口的当天记录）取 initSps / initMassDay 的初值；depot 的 wantKg 在 initDepot 里；
+ *   规格的 sps 字段可选（没有 = 不是 SPS），不用补。
  *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0；M4-B 起带 rampProgress / boosted / asked，新开局投产时 chips.syncPhaseOneModule 写成同样的形状），否则为空；chips.grade：库存全部算标准级。
  *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
  *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
@@ -281,6 +284,9 @@ function migrate4to5(o: Json): Json {
     // M4-K：物料仓与 I-6 的参照取初值（阶段一里一直是初值）
     depot: initDepot(),
     growth: initGrowth(),
+    // M4-L：SPS 与 moonMassShare 窗口的当天记录取初值（阶段三之前一直是初值）
+    sps: initSps(),
+    massDay: initMassDay(),
   };
 
   // ---- 芯片

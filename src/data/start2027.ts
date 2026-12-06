@@ -872,6 +872,12 @@ const world = {
   },
 } satisfies Group;
 
+/**
+ * M4-L：DOE/NASA 1978 年 SPS 参考系统报告（DOE/ER-0023，Satellite Power System Concept Development and Evaluation Program
+ * Reference System Report）。前一个是 NTRS 记录，后一个是 NSS 的扫描件镜像（打开的是镜像，数字读自扫描件的 OCR 文字层）。
+ */
+const SPS_REF_1978 = 'https://ntrs.nasa.gov/citations/19790013367; https://nss.org/wp-content/uploads/2017/07/SSP-DOE-1978-space-solar-power-Reference-System-Report.pdf';
+
 const engineering = {
   radiatorPlateFlux300K: {
     value: 830, unit: 'W/m2', label: '双面散热板散热（ε=0.9，300 K）', asOf: '2026',
@@ -1093,6 +1099,118 @@ const engineering = {
     value: 0.26, unit: 'ratio/doubling', label: '学习率：光伏组件（ITRPV 2026，1976–2025）', asOf: '2026-06',
     source: 'https://www.pv-tech.org/itrpv-2026-solar-industry-maintains-historic-learning-curve-despite-market-turbulence/', verified: true,
     note: '打开过原文；上一版 24.9%。与 learningRatePv 的区间 0.20–0.27 一致',
+  },
+  // ---- M4-L 太阳能发电卫星（SPS）：DOE/NASA 1978 年参考系统（DOE/ER-0023，1978-10；调研 2026-12-06）----
+  // 打开的是 NSS 的扫描件镜像（NTRS 的 PDF 太大，抓不下来），数字读自扫描件的 OCR 文字层；OCR 读错的数（一张图里的“0.05”“83.0%”）
+  // 用另一张图和连乘核对过，写在 note。参考系统有硅（聚光比 1）和砷化镓铝（聚光比 2）两个方案，这里取硅方案，另一个写在 real / note。
+  spsGridPowerPerSatellite: {
+    value: 5e9, unit: 'W', label: 'SPS 参考系统：单星送到电网接口的功率', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    real: '现代对照（只作对照，不进计算；2026-12-06 打开原页核对）：Caltech SSPD-1（2023-01-03 发射）上的 MAPLE 于 2023-03-03 在轨演示无线输电，'
+      + '点亮接收端的 LED，地面 Moore 实验室屋顶的接收机按预期时间与频率收到信号，未公布功率与效率'
+      + '（https://www.caltech.edu/about/news/in-a-first-caltechs-space-solar-power-demonstrator-wirelessly-transmits-power-in-space）；'
+      + 'ESA SOLARIS 是 2022-09 提出的研发计划，目标是 2025 年决定欧洲是否启动空间太阳能电站计划'
+      + '（https://esa.int/Enabling_Support/Space_Engineering_Technology/SOLARIS/Plan_to_research_solar_power_from_space）',
+    note: '原文“5 GW DC to the utility interface”；整星 5.3 km × 10.4 km，在 GEO 上建造（约 6 个月）。规划假设每年建 2 颗、共 300 GW，1977 年美元',
+  },
+  spsArrayOutputPerSatellite: {
+    value: 9.08e9, unit: 'W', label: 'SPS 参考系统：单星太阳阵输出（硅）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）：阵列输出 9.08 GW → 阵列配电 → 8.50 GW → 滑环 → 天线配电 → 直流转微波 → 发射天线 → 辐射 6.72 GW → 大气 → 整流天线收集、整流 → 并网 → 5 GW',
+  },
+  spsSolarInterceptedPerSatellite: {
+    value: 70.81e9, unit: 'W', label: 'SPS 参考系统：单星截获的太阳功率（硅）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    real: '砷化镓铝方案 71.77 GW', note: '太阳 → 电网的总效率：硅 7.06%、砷化镓铝 6.97%',
+  },
+  spsArrayDistributionEfficiency: {
+    value: 0.9368, unit: 'ratio', label: 'SPS 效率链：太阳阵配电', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）：9.08 GW × 0.9368 ≈ 8.50 GW',
+  },
+  spsSlipRingEfficiency: {
+    value: 0.9995, unit: 'ratio', label: 'SPS 效率链：滑环（太阳阵与天线之间的旋转接头）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）',
+  },
+  spsAntennaDistributionEfficiency: {
+    value: 0.963, unit: 'ratio', label: 'SPS 效率链：天线配电', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: 'OCR 读成“O.SG3”；9.08 × 0.9368 × 0.9995 × 0.963 × 0.85 × 0.9653 = 6.72 GW，与图上的辐射功率一致',
+  },
+  spsDcToRfEfficiency: {
+    value: 0.85, unit: 'ratio', label: 'SPS 效率链：直流转微波（速调管）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图的 OCR 读成“0.05”；按微波传输效率图（Figure 25，DC-RF CONVERSION 0.85）和上面的连乘核对',
+  },
+  spsTransmitAntennaEfficiency: {
+    value: 0.9653, unit: 'ratio', label: 'SPS 效率链：发射天线', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '= 天线电阻损耗 0.985 × 机械指向与子阵、波导公差 0.98',
+  },
+  spsAtmosphereEfficiency: {
+    value: 0.98, unit: 'ratio', label: 'SPS 效率链：大气（平均）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）与微波传输效率图（Figure 25）一致',
+  },
+  spsRectennaCollectionEfficiency: {
+    value: 0.89, unit: 'ratio', label: 'SPS 效率链：整流天线收集（10 km 口径）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）与微波传输效率图（Figure 25）一致',
+  },
+  spsRectennaRfToDcEfficiency: {
+    value: 0.88, unit: 'ratio', label: 'SPS 效率链：整流天线微波转直流', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）与微波传输效率图（Figure 25）一致',
+  },
+  spsGridInterfaceEfficiency: {
+    value: 0.97, unit: 'ratio', label: 'SPS 效率链：并网接口', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）：整流天线直流 → 电网接口 5 GW',
+  },
+  spsMptsEfficiency: {
+    value: 0.63, unit: 'ratio', label: 'SPS 微波传输总效率（发射机直流输入 → 整流天线直流输出）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '0.85 × 0.9653 × 0.98 × 0.89 × 0.88 = 0.630；效率链图的 OCR 读成“83.0%”，按参数图（Figure 14，MPTS EFFICIENCY 63%）核对。只作核对，代码用逐环的值',
+  },
+  spsRadiatedPowerPerSatellite: {
+    value: 6.72e9, unit: 'W', label: 'SPS 参考系统：发射天线辐射的微波功率', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '效率链图（Figure 5）；= 太阳阵输出 × 阵列配电 × 滑环 × 天线配电 × 直流转微波 × 发射天线（只作核对）',
+  },
+  spsMassPerSatelliteSi: {
+    value: 50.984e6, unit: 'kg', label: 'SPS 参考系统：整星质量（硅，含 25% 余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    real: '砷化镓铝方案 34.159 × 10⁶ kg', note: '质量表（×10⁶ kg）：太阳阵 27.258、发射天线 13.382、阵列与天线接口 0.147，小计 40.787，余量 10.197',
+  },
+  spsSolarArrayMassSi: {
+    value: 27.258e6, unit: 'kg', label: 'SPS 参考系统：太阳阵质量（硅，不含余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '其中（×10⁶ kg）电池毯 22.051、主结构 3.388、次结构 0.436、配电 1.134、信息管理 0.050、姿控 0.200',
+  },
+  spsAntennaMass: {
+    value: 13.382e6, unit: 'kg', label: 'SPS 参考系统：发射天线质量（不含余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '其中（×10⁶ kg）发射子阵 7.178、热控 2.222、配电 2.189、次结构 0.786、信息管理 0.630、主结构 0.250、姿控 0.128',
+  },
+  spsStructureMassSi: {
+    value: 4.86e6, unit: 'kg', label: 'SPS 参考系统：结构质量（太阳阵与天线的主、次结构，不含余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '推算值：质量表 3.388 + 0.436 + 0.250 + 0.786（×10⁶ kg）',
+  },
+  spsPowerDistributionMassSi: {
+    value: 3.323e6, unit: 'kg', label: 'SPS 参考系统：配电质量（太阳阵与天线，不含余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '推算值：质量表 1.134 + 2.189（×10⁶ kg）',
+  },
+  spsTransmitterSubarrayMass: {
+    value: 7.178e6, unit: 'kg', label: 'SPS 参考系统：发射子阵质量（速调管、波导，不含余量）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '1 km 口径相控阵，7,220 个约 10 m × 10 m 的子阵，速调管功放、开槽波导',
+  },
+  spsMassContingency: {
+    value: 0.25, unit: 'ratio', label: 'SPS 参考系统：质量余量', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '原文“including a 25% contingency factor”；质量表 10.197 / 40.787 = 0.25',
+  },
+  spsFrequency: {
+    value: 2.45e9, unit: 'Hz', label: 'SPS 微波频率', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '原文“Systems operating frequency is 2.45 GHz”',
+  },
+  spsTransmitAntennaDiameter: {
+    value: 1000, unit: 'm', label: 'SPS 发射天线口径', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '1 km 口径相控阵（子阵见 spsTransmitterSubarrayMass）',
+  },
+  spsRectennaAreaPerSatellite: {
+    value: 78.54e6, unit: 'm2', label: 'SPS 整流天线面积（赤道，对应单星 5 GW）', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '整流天线 10 km × 13 km，基本面积 78.54 km²（约 15.7 km²/GW）；纬度高时地面面积最多再加约 35 km²（约 50%）',
+  },
+  spsBeamCenterPowerDensity: {
+    value: 230, unit: 'W/m2', label: 'SPS 波束中心功率密度上限', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    real: '23 mW/cm²（报告假定的电离层上限）', note: '整流天线边缘 1 mW/cm²；第一旁瓣约 0.08 mW/cm²（距中心约 9 km）',
+  },
+  spsDesignLife: {
+    value: 30, unit: 'yr', label: 'SPS 参考系统设计寿命', asOf: '1978-10', source: SPS_REF_1978, verified: true,
+    note: '原文“System life is 30 years with no salvage value or disposition costs”',
   },
 } satisfies Group;
 

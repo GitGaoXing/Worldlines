@@ -38,13 +38,15 @@
 //   读昨天 stepOptimus 算好的人手压力）。岗位交给 Grok：新立的常规类项目抽到的 slip 再乘 oversight.jobsToGrokSlipFactor(s)
 //   （份额 0 时为 1，不乘）。Optimus 产线（模板 optimusLine）：计划费用 = 规模 × OPTIMUS_CAPEX_PER_UNIT_YEAR，
 //   立项另查 optimus.optimusLineBlockedReason（单线规模、产线条数上限）；完工效果（新产线）在 optimus.ts。
+// - （M4-L）整流天线（模板 rectenna，阶段三起）：size = 直流输出 W，计划费用 = 规模 × RECTENNA_COST_PER_W；完工效果
+//   （orbital.sps.rectennaW 加 size）在 sps.ts，由 stepOrbital 读 completedToday 兑现。
 
 import {
   CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MATERIAL_COST_USD, COMMIT_MIN_LEAD_DAYS,
   COMMIT_VALUATION_BOOST_MAX, CREDIBILITY_LATE_LOSS_MAX, CREDIBILITY_LATE_LOSS_PER_MONTH, CREDIBILITY_MAX, CREDIBILITY_MIN,
   CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_MIN_WIDTH_DAYS, ETA_STAGE_FIRST, ETA_STAGE_SHRINK, ETA_STAGE_STEP,
   FUNDING_COST, FUNDING_SPEED, LUNAR_STORAGE_COST_FACTOR,
-  MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES,
+  MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES, RECTENNA_COST_PER_W,
   SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, OPTIMUS_CAPEX_PER_UNIT_YEAR,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
@@ -219,6 +221,8 @@ export function templateCostUsd(t: ProjectTemplateId, size: number, powerSource:
     case 'lunarStorage': return START.world.megapackPricePerWh.value * LUNAR_STORAGE_COST_FACTOR * size;
     // M4-C：Optimus 产线按满产年产能付（balance 里 OPTIMUS_CAPEX_PER_UNIT_YEAR 声明在模板表之后，所以在这里算）。
     case 'optimusLine': return OPTIMUS_CAPEX_PER_UNIT_YEAR * size;
+    // M4-L：整流天线按直流输出付（RECTENNA_COST_PER_W 在 balance 的「M4-L」一节，模板表之后声明，所以在这里算）。
+    case 'rectenna': return RECTENNA_COST_PER_W * size;
     default: throw new Error(`projects: 模板 ${t} 没有费用定义`);
   }
 }
@@ -440,6 +444,7 @@ function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 
     case 'lunarStorage': return `${base} ${fmtWh(size)}`;
     case 'massDriver': return `${base} ${+size.toFixed(1)} 台`;
     case 'optimusLine': return `${base} ${size >= 1e4 ? `${+(size / 1e4).toFixed(1)} 万` : Math.round(size)} 台/年`; // M4-C
+    case 'rectenna': return `${base} ${fmtW(size)}（直流输出）`; // M4-L
     default: return base;
   }
 }

@@ -215,3 +215,14 @@ export const LUNAR_ROUND_TRIP_S = 2 * lightDelaySeconds(EARTH_MOON_DISTANCE_M);
 
 /** 朔望月（月面一个昼夜），天：29.530588（NASA lunar fact sheet）。赤道一带昼、夜各约 14.77 天（M4 设计 6.5）。 */
 export const LUNAR_SYNODIC_PERIOD_DAYS = 29.530588;
+
+// --------------------------------------------------------------------- GEO
+
+/** 地球引力常数 GM，m³/s²：0.39860 × 10⁶ km³/s²（NASA Earth fact sheet，https://nssdc.gsfc.nasa.gov/planetary/factsheet/earthfact.html）。 */
+export const EARTH_GM_M3_S2 = 3.986e14;
+/** 恒星日（地球自转一周），s：23.9345 h（NASA Earth fact sheet，同上）。 */
+export const SIDEREAL_DAY_S = 23.9345 * 3600;
+/** 地球静止轨道半径，m：r = (GM · (T / 2π)²)^(1/3)，T 为恒星日（约 42,164 km）。M4-L：SPS 放在这里。 */
+export const GEO_RADIUS_M = Math.cbrt(EARTH_GM_M3_S2 * (SIDEREAL_DAY_S / (2 * Math.PI)) ** 2);
+/** 地球静止轨道一圈的长度，m（约 264,900 km；M4-L：GEO 槽位数 = 圆周 / SPS 间距）。 */
+export const GEO_RING_CIRCUMFERENCE_M = 2 * Math.PI * GEO_RADIUS_M;

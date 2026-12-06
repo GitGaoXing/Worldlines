@@ -616,6 +616,8 @@ const SIZE_SPECS: Partial<Record<ProjectTemplateId, SizeSpec>> = {
   lunarStorage: { unit: 'Wh', def: 1e11, min: 1e10, max: 1e13, step: 1e10 },
   massDriver: { unit: '台', def: 1, min: 1, max: 40, step: 1 },
   optimusLine: { unit: '台/年', def: 1e5, min: 1e4, max: OPTIMUS_CAPACITY_PER_YEAR, step: 1e4 },
+  // M4-L 合并时补（调度方）：整流天线按直流输出 W；默认 5 GW，约 1978 年参考系统一座整流天线（单星并网 5 GW）
+  rectenna: { unit: 'W', def: 5e9, min: 1e9, max: 1e12, step: 1e9 },
 };
 
 /** 立项的阻碍（不含“规模”相关的）：见 ProjectTemplateView.blocked。 */
@@ -663,6 +665,8 @@ const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
   // M4-C（规模单位、阶段锁定的显示归界面包）
   optimusLine: `Optimus 产线：规模是满产时每年造多少台（单条最多 ${OPTIMUS_CAPACITY_PER_YEAR / 1e4} 万台/年），阶段二起才能立项。`
     + `投产后从满产的 ${Math.round(OPTIMUS_LINE_START_SHARE * 100)}% 起步，朝年产目标爬坡；多造的每台还要单位成本和机载芯片。`,
+  // M4-L（Record 穷举，加模板必须加这一行；规模单位等界面接线归界面包）
+  rectenna: '整流天线（规模是直流输出功率）：接收地球同步轨道上太阳能发电卫星（SPS）送下来的微波，先抵自家地面机房新增的电费，多的卖给世界的 AI 机房。阶段三起才能立项。',
 };
 
 export function selectProjectTemplates(s: GameState): ProjectTemplateView[] {

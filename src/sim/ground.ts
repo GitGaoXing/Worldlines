@@ -319,8 +319,9 @@ export function stepGround(s: GameState): void {
   summarizeGround(g);
 
   // ---- 电费：开局之后新增的有效功率按 START 的每瓦年电费记经营成本（开局已有机房的运行成本含在 companies 的 AI 块里；
-  //      自建电源的燃料与运维按同一个单价算；在轨算力没有这笔钱）。
-  const extraW = g.metrics.effectiveW - START.spacex.computePower.value;
+  //      自建电源的燃料与运维按同一个单价算；在轨算力没有这笔钱）。M4-L：SPS 送到地面、自家机房用掉的那部分（orbital 昨天收盘的
+  //      sps.metrics.selfUseW，阶段三之前为 0）不再付电费。
+  const extraW = g.metrics.effectiveW - START.spacex.computePower.value - s.orbital.sps.metrics.selfUseW;
   if (extraW > 0) trySpend(s, 'spacex', (extraW * START.world.dataCenterEnergyCostPerWattYear.value) / DAYS_PER_YEAR, 'opex');
 
   // ---- 电力压力（W）

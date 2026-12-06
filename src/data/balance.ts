@@ -170,7 +170,8 @@ export type ProjectTemplateId =
   | 'lunarSolarField'        // 月面电源（size = W，可重复；超过极地上限的部分要过月夜）
   | 'lunarStorage'           // 月面储能（size = Wh，可重复；单价锚 START 的 Megapack 价格）
   | 'massDriver'             // 质量投射器（size = 台，可重复；单台锚 START 的 1975 年暑期研究）
-  | 'optimusLine';       // M4-C：Optimus 产线（size = 满产年产能，台/年；阶段二起）
+  | 'optimusLine'        // M4-C：Optimus 产线（size = 满产年产能，台/年；阶段二起）
+  | 'rectenna';          // M4-L：整流天线（size = 直流输出 W，可重复；阶段三起，接收 GEO 上 SPS 送下来的微波）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -237,6 +238,10 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   // M4-C：Optimus 产线。费用按规模 × OPTIMUS_CAPEX_PER_UNIT_YEAR（在 projects.templateCostUsd 里算：那个常数定义在本文件后面，
   // 这里引用会撞上暂时性死区）；计划工期 180 天是节奏常数；第一条按 mature 拖期，之后 routine（与卫星产线同一套规则）。
   optimusLine: { label: 'Optimus 产线', slip: 'mature', costLine: 'projects', plannedDays: 180, costUsd: null, costPerSize: null, repeatable: true, unit: 'optimus', minPhase: 2, expensed: false },
+  // M4-L：整流天线（阶段三起；完工效果在 sps.ts：加 orbital.sps.rectennaW）。size = 直流输出 W；单价 RECTENNA_COST_PER_W 在文件末的「M4-L」一节，
+  // 由 projects.templateCostUsd 读（本表在那一节之前求值，引用会撞上暂时性死区）。计划工期 365 天是设定值（1978 年参考系统没有给整流天线的
+  // 工期，按大型地面电力工程取一年）；第一座按 mature 拖期，之后 routine。钱记地面投资线（地面电力设施，与自建电源同一条）。
+  rectenna: { label: '整流天线', slip: 'mature', costLine: 'groundCapex', plannedDays: 365, costUsd: null, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
 };
 
 /**
@@ -1312,3 +1317,58 @@ export const LUNAR_DEPOT_BUFFER_DAYS = 30;
  * 对在轨发电、月壤三条产线、Optimus 年产检查 x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升（白名单见 invariants.ts「M4-K」）。
  */
 export const MAX_DAILY_GROWTH = 0.05;
+
+// ---- M4-L：太阳能发电卫星（SPS）、整流天线、售电（sps.ts 与 orbital.ts；projects 的 rectenna 模板；ground 的电费抵扣）----
+// 归实现包 L（调度方 R-17）。现实锚点（1978 年参考系统的效率链、质量表、整流天线面积、频率）在 START.engineering 的 sps* 各项；
+// 这里只放查不到的设定值。GEO 半径与圆周是物理常数，在 physics.ts。整流天线模板的计划工期写在上面的 PROJECT_TEMPLATES 里。
+
+/**
+ * GEO 上相邻两颗 SPS 的间距，m：槽位数 = floor(GEO 圆周 / 间距)，每颗按 1978 参考系统的单星规模（太阳阵输出 9.08 GW）算，
+ * 所以 GEO 能放的 SPS 发电约 2,649 × 9.08 GW ≈ 24 TW（阶段三门槛 10 TW 放得下，再往上要离开 GEO）。
+ * 设定值，待核：参考系统单星 5.3 km × 10.4 km，取约 10 倍星长的间距（相互遮挡、碰撞规避、给通信卫星留轨位）；没有查到 SPS 星座轨位间距的研究。
+ */
+export const SPS_GEO_SPACING_M = 100e3;
+/**
+ * GEO 的年均日照可用率（春分、秋分前后各约 44 天、每天最长约 70 分钟进地影）。乘在波束功率上，不乘装机发电（阶段三门槛按装机，R-1）。
+ * 设定值，待核：按地影几何（半角 arcsin(地球半径 / GEO 半径) ≈ 8.7°）估算约 0.991，没有查一手来源。
+ */
+export const SPS_GEO_ECLIPSE_AVAILABILITY = 0.99;
+/**
+ * GEO 年剂量相对太阳同步轨道基线（START.engineering.leoDosePerYearSso）的倍数（GEO 在辐射带外缘，太阳质子事件没有地磁屏蔽）。
+ * SPS 没有芯片，所以只进读数 spec.radiationRadPerYear，不进退化公式（太阳阵的剂量–退化关系查不到，年退化直接取下面的设定值）。设定值，待核。
+ */
+export const SPS_GEO_DOSE_MUL = 3;
+/**
+ * SPS 太阳阵的年退化：在轨“单元”连续减少，记账同算力卫星（质量按地球、月面两部分记进移除量，GEO 槽位跟着空出）。
+ * 设定值，待核：比算力卫星的 SAT_DEGRADATION_PER_YEAR（3%）低——没有芯片；1978 参考系统按 30 年寿命设计（START spsDesignLife）。
+ */
+export const SPS_ARRAY_DEGRADATION_PER_YEAR = 0.02;
+/** GEO 的碰撞与碎片年损失（记账同上）。设定值，待核：GEO 碎片稀少、相对速度低，取太阳阵退化的二十分之一。 */
+export const SPS_GEO_COLLISION_LOSS_PER_YEAR = 0.001;
+/**
+ * 地球造的发射机电子件（固态功放、相控阵模块）每瓦质量，相对 1978 参考系统发射子阵（速调管 + 波导：START spsTransmitterSubarrayMass ÷
+ * spsArrayOutputPerSatellite ≈ 0.79 g/W 发电）的倍数；散热板、结构、配电用月面物料。设定值，待核：固态功放比速调管轻、波导与支撑结构改用
+ * 月面铝，取十分之一（约 0.08 g/W，10 TW 要地球送约 79 万吨）；没有查到现代空间功放的整机比质量。
+ */
+export const SPS_TX_MASS_FACTOR = 0.1;
+/** 发射机电子件的造价，美元 / W（发电）；10 TW 约 1 万亿美元。设定值，待核：没有现实数字，按“只是电子件，比地面光伏组件便宜一个量级”取。 */
+export const SPS_TX_USD_PER_W = 0.1;
+/**
+ * 一件 SPS 发射机套件（装船单位）的质量，kg。launch 只整件装（loadableComputeKg），必须小于单次运力（START starshipPayload 100 吨），
+ * 否则排在清单头部的套件装不上，会堵住整条清单。设定值：10 吨（约 1.3 亿 W 发电）。
+ */
+export const SPS_KIT_MODULE_KG = 10e3;
+/**
+ * 发射机散热板温度，K（固态功放的底板）。散热板面积 = 发射机废热（进发射机的直流 × (1 − 直流转微波效率)）÷ 2εσT⁴，
+ * 质量 = 面积 × LUNAR_RADIATOR_KG_PER_M2（月壤散热板）。设定值，待核：GaN 功放底板常见 85 °C 上下，取 350 K。
+ */
+export const SPS_TX_RADIATOR_TEMP_K = 350;
+/**
+ * 整流天线造价，美元 / W（直流输出）。设定值，待核：1978 参考系统的整流天线 10 km × 13 km（START spsRectennaAreaPerSatellite），
+ * 主体是地网、偶极子和二极管，比同功率的地面光伏场简单；没有查到现代造价，取 0.5 美元/W。
+ */
+export const RECTENNA_COST_PER_W = 0.5;
+/** 售电上限：世界 AI 机房用电（world.reading.aiPowerGW，公开统计量）里 SPS 最多能卖的份额（要靠近整流天线、接得上电网、签得到长约）。设定值，待核。 */
+export const SPS_WORLD_AI_SHARE_MAX = 0.25;
+/** 售电价相对 START 每瓦年电费（START.world.dataCenterEnergyCostPerWattYear）的倍数：长约要比电网便宜才有人买。设定值，待核。 */
+export const SPS_POWER_PRICE_FACTOR = 0.8;

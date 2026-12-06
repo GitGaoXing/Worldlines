@@ -425,25 +425,30 @@ describe('质量窗口与不变量（整条 tick 跑阶段三）', () => {
     return s;
   }
 
-  it('窗口一直是 364 格（不随天数增长）、两个和逐位等于逐格相加、月球质量链守恒；月面物料上轨道后份额上升', () => {
+  // M4-L 改（调度方 R-17）：moonMassShare 的月球一侧只算装配进卫星的月面物料。这条线没有卫星产线、也没设 SPS 年建造量，投射上轨道的
+  // 物料没有套件可装、全被物料仓丢弃，所以份额一直是 0（原来按“投射上轨道”算，断言 > 0、> 0.5）；装配后份额上升见 m4-moon-assembly、
+  // m4-sps。窗口晚一天写（写 orbital 昨天记下的那一天），所以最旧、最新的一格各早一天（原来是今天 − 364、今天 − 1）。
+  it('窗口一直是 364 格（不随天数增长）、两个和逐位等于逐格相加、月球质量链守恒；只投射上轨道、不装配进卫星时份额不涨（R-17）', () => {
     const s = lunarRun(5);
     runDays(s, 30);
     const w = s.lunar.window;
     expect(s.lunar.base.built).toBe(true);
     expect([w.day.length, w.earthKg.length, w.moonKg.length]).toEqual([LUNAR_WINDOW_DAYS, LUNAR_WINDOW_DAYS, LUNAR_WINDOW_DAYS]);
     expect(s.lunar.cum.launchedKg).toBeGreaterThan(0);
-    expect(moonMassShare(s)).toBeGreaterThan(0);
+    expect(s.orbital.depot.scrappedKg).toBeGreaterThan(0); // 投上去了，但没有套件可装
+    expect(moonMassShare(s)).toBe(0);
     runDays(s, 400);
     expect([w.day.length, w.earthKg.length, w.moonKg.length]).toEqual([LUNAR_WINDOW_DAYS, LUNAR_WINDOW_DAYS, LUNAR_WINDOW_DAYS]);
     expect(w.earthSumKg).toBe(sum(w.earthKg));
     expect(w.moonSumKg).toBe(sum(w.moonKg));
     for (let i = 0; i < LUNAR_WINDOW_DAYS; i++) expect(w.day[i] % LUNAR_WINDOW_DAYS).toBe(i);
-    expect(Math.min(...w.day)).toBe(s.day - LUNAR_WINDOW_DAYS);
-    expect(Math.max(...w.day)).toBe(s.day - 1);
+    expect(Math.min(...w.day)).toBe(s.day - LUNAR_WINDOW_DAYS - 1);
+    expect(Math.max(...w.day)).toBe(s.day - 2);
     const L = s.lunar;
     expect(L.cum.builtKg).toBeCloseTo(L.cum.launchedKg + L.stockKg.panel + L.stockKg.radiator + L.stockKg.structure + L.cum.lostKg, 0);
     expect(L.cum.launchedKg).toBeGreaterThan(1e8);
-    expect(moonMassShare(s)).toBeGreaterThan(0.5);
+    expect(w.moonSumKg).toBe(0);
+    expect(moonMassShare(s)).toBe(0);
     expect(L.shelter.shieldedM3).toBe(L.shelter.volumeM3);
     expect(lunarPlantsKgPerYear(s)).toBeGreaterThan(1e8);
     expect(L.pressure.supply).toBeGreaterThan(0);

@@ -57,7 +57,9 @@ export type OrbitalAction =
   // M4 地基新增（只有桩，M4 实现包 A 实现）：之后造的卫星用哪个壳层、哪个规格档；主动离轨一个在轨批次。
   | { type: 'setSatelliteShell'; shell: ShellId }
   | { type: 'setSatelliteSizeClass'; sizeClass: SatSizeClass }
-  | { type: 'deorbitCohort'; cohortId: string };
+  | { type: 'deorbitCohort'; cohortId: string }
+  // M4-L：太阳能发电卫星（SPS）的年建造量，W（发电）/ 年；默认 0 = 不造；阶段三起才能设（sps.setSpsBuildRate）。
+  | { type: 'setSpsBuildRate'; wPerYear: number };
 
 export type ChipsAction = { type: 'setChipOrders'; wattsPerYear: number; split: { ground: number; orbital: number } };
 
@@ -202,6 +204,8 @@ export function validateShape(a: unknown): ActionResult | null {
       return typeof x.sizeClass === 'string' && (SAT_SIZE_CLASSES as readonly string[]).includes(x.sizeClass) ? null : fail('invalid', '没有这种卫星规格');
     case 'deorbitCohort':
       return isId(x.cohortId) ? null : fail('invalid', '缺少批次 id');
+    case 'setSpsBuildRate':
+      return isNonNeg(x.wPerYear) ? null : fail('invalid', 'SPS 年建造量不能为负');
     case 'setJobsToGrok':
       return isShare(x.share) ? null : fail('invalid', '份额必须在 0–100% 之间');
     case 'setOptimusDeployment':
@@ -283,6 +287,7 @@ export function applyAction(s: GameState, a: Action): ActionResult {
       r = handleProjectAction(s, a); break;
     case 'setLaunchPlan': r = handleLaunchAction(s, a); break;
     case 'setSatelliteDesign': case 'setSatelliteProduction': case 'setSatelliteShell': case 'setSatelliteSizeClass': case 'deorbitCohort':
+    case 'setSpsBuildRate':
       r = handleOrbitalAction(s, a); break;
     case 'setChipOrders': r = handleChipsAction(s, a); break;
     case 'setComputeAllocation': r = handleComputeAction(s, a); break;

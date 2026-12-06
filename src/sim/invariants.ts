@@ -5,6 +5,8 @@
 //   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。M4-K 起按来源拆成两条链（I-3，设计第 12 节）：
 //      地球链 入轨 = 在轨的地球部分（地球整星 + 月面装配卫星里的套件）+ 物料仓里的套件 + 地球侧移除；
 //      月球链 lunar.cum.launchedKg = 在轨的月面部分 + 物料仓里的月面物料 + 月球侧移除 + 物料仓丢弃。
+//      M4-L：SPS 套件和计算套件走同一条清单、同一个物料仓（造好的、待发射、物料仓里的套件都已含 SPS 套件）；在轨一项再加 SPS 的地球部分
+//      （发射机电子件）与月面部分（太阳阵、散热板、结构），两侧的移除也含 SPS 的老化。
 //   4. 市场收入不超过市场上限：六个市场逐个检查（收入 ≤ 需求 ≤ 上限），compute.serve 镜像的收入 ≤ 需求合计；
 //      六个市场分到的服务算力合计不超过服务算力。
 //   5. 日历：世界层周数 = floor(day / 7)；信誉在 0–100；阶段在 1–6。
@@ -25,6 +27,10 @@
 //      0 和整星质量之间）；I-5 跨切片 optimus.stock.lunar = lunar.optimusOnMoon（tick 结束时；阶段三之前两边都是 0）；
 //      I-6 单日增长上限：在轨发电、月壤三条产线、Optimus 年产 x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升
 //      （发电：当天入轨的发电；产线：当天完工的同类项目；Optimus：跳到产线铭牌产能以内都算正常）。参照在 orbital.growth（阶段 ≥ 2）。
+//      M4-L：在轨发电含 SPS 的太阳阵发电，当天装配上的 SPS 进白名单（sps.addSpsBatch 记 growth.pendingAddedW）。
+//  12. （M4-L）SPS（钩子 sps.checkSpsInvariants）：发电非负且等于在轨批次合计；波束 ≤ 发电 × 空间段效率；整流天线直流 ≤ min(波束 ×
+//      地面段效率, 整流天线容量)；送到地面 ≤ 直流 × 并网效率且 = 自用 + 售出；售出 ≤ 需求上限；收入 = 售出 × 价格；在轨 + 在途 + 在仓
+//      ≤ GEO 容量；SPS 不在算力批次里，清单与物料仓里的 SPS 都是套件；阶段三之前停在初值。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
@@ -40,6 +46,7 @@ import { techEffect } from './tech';
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
 import { checkLunarInvariants } from './lunar';
+import { checkSpsInvariants, spsMassSplitKg } from './sps';
 import { companyFlowsPerYear, makeCompanyFlows } from './companies';
 import type { GameState } from './state';
 
@@ -144,14 +151,16 @@ export function checkInvariants(s: GameState): void {
     throw new InvariantError(`造星质量 ${s.orbital.cumBuiltKg} ≠ 待发射 ${mk} + 入轨 ${L.deliveredKg.orbitalCompute} + 损失 ${L.lostKg.orbitalCompute}`);
   }
   const kitKg = depotKitsKg(s.orbital);
-  if (!near(L.deliveredKg.orbitalCompute, earthSum + kitKg + s.orbital.cumRemovedKg)) {
-    throw new InvariantError(`入轨质量 ${L.deliveredKg.orbitalCompute} ≠ 在轨（地球部分）${earthSum} + 物料仓里的套件 ${kitKg} + 移除 ${s.orbital.cumRemovedKg}`);
+  // M4-L：在轨 SPS 的地球部分、月面部分（阶段三之前没有 SPS，两项都是 0，加 0 不改变结果）
+  const spsKg = spsMassSplitKg(s.orbital);
+  if (!near(L.deliveredKg.orbitalCompute, earthSum + spsKg.earthKg + kitKg + s.orbital.cumRemovedKg)) {
+    throw new InvariantError(`入轨质量 ${L.deliveredKg.orbitalCompute} ≠ 在轨（地球部分）${earthSum} + SPS（地球部分）${spsKg.earthKg} + 物料仓里的套件 ${kitKg} + 移除 ${s.orbital.cumRemovedKg}`);
   }
   // 月球链：投射上轨道的月面物料 = 在轨的月面部分 + 物料仓里的月面物料 + 月球侧移除 + 物料仓丢弃
   const dp = s.orbital.depot;
   const depotKg = dp.panelKg + dp.radiatorKg + dp.structureKg;
-  if (!near(s.lunar.cum.launchedKg, moonSum + depotKg + s.orbital.cumRemovedMoonKg + dp.scrappedKg)) {
-    throw new InvariantError(`月球链不平：投射上轨道 ${s.lunar.cum.launchedKg} kg ≠ 在轨（月面部分）${moonSum} + 物料仓 ${depotKg} + 移除 ${s.orbital.cumRemovedMoonKg} + 丢弃 ${dp.scrappedKg}`);
+  if (!near(s.lunar.cum.launchedKg, moonSum + spsKg.moonKg + depotKg + s.orbital.cumRemovedMoonKg + dp.scrappedKg)) {
+    throw new InvariantError(`月球链不平：投射上轨道 ${s.lunar.cum.launchedKg} kg ≠ 在轨（月面部分）${moonSum} + SPS（月面部分）${spsKg.moonKg} + 物料仓 ${depotKg} + 移除 ${s.orbital.cumRemovedMoonKg} + 丢弃 ${dp.scrappedKg}`);
   }
   nonNeg('芯片库存', s.chips.inventoryW);
   const rs = s.chips.reserved;
@@ -222,6 +231,9 @@ export function checkInvariants(s: GameState): void {
   if (op !== null) throw new InvariantError(`Optimus：${op}`);
   const ln = checkLunarInvariants(s);
   if (ln !== null) throw new InvariantError(`月面：${ln}`);
+  // 12. （M4-L）SPS（钩子在 sps.ts）
+  const sp = checkSpsInvariants(s);
+  if (sp !== null) throw new InvariantError(`SPS：${sp}`);
 
   // M4-B：芯片分级。标准级 + 空间级 = 库存（chips.takeGrade / addToInventory 以库存为准重算另一级，容差只防累加误差）；
   // 空间级不超过库存；每个模块的良率、爬坡进度在 0–1，模块数有上限。

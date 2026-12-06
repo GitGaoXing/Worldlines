@@ -3,8 +3,9 @@
 //
 // 【所有权】切片 state.lunar。只有本文件改写它（companies 读 base.built 和 lunarAutonomy 维护 boring.lunarTunnelMPerWeek）。
 // 读：projects.completedToday 与 projects.list（月面项目完工）；launch.today.deliveredKg.lunarCargo（今天送到月面的地球物资，kg，
-//     E 包已除以地月架次倍数）与 .orbitalCompute（今天地球送上轨道的质量，进窗口）；optimus.stock.lunar（只读镜像到 optimusOnMoon）；
-//     companies.boring.lunarTunnelMPerWeek；orbital.design（公开的质量配比）与 orbital.depot.perKitKg（M4-K）；events.announced（公开过的 ROB 里程碑；
+//     E 包已除以地月架次倍数）；orbital.massDay（M4-L：orbital 收盘记下的那一天地球送上轨道的质量与装配进卫星的月面质量，进窗口）；
+//     optimus.stock.lunar（只读镜像到 optimusOnMoon）；companies.boring.lunarTunnelMPerWeek；orbital.design（公开的质量配比）、
+//     orbital.depot.perKitKg（M4-K）与 orbital.depot.wantKg（M4-L）；events.announced（公开过的 ROB 里程碑；
 //     不读 world.state.ms，见设计第 9 节）；科技效果 teleopProductivity（地月中继）、lunarProductivity（月面 Optimus 产出）。
 // 写：只写 state.lunar。发件箱 today.toOrbitKg（今天投射上轨道的月面物料，kg），orbital 排在后面读（二波 K 包装配成 moon 来源批次）。
 // 随机流：'lunar' 不用（本模块全是确定的）。
@@ -28,16 +29,21 @@
 //        封顶 = min(月面 Optimus × LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS × lunarProductivity, 剩电 / 每 kg/年 的耗电,
 //        产能 + 物资库存 / LUNAR_VITAMIN_KG_PER_KG_YEAR)；多出来的产能按 LUNAR_VITAMIN_KG_PER_KG_YEAR 扣物资。
 //        满可用率时 420 天翻一倍，任何情况下都不会更快（物理下界 364 天，见 balance）。
-//     f. 投射：当天能投 = Σ 额定吞吐 / 364 × 投射器电力系数 × 月夜因子（设计 6.3）；按轨道物料仓的读数 orbital.depot.perKitKg
-//        （M4-K：一颗计算套件要的三类物料，阶段三 orbital 每天收盘写）的比例、还没有这个读数时按在轨卫星设计的质量配比（orbital.design：
-//        太阳翼 (1 − 平台) × panelShare、散热板 (1 − 平台) × radiatorShare、结构件 = 平台份额）在三类库存之间注水分配；
+//     f. 投射：当天能投 = Σ 额定吞吐 / 364 × 投射器电力系数 × 月夜因子（设计 6.3）；按轨道物料仓的读数 orbital.depot.wantKg
+//        （M4-L：当天要的三类物料 = 卫星产线一天的计算套件 + SPS 年建造量一天的 SPS 套件，阶段三 orbital 每天收盘写）的比例分；
+//        它为 0 时按 orbital.depot.perKitKg（M4-K：一颗计算套件要的三类物料）；还没有这个读数时按在轨卫星设计的质量配比（orbital.design：
+//        太阳翼 (1 − 平台) × panelShare、散热板 (1 − 平台) × radiatorShare、结构件 = 平台份额）。都在三类库存之间注水分配；
 //        LUNAR_DRIVER_LOSS_SHARE 进 cum.lostKg，其余进发件箱 today.toOrbitKg、记 cum.launchedKg。
 //     g. 压力（kg/年）：demand = 当天产出折年，supply = 投射器的实际吞吐折年。
-//  6. 质量窗口（设计 6.6）：364 格定长环形缓冲，第 day % 364 格写今天地球入轨的质量与月球投射上轨道的质量（取整 kg，所以增量维护的
-//     两个和逐位精确），每绕一圈按格子重算一次两个和。窗口在第一次进入阶段三那天建好，之前的地球质量不计入。
+//  6. 质量窗口（设计 6.6；M4-L 按调度方 R-17 改口径）：364 格定长环形缓冲，第 d % 364 格写第 d 天的两侧质量（取整 kg，所以增量维护的
+//     两个和逐位精确）：地球一侧 = 那天从地球送上轨道的质量（整星、计算套件、SPS 套件），月球一侧 = 那天装配进卫星（计算卫星与 SPS）的
+//     月面质量——只投射上轨道、没装配进卫星的物料不算。两侧同一天口径：装配在 orbital（tick 第 7 步），窗口在这里（第 6b 步），所以
+//     今天写的是 orbital 昨天收盘记下的 orbital.massDay（d = 昨天）；进阶段三第一天还没有记录，跳过。每绕一圈按格子重算一次两个和。
+//     窗口在第一次进入阶段三那天建好，之前的地球质量不计入。
 //
 // 【不变量】checkLunarInvariants：各量有限、非负；月球质量链 cum.builtKg = launchedKg + 月面库存 + lostKg；物资账
-// cargo.cumInKg = stockKg + cumUsedKg；窗口定长（0 或 364 格）、格子里的日子对得上、两个和等于逐格相加；产线单日增长
+// cargo.cumInKg = stockKg + cumUsedKg；窗口定长（0 或 364 格）、格子里的日子对得上（M4-L：晚一天写，所以最旧的一格可以早到今天 − 365）、
+// 两个和等于逐格相加；产线单日增长
 // ≤ (昨天 + 今天完工的) × 2^(1 / LUNAR_DOUBLING_DAYS) 且不缩；阶段三之前切片停在初值。
 //
 // 热路径不分配内存（完工日志除外，每个项目一次）；窗口是定长数组，投射器记录随项目数增长（每个 massDriver 项目一条）。
@@ -99,7 +105,8 @@ export interface LunarState {
   cum: { builtKg: number; launchedKg: number; lostKg: number };
   /**
    * 364 天滚动窗口（定长环形缓冲，阶段三第一天建好，之前为空）：第 i 格是最近一个 day % 364 = i 的日子（day 为 -1 = 还没写过）
-   * 当天新增的在轨质量，按来源（地球入轨、月球投射）记，整数 kg。earthSumKg / moonSumKg 是窗口内的和，随窗口增减维护。
+   * 当天新增的在轨质量，按来源记，整数 kg（M4-L：地球一侧 = 从地球送上轨道的，月球一侧 = 装配进卫星的月面物料；晚一天写，见文件头第 6 条）。
+   * earthSumKg / moonSumKg 是窗口内的和，随窗口增减维护。
    */
   window: { day: number[]; earthKg: number[]; moonKg: number[]; earthSumKg: number; moonSumKg: number };
   /** 物料压力（kg/年）：demand = 月面当天的产出折年；supply = 投射器的实际吞吐（电力与月夜之后）折年。 */
@@ -453,11 +460,13 @@ function operate(s: GameState): void {
       L.cargo.cumUsedKg += used;
     }
   }
-  // f. 投射：按轨道物料仓给的“每颗套件要的物料”（M4-K：orbital.depot.perKitKg）注水分配；还没有这个读数时按在轨卫星设计的质量配比
+  // f. 投射：按轨道物料仓给的“当天要的物料”（M4-L：orbital.depot.wantKg，计算套件 + SPS 套件）注水分配；它为 0 时按“每颗计算套件要的
+  //    物料”（M4-K：orbital.depot.perKitKg）；还没有这个读数时按在轨卫星设计的质量配比
   const throwKgPerYear = driverRatedOf(L) * driverPF * night;
   if (throwKgPerYear > 0 && st.panel + st.radiator + st.structure > 0) {
-    const kk = s.orbital.depot.perKitKg;
-    if (kk.panel + kk.radiator + kk.structure > 0) waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, kk.panel, kk.radiator, kk.structure);
+    const wk = s.orbital.depot.wantKg, kk = s.orbital.depot.perKitKg;
+    if (wk.panel + wk.radiator + wk.structure > 0) waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, wk.panel, wk.radiator, wk.structure);
+    else if (kk.panel + kk.radiator + kk.structure > 0) waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, kk.panel, kk.radiator, kk.structure);
     else {
       const d = s.orbital.design, bus = SAT_BUS_MASS_SHARE;
       waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, (1 - bus) * d.panelShare, (1 - bus) * d.radiatorShare, bus);
@@ -487,17 +496,23 @@ function ensureWindow(L: LunarState): void {
   w.moonSumKg = 0;
 }
 
-/** 今天的两个入轨质量写进第 day % 364 格（取整 kg），两个和增量维护；每绕一圈按格子重算一次。 */
+/**
+ * orbital 昨天收盘记下的那一天（orbital.massDay，第 d 天）的两侧质量写进第 d % 364 格（取整 kg），两个和增量维护；每绕一圈按格子
+ * 重算一次。M4-L（R-17）：地球一侧 = 第 d 天从地球送上轨道的质量，月球一侧 = 第 d 天装配进卫星的月面质量（两侧同一天，晚一天写进窗口）。
+ * 还没有记录（进阶段三第一天、或第 4 版存档刚迁移过来）时跳过。同一个 d 写两次结果不变。
+ */
 function updateWindow(s: GameState): void {
-  const w = s.lunar.window, to = s.lunar.today.toOrbitKg;
-  const i = s.day % LUNAR_WINDOW_DAYS;
-  const e = Math.round(s.launch.today.deliveredKg.orbitalCompute);
-  const m = Math.round(to.panel + to.radiator + to.structure);
+  const md = s.orbital.massDay;
+  if (md.day < 0) return;
+  const w = s.lunar.window;
+  const i = md.day % LUNAR_WINDOW_DAYS;
+  const e = Math.round(md.earthKg);
+  const m = Math.round(md.moonKg);
   w.earthSumKg += e - w.earthKg[i];
   w.moonSumKg += m - w.moonKg[i];
   w.earthKg[i] = e;
   w.moonKg[i] = m;
-  w.day[i] = s.day;
+  w.day[i] = md.day;
   if (i === LUNAR_WINDOW_DAYS - 1) {
     let se = 0, sm = 0;
     for (let j = 0; j < LUNAR_WINDOW_DAYS; j++) { se += w.earthKg[j]; sm += w.moonKg[j]; }
@@ -510,16 +525,21 @@ function updateWindow(s: GameState): void {
 // 阶段三门槛的两个读数（phases.ts 读）
 // ============================================================================
 
-/** 阶段三门槛：近 364 天新增的在轨质量里来自月球的比例（窗口为空时为 0）。不分配内存。 */
+/**
+ * 阶段三门槛：近 364 天新增的在轨质量里来自月球的比例（窗口为空时为 0）。M4-L（R-17）：月球一侧只算装配进卫星（计算卫星与 SPS）的
+ * 月面物料，地球一侧是从地球送上轨道的全部（整星、计算套件、SPS 套件）。不分配内存。
+ */
 export function moonMassShare(s: GameState): number {
   const w = s.lunar.window;
   const tot = w.earthSumKg + w.moonSumKg;
   return tot > 0 ? w.moonSumKg / tot : 0;
 }
 
-/** 阶段三门槛：玩家的太空功率，W = 在轨卫星的发电 + 月面电源（R-1：按装机发电，不按算力）。不分配内存。 */
+/**
+ * 阶段三门槛：玩家的太空功率，W = 在轨计算卫星的发电 + SPS 的太阳阵发电（M4-L）+ 月面电源（R-1：按装机发电，不按算力）。不分配内存。
+ */
 export function playerSpacePowerW(s: GameState): number {
-  return s.orbital.metrics.powerW + s.lunar.base.powerW;
+  return s.orbital.metrics.powerW + s.orbital.sps.metrics.generationW + s.lunar.base.powerW;
 }
 
 // ============================================================================
@@ -581,7 +601,8 @@ export function checkLunarInvariants(s: GameState): string | null {
       if (e !== 0 || m !== 0) return `窗口第 ${i} 格没写过却有质量`;
       continue;
     }
-    if (!Number.isInteger(d) || d % n !== i || d > s.day || d < s.day - n) return `窗口第 ${i} 格记的日子 ${d} 不对（今天 ${s.day}）`;
+    // M4-L：窗口晚一天写（写的是 orbital 昨天记下的日子），tick 收盘后（s.day 已加 1）最旧的一格是今天 − 365
+    if (!Number.isInteger(d) || d % n !== i || d > s.day || d < s.day - n - 1) return `窗口第 ${i} 格记的日子 ${d} 不对（今天 ${s.day}）`;
     se += e;
     sm += m;
   }
