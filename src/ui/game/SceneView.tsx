@@ -199,7 +199,8 @@ export function SceneView() {
   useEffect(() => { redrawRef.current(); });
 
   const label = scene
-    ? `场景：地球；Starlink ${formatNumber(scene.starlinkSatellites)} 颗；算力卫星 ${formatNumber(scene.orbitalSatellites)} 颗，${formatPower(scene.orbitalW)}；地面机房 ${scene.groundSites.length} 座，${formatPower(scene.groundW)}`
+    ? `场景：地球；Starlink ${formatNumber(scene.starlinkSatellites)} 颗；算力卫星 ${formatNumber(scene.orbitalSatellites)} 颗，${formatPower(scene.orbitalW)}；`
+      + `${scene.spsW > 0 ? `太阳能发电卫星 ${formatPower(scene.spsW)}；` : ''}地面机房 ${scene.groundSites.length} 座，${formatPower(scene.groundW)}`
     : '场景';
   return (
     <section class="game__scene" aria-label={label}>
@@ -208,6 +209,7 @@ export function SceneView() {
         <p class="game__scene-note num" aria-hidden="true">
           <span>地面 {formatPower(scene.groundW)}</span>
           <span>在轨 {formatNumber(scene.orbitalSatellites)} 颗 · {formatPower(scene.orbitalW)}</span>
+          {scene.spsW > 0 && <span>SPS {formatPower(scene.spsW)}</span>}
           {scene.standDown && <span class="is-warn">停飞中</span>}
         </p>
       )}

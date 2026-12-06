@@ -78,8 +78,8 @@ function SatelliteCard({ v }: { v: BuildTabView }) {
         toAction={(x) => ({ type: 'setSatelliteProduction', perYear: x })}
         preview={(x) => (
           <p class="fineprint">
-            产线能力 {formatNumber(v.lineCapacityPerYear)} 颗/年{x > v.lineCapacityPerYear ? '：超出的部分要等扩产线（公司页签立项「算力卫星产线」）' : ''}。
-            按当前设计，一年约 {formatPower(Math.min(x, v.lineCapacityPerYear) * d.effectiveW)} 有效功率、要 {formatPower(Math.min(x, v.lineCapacityPerYear) * d.chipW)} 芯片。
+            产线能力 {formatNumber(v.lineCapacityPerYear)} 颗/年{x > v.lineCapacityPerYear ? '：超出的部分要等扩产线（公司页签立项「算力卫星产线」）' : ''}。{/* 两句之间不留空格
+            */}按当前设计，一年约 {formatPower(Math.min(x, v.lineCapacityPerYear) * d.effectiveW)} 有效功率、要 {formatPower(Math.min(x, v.lineCapacityPerYear) * d.chipW)} 芯片。
           </p>
         )} />
       {v.chips.orbitalStarved && <Hint>在轨的芯片份额是 0：卫星产线领不到芯片，一颗也造不出来。到下面「芯片」里给在轨分一些。</Hint>}

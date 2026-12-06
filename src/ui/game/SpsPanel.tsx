@@ -49,7 +49,7 @@ export function SpsCard({ v }: { v: SpsView }) {
             <>
               <ValueList label="年建造量预览">
                 <ValueRow label="一年造" text={`${formatNumber(pv.kitsPerYear)} 件套件`} detail={`每件对应发电 ${formatPower(v.moduleW)}，地球送 ${formatMetric(v.moduleEarthKg, 'kg')}`} />
-                <ValueRow label="地球要送的套件" text={formatMetric(pv.earthKgPerYear, 'kg/年')}
+                <ValueRow label="地球送的套件" text={formatMetric(pv.earthKgPerYear, 'kg/年')}
                   tone={pv.launchUse !== null && pv.launchUse > 1 ? 'warn' : 'default'}
                   detail={pv.launchKgPerYear > 0
                     ? `占算力卫星运力份额（${formatMetric(pv.launchKgPerYear, 'kg/年')}）的 ${shareOrTimes(pv.launchUse)}，算力卫星自己也要用这份运力`
@@ -75,7 +75,7 @@ export function SpsCard({ v }: { v: SpsView }) {
       <ValueList label="SPS 在轨状态">
         <ValueRow label="在轨发电" text={formatPower(o.generationW)} tone={o.generationW > 0 ? 'good' : 'muted'}
           detail={`折合 1978 年参考系统的 ${formatNumber(o.satellites)} 颗；算进阶段三的太空功率`} />
-        <ValueRow label="GEO 槽位占用" text={formatShareOf(v.geo.usedShare)} tone={v.geo.full ? 'bad' : v.geo.usedShare > 0.9 ? 'warn' : 'default'}
+        <ValueRow label="GEO 占用" text={formatShareOf(v.geo.usedShare)} tone={v.geo.full ? 'bad' : v.geo.usedShare > 0.9 ? 'warn' : 'default'}
           detail={`${formatPower(v.geo.committedW)} / ${formatPower(v.geo.capacityW)}（${formatNumber(v.geo.slots)} 个槽位；在轨、在途、在仓都占）`} />
         <ValueRow label="在途的套件" text={formatPower(o.inTransit.w)} tone={o.inTransit.w > 0 ? 'warn' : 'muted'} detail={`${formatMetric(o.inTransit.kg, 'kg')}；在待发清单里等火箭`} />
         <ValueRow label="在仓的套件" text={formatPower(o.inDepot.w)} tone={o.inDepot.w > 0 ? 'warn' : 'muted'} detail={`${formatMetric(o.inDepot.kg, 'kg')}；已到轨道，等月面物料装配`} />
@@ -95,8 +95,7 @@ export function SpsCard({ v }: { v: SpsView }) {
         <ValueRow label="售电年收入" text={`${formatUsd(p.revenueUsdPerYear)}/年`} tone={p.revenueUsdPerYear > 0 ? 'good' : 'muted'} detail="按现在的售出量年化，记在「其他收入」里" />
       </ValueList>
       {p.rectennaLimited && (
-        <Hint>卡在整流天线：波束折合直流 {formatPower(p.rectennaRawDcW)}，整流天线{p.rectennaCapW > 0 ? `只收得下 ${formatPower(p.rectennaCapW)}` : '还没有建成'}，差 {formatPower(p.rectennaMissW)} 没接住（电送不到地面就收不到钱）。
-          到公司页签立项「整流天线」加容量{p.rectennaBuilding > 0 ? '（已有在建的）' : ''}。</Hint>
+        <Hint>卡在整流天线：波束折合直流 {formatPower(p.rectennaRawDcW)}，整流天线{p.rectennaCapW > 0 ? `只收得下 ${formatPower(p.rectennaCapW)}` : '还没有建成'}，差 {formatPower(p.rectennaMissW)} 没接住（电送不到地面就收不到钱）。{/* 两句之间不留空格 */}到公司页签立项「整流天线」加容量{p.rectennaBuilding > 0 ? '（已有在建的）' : ''}。</Hint>
       )}
       {p.curtailedW > 0 && (
         <Hint>卡在需求上限：整流天线收得下、自用也已用满，但世界 AI 机房一年只买得下 {formatPower(p.demandCapW)}，多出的 {formatPower(p.curtailedW)} 弃掉。多造整流天线没有用，要等世界的 AI 用电涨起来。</Hint>

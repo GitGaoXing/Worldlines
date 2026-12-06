@@ -8,7 +8,7 @@ import { applyAction } from '../src/sim/actions';
 import { lunarAutonomy } from '../src/sim/lunar';
 import type { ManifestItem } from '../src/sim/orbital';
 import {
-  previewSpsBuild, previewStartProject, selectAllViews, selectBuildTab, selectCompanyTab, selectLaunchTab, selectLunarTab, selectOptimusTab, selectSps,
+  previewSpsBuild, previewStartProject, selectAllViews, selectBuildTab, selectCompanyTab, selectLaunchTab, selectLunarTab, selectOptimusTab, selectScene, selectSps,
 } from '../src/sim/selectors';
 import {
   addSpsBatch, rectennaAreaM2, SPS_GEO_CAPACITY_W, SPS_KIT_KG_PER_W, SPS_MODULE_NEED, SPS_MODULE_W, spsKitSpec, stepSpsPower,
@@ -271,6 +271,19 @@ describe('H 的七处文字修正', () => {
     expect(formatMetric(10600, '颗')).toBe('1.06 万颗');
     expect(formatMetric(500000, '颗')).toBe('50 万颗');
     expect(formatMetric(8000, '颗')).toBe('8,000 颗');
+  });
+
+  it('（合并时补）吨数到“万”以上也用中文数量单位；不到 10 吨仍写 kg', () => {
+    expect(formatMetric(891e6, 'kg/年')).toBe('89.1 万吨/年');
+    expect(formatMetric(4.54e7, 'kg')).toBe('4.54 万吨');
+    expect(formatMetric(7.91e6, 'kg/年')).toBe('7,910 吨/年');
+    expect(formatMetric(3e4, 'kg')).toBe('30 吨');
+    expect(formatMetric(9000, 'kg')).toBe('9,000 kg');
+  });
+
+  it('（合并时补）场景条在有 SPS 时单列它的发电', () => {
+    expect(selectScene(fresh(1)).spsW).toBe(0);
+    expect(selectScene(withSps(4, 1e12)).spsW).toBeCloseTo(4 * SPS_MODULE_W, 0);
   });
 
   it('②回传带宽：数值与前缀之间留空格', () => {

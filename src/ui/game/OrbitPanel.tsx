@@ -107,7 +107,7 @@ export function MoonAssemblyCard({ m, phase }: { m: MoonAssemblyView; phase: num
         <ValueRow label="太阳翼物料" text={formatMetric(m.depotKg.panel, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.panel, 'kg')}`} />
         <ValueRow label="散热板物料" text={formatMetric(m.depotKg.radiator, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.radiator, 'kg')}`} />
         <ValueRow label="结构件物料" text={formatMetric(m.depotKg.structure, 'kg')} detail={`装一颗要 ${formatMetric(m.perKitKg.structure, 'kg')}`} />
-        <ValueRow label="等物料的套件" text={`${formatNumber(m.kitsWaiting)} 套`} detail={`${m.depotSpsKits > 0 ? `含 SPS 套件 ${formatNumber(m.depotSpsKits)} 件；` : ''}${formatMetric(m.kitsKg, 'kg')}；已在待发清单里预订 ${formatMetric(m.reservedKg.panel + m.reservedKg.radiator + m.reservedKg.structure, 'kg')} 物料`} tone={m.kitsWaiting > 0 ? 'warn' : 'default'} />
+        <ValueRow label="等物料的套件" text={`${formatNumber(m.kitsWaiting)} 套`} detail={`${m.depotSpsKits > 0 ? `含 SPS 套件 ${formatNumber(m.depotSpsKits)} 件；` : ''}${formatMetric(m.kitsKg, 'kg')}；待发清单里的套件已预订物料 ${formatMetric(m.reservedKg.panel + m.reservedKg.radiator + m.reservedKg.structure, 'kg')}`} tone={m.kitsWaiting > 0 ? 'warn' : 'default'} />
         <ValueRow label="已丢弃的物料" text={formatMetric(m.scrappedKg, 'kg')} tone={m.scrappedKg > 0 ? 'warn' : 'muted'} detail="仓满了当天丢掉的；在涨说明月面产线造得比卫星装得快" />
       </ValueList>
       {m.scrappedKg > 0 && <Hint>物料仓在丢弃物料：月面产出超过了在轨装配的速度。先别急着再扩月壤产线，多造套件或多发地球件。</Hint>}

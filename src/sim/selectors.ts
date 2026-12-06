@@ -1526,6 +1526,8 @@ export interface SceneView {
   orbitalW: number;
   starlinkSatellites: number;
   playerPowerW: number;
+  /** （M4-H2 合并时补）SPS 的太阳阵发电，W；阶段三之前为 0。场景条在它大于 0 时单列一项（在轨的“颗 · W”只数算力卫星）。 */
+  spsW: number;
   /** 各地面机房的有效功率，W（亮点的大小）；在线与否。 */
   groundSites: { id: string; effectiveW: number; online: boolean }[];
   /** 2027 年以来的 Starship 飞行次数（场景按增量画发射轨迹）。 */
@@ -1538,6 +1540,7 @@ export function selectScene(s: GameState): SceneView {
     day: s.day,
     phase: s.phase.current, groundW: s.ground.metrics.effectiveW, orbitalSatellites: s.orbital.metrics.satellites,
     orbitalW: s.orbital.metrics.effectiveW, starlinkSatellites: s.companies.starlink.satellites, playerPowerW: playerPowerW(s),
+    spsW: s.orbital.sps.metrics.generationW,
     groundSites: s.ground.sites.map((x) => ({ id: x.id, effectiveW: Math.min(x.gridW + x.selfPowerW, x.chipW), online: x.status === 'online' })),
     flightsGame: s.launch.starship.flightsGame,
     standDown: s.launch.starship.standDownUntil > s.day,

@@ -85,15 +85,15 @@ function ThresholdCard({ v }: { v: LunarTabView }) {
       <ProgressBar label="新增在轨质量来自月球" value={v.moonMassShareTarget > 0 ? v.moonMassShare / v.moonMassShareTarget : 0}
         valueText={`${formatShareOf(v.moonMassShare)} / ${formatShareOf(v.moonMassShareTarget)}`} />
       <p class="fineprint">
-        口径：近 364 天装配进卫星（算力卫星与 SPS）的月面质量 ÷（它 + 同期从地球送上轨道的质量）。只投射上轨道、还没装进卫星的月面物料不算。
-        现在窗口里：月面 {formatMetric(v.moonMassWindow.moonKg, 'kg')}，地球 {formatMetric(v.moonMassWindow.earthKg, 'kg')}。
+        口径：近 364 天装配进卫星（算力卫星与 SPS）的月面质量 ÷（它 + 同期从地球送上轨道的质量）。只投射上轨道、还没装进卫星的月面物料不算。{/* 两句之间不留空格
+        */}现在窗口里：月面 {formatMetric(v.moonMassWindow.moonKg, 'kg')}，地球 {formatMetric(v.moonMassWindow.earthKg, 'kg')}。
       </p>
       <ProgressBar label="太空功率" value={v.spacePowerTargetW > 0 ? v.spacePowerW / v.spacePowerTargetW : 0}
         valueText={`${formatPower(v.spacePowerW)} / ${formatPower(v.spacePowerTargetW)}`} />
       <ValueList label="太空功率的组成">
         <ValueRow label="在轨计算卫星发电" text={formatPower(v.spacePowerParts.orbitalW)} />
-        <ValueRow label="SPS 发电（地球同步轨道）" text={formatPower(v.spacePowerParts.spsW)} tone={v.spacePowerParts.spsW > 0 ? 'default' : 'muted'}
-          detail="太阳能发电卫星的太阳阵发电；在建造页签的 SPS 卡里造" />
+        <ValueRow label="SPS 发电" text={formatPower(v.spacePowerParts.spsW)} tone={v.spacePowerParts.spsW > 0 ? 'default' : 'muted'}
+          detail="地球同步轨道上太阳能发电卫星的太阳阵发电；在建造页签的 SPS 卡里造" />
         <ValueRow label="月面电源" text={formatPower(v.spacePowerParts.lunarW)} />
         <ValueRow label="合计（太空功率）" text={formatPower(v.spacePowerW)} detail="三项相加" />
       </ValueList>

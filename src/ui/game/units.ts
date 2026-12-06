@@ -34,8 +34,9 @@ export function formatMetric(value: number, unit: string): string {
     case '美元/日': return `${formatUsd(value)}/日`;
     case '美元/月': return `${formatUsd(value)}/月`;
     case '美元/kg': return `${formatUsd(value)}/kg`;
-    case 'kg': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨` : `${formatNumber(value)} kg`;
-    case 'kg/年': return value >= 1e4 ? `${formatNumber(value / 1e3)} 吨/年` : `${formatNumber(value)} kg/年`;
+    // 吨数到“万”以上用中文数量单位（89.1 万吨），与计数同一规则（M4-H2 合并时补，调度方）
+    case 'kg': return value >= 1e4 ? countWith(value / 1e3, '吨') : `${formatNumber(value)} kg`;
+    case 'kg/年': return value >= 1e4 ? `${countWith(value / 1e3, '吨')}/年` : `${formatNumber(value)} kg/年`;
     case '量级': return `${formatSigned(value, 2)} 个量级`;
     case '比例': return formatPct(value, { decimals: value > 0 && value < 0.1 ? 1 : 0 });
     case '': return formatNumber(value);

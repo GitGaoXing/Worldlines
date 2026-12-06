@@ -92,7 +92,7 @@ function PlanCard({ v }: { v: LaunchTabView }) {
                   <span class="tradeoff__note">占运力 {formatMetric(pv.lunarCapacityKgPerYear, 'kg/年')}；一次送到月面要 {formatNumber(v.lunar.cislunarMultiplier)} 架次（含加注），所以只有 1/{formatNumber(v.lunar.cislunarMultiplier)} 到月面</span>
                 </div>
                 <div class="tradeoff__side">
-                  <span class="tradeoff__label">算力卫星与套件 → 太空功率与月面质量门槛</span>
+                  <span class="tradeoff__label">算力卫星与套件 → 阶段三门槛</span>
                   <span class="num">{formatMetric(pv.computeKgPerYear, 'kg/年')}</span>
                   <span class="tradeoff__note">
                     算力卫星、计算套件和 SPS 套件共用这份运力，套件先装载。{v.spsKitKgPerYear > 0 ? `按现在的 SPS 年建造量，SPS 套件一年要 ${formatMetric(v.spsKitKgPerYear, 'kg/年')}${pv.computeKgPerYear > 0 ? `（占这份运力的 ${formatShareOf(Math.min(1, v.spsKitKgPerYear / pv.computeKgPerYear))}${v.spsKitKgPerYear > pv.computeKgPerYear ? '，不够装' : ''}）` : '，这份运力是 0，装不上'}。` : ''}
@@ -124,7 +124,7 @@ function PlanCard({ v }: { v: LaunchTabView }) {
             </div>
           );
         }} />}
-      {v.idleSatellitesWarning && <Hint>有 {waitingText(v)} 在等发射，但算力卫星与套件的运力份额是 0：一件也发不出去。</Hint>}
+      {v.idleSatellitesWarning && <Hint>有{waitingText(v)}在等发射，但算力卫星与套件的运力份额是 0：一件也发不出去。</Hint>}
       <ValueList label="载荷">
         <ValueRow label="待发射" text={`${waitingText(v)} · ${formatMetric(v.waitingKg, 'kg')}`} tone={v.waitingCount > 0 && share <= 0 ? 'warn' : 'default'}
           detail={v.waiting.spsCount > 0 ? `其中 SPS 套件 ${formatMetric(v.waiting.spsKg, 'kg')}；套件排在整星前面先装载` : undefined} />
