@@ -27,13 +27,15 @@
 //   tech        tech.ts            （M3）科技树：研发人力、研究速度、节点进度、效果键 / 加成 / 解锁标志的缓存
 //   oversight   oversight.ts       （M3）监督容量、对齐风险、调度员的委托（第 0 步的代做在 dispatcher.ts，不拥有切片）
 //   signals     signals.ts         （M3）季度信号读数（带噪声）、年终预测题
+//   optimus     optimus.ts         （M4）Optimus 产线、按部署位置的存量、劳动供给、召回（地基为桩：产量仍由 companies 推进）
+//   lunar       lunar.ts           （M4）月面基地、掩体、月壤产线、质量投射器、遥操作 / 自主、月夜、阶段三的质量窗口
 //   events      events.ts          待决事件、决策队列、事件日志、排程
 //   phase       phases.ts          当前阶段、各阶段进入日
 //   history     history.ts         图表用的有界历史缓冲
 //
 // 【以后的扩展点】M5 新增 meta（结局、校准分、洞见）。新增切片时提高 SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS
 // 里写迁移（给旧存档补初值）。M3 的四个切片在第 4 版加入（3→4 迁移）；Neuralink 等级仍在 companies，监督容量读它
-// （oversight.neuralinkLevel 再并上科技解锁）。
+// （oversight.neuralinkLevel 再并上科技解锁）。M4 的两个切片（optimus、lunar）和既有切片的新字段在第 5 版加入（4→5 迁移）。
 
 import { MEDIAN, sampleParams, Y0_USD, type WorldParams } from '../data/priors';
 import { initWorld, observeWorld, stepWorld, type WorldObservation, type WorldState } from './world';
@@ -53,10 +55,12 @@ import { initMarkets, type MarketsState } from './markets';
 import { initTech, type TechState } from './tech';
 import { initOversight, type OversightState } from './oversight';
 import { initSignals, type SignalsState } from './signals';
+import { initOptimus, type OptimusState } from './optimus';
+import { initLunar, type LunarState } from './lunar';
 import { initHistory, recordHistory, type HistoryState } from './history';
 
 /** 存档结构版本。改动 GameState 的形状（加切片、改字段）时加一，并写迁移。 */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** 世界层的每周读数（玩家看不到参数，但游戏机制读这些量；M3 的信号面板在此基础上加噪声）。 */
 export interface WorldReading {
@@ -147,6 +151,8 @@ export interface GameState {
   tech: TechState;
   oversight: OversightState;
   signals: SignalsState;
+  optimus: OptimusState;
+  lunar: LunarState;
   events: EventsState;
   phase: PhaseState;
   history: HistoryState;
@@ -221,6 +227,8 @@ export function createInitialState(seed: number, options: NewGameOptions = {}): 
     tech: initTech(ctx),
     oversight: initOversight(ctx),
     signals: initSignals(ctx),
+    optimus: initOptimus(ctx),
+    lunar: initLunar(ctx),
     events: initEvents(ctx),
     phase: initPhases(ctx),
     history: initHistory(ctx),

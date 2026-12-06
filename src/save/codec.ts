@@ -2,19 +2,22 @@
 //
 // 存档 = 信封 { format, schema, state }，JSON。导出字符串 = 存档 JSON 的 UTF-8 再 base64（便于复制粘贴）。
 // 读档时若 schema 比当前旧，按 MIGRATIONS 逐版升级；比当前新则拒绝（新版本的存档旧代码读不了）。
-// 改动 GameState 形状时：state.ts 的 SCHEMA_VERSION 加一，并在 MIGRATIONS 里加一条“从 n 到 n+1”的迁移。
+// 改动 GameState 形状时：state.ts 的 SCHEMA_VERSION 加一，并在 MIGRATIONS 里加一条“从 n 到 n+1”的迁移；同时检查上一条迁移
+// 有没有调当前代码的 initX 或键表，有的话先把它冻结成写死的第 n 版形状（3 → 4 在 M4 地基冻结，见下）。
 
 import { SCHEMA_VERSION, type GameState, type InitContext, type WorldReading } from '../sim/state';
 import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
-import { COMMIT_MATERIAL_COST_USD, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, type ProjectTemplateId } from '../data/balance';
+import {
+  COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, type ProjectTemplateId,
+} from '../data/balance';
 import { Y0_USD, type WorldParams } from '../data/priors';
+import { START } from '../data/start2027';
+import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS } from '../data/tech';
 import { observeWorld, type WorldState } from '../sim/world';
 import { WORLD_C0_FLOPS } from '../sim/tick';
-import { initMarkets } from '../sim/markets';
-import { initTech } from '../sim/tech';
-import { TECH_NODES } from '../data/tech';
-import { initOversight } from '../sim/oversight';
-import { initSignals } from '../sim/signals';
+import { padFaaCap } from '../sim/launch';
+import { initOptimus } from '../sim/optimus';
+import { initLunar } from '../sim/lunar';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -82,12 +85,65 @@ function migrate2to3(o: Json): Json {
   return { ...o, launch: { ...launch, starship: st } };
 }
 
+// ---- 第 4 版的形状（冻结）---------------------------------------------------------------------------------------
+// M4 地基把 3 → 4 迁移冻结：它只产出这里写死的第 4 版形状，不再调当前代码的 initX、也不读当前的键表，所以以后 GameState
+// 再怎么改，第 3 版存档都先变成严格的第 4 版，再依次交给 4 → 5 及以后的迁移（不冻结的话，旧档会被迁成新版本的形状、
+// 再被后面的迁移处理一遍）。下面的内容就是第 4 版（M3 收尾时）各 initX 的返回值与键表；改它们等于改第 4 版的定义，不要动。
+
+/** 第 4 版的随机流（种子由名字派生，顺序无关）。 */
+const V4_STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'] as const;
+/** 第 4 版科技切片的效果键（初值 1）、加成键（初值 0）、解锁标志（初值 false）。 */
+const V4_TECH_EFFECT_KEYS = [
+  'padTurnaround', 'flightCost', 'launchFailure', 'satPanelWPerKg', 'satRadiatorKgPerM2', 'satComputeWPerKg', 'satBusCost',
+  'gridQueue', 'selfPowerRate', 'chipEfficiency', 'starlinkCapacity', 'grokDiffusion', 'signalNoise', 'alignmentRiskRate', 'safetyResearch',
+] as const;
+const V4_TECH_BONUS_KEYS = ['oversightSlots'] as const;
+const V4_TECH_FLAGS = ['dispatcher', 'autoResearch', 'neuralinkL2', 'neuralinkL3', 'neuralinkL4'] as const;
+/** 第 4 版里由项目承载的科技节点（节点表里的顺序，前置在前）。 */
+const V4_PROJECT_TECH_NODES: readonly { id: string; template: string; prereqs: readonly string[] }[] = [
+  { id: 'shipReflight', template: 'starshipReflight', prereqs: [] },
+  { id: 'orbitalRefuelNode', template: 'orbitalRefueling', prereqs: ['shipReflight'] },
+];
+/** 第 4 版的六个市场（顺序同 priors.CATS）。 */
+const V4_MARKET_KEYS = ['remoteRoutine', 'remoteLongHorizon', 'inPersonRelational', 'licensedAccountable', 'physStructured', 'physUnstructured'] as const;
+/** 第 4 版的五个业务域。 */
+const V4_DELEGATION_DOMAINS = ['launchOps', 'production', 'computeAlloc', 'buildout', 'autoResearch'] as const;
+
+function v4Tech(): Json {
+  const effects: Json = {}, bonuses: Json = {}, flags: Json = {};
+  for (const k of V4_TECH_EFFECT_KEYS) effects[k] = 1;
+  for (const k of V4_TECH_BONUS_KEYS) bonuses[k] = 0;
+  for (const k of V4_TECH_FLAGS) flags[k] = false;
+  return { queue: [], progress: {}, done: [], doneDay: {}, laborPersonYearsPerYear: 0, speedPerYear: 0, effects, bonuses, flags };
+}
+
+function v4Markets(): Json {
+  const cats = V4_MARKET_KEYS.map((key) => ({ key, capPerYear: 0, playerShare: 0, serveFlops: 0, demandPerYear: 0, revenuePerYear: 0 }));
+  return { cats, totalRevenuePerYear: 0, totalDemandPerYear: 0, serveCapacityPerYear: 0 };
+}
+
+function v4Oversight(): Json {
+  const delegations: Json = {};
+  for (const d of V4_DELEGATION_DOMAINS) delegations[d] = { autonomy: 0, sinceDay: null, lastRunDay: null };
+  return {
+    delegations,
+    governanceUsdPerYear: 0, governanceFundedPerYear: 0, safetyUsdPerYear: 0, safetyFundedPerYear: 0,
+    researchThrottle: 1,
+    capacitySlots: 0, usedSlots: 0, unsupervisedSlots: 0,
+    risk: 0, peakRisk: 0, maxUnsupervisedShare: 0, incidentArmed: true, incidents: 0,
+    lostControl: false, lostControlDay: null,
+  };
+}
+
+function v4Signals(): Json {
+  return { readings: [], prevTrue: null, questions: [], nextQuestionId: 1 };
+}
+
 /**
- * 第 3 版 → 第 4 版（M3 地基）：
- * - rng：补新增的随机流（tech、oversight），种子照常由主种子和流名派生；已有的流不动。
- * - 新切片 markets、tech、oversight、signals：调各模块的 initX 给初值（地基里它们与存档时刻无关；需要按日期初始化的量
- *   用“第一次步进时初始化”的写法，例如 events.nextBoardDay = -1）。注意：迁移调的是当前代码的 initX，实现包改了切片初值，
- *   迁移自动跟上；到第 5 版若再改这些切片的形状，要把这里改成写死第 4 版的形状。
+ * 第 3 版 → 第 4 版（M3 地基；M4 地基冻结成只产出第 4 版的形状，见上）：
+ * - rng：补第 4 版新增的随机流（tech、oversight），种子照常由主种子和流名派生；已有的流不动。
+ * - 新切片 markets、tech、oversight、signals：第 4 版的初值（与存档时刻无关；需要按日期初始化的量用“第一次步进时初始化”
+ *   的写法，例如 events.nextBoardDay = -1）。
  * - grok.tree（M2 的占位，从没用过）删掉；科技树在 tech 切片。
  * - world.reading 补 M3 的五个读数（世界产出、增速、机器人存量与产量、太空功率）：用存档里的世界层状态和当前的在轨算力、
  *   Grok 能力重算一次 observeWorld，只取这五个量，原有字段不动。机器人存量与产量是“本周更新后”的值，与下一次世界层步进后
@@ -99,32 +155,31 @@ function migrate2to3(o: Json): Json {
 function migrate3to4(o: Json): Json {
   const seed = (o.seed as number) | 0;
   const rng = { ...(o.rng as Json) };
-  for (const id of STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
+  for (const id of V4_STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
   const world = o.world as Json;
   const params = world.params as WorldParams;
   const ws = world.state as WorldState;
   const orbitalFlops = ((o.orbital as Json).metrics as Json).flops as number;
   const grokG = (o.grok as Json).G as number;
   const obs = observeWorld(ws, params, { extraComputeRel: orbitalFlops / WORLD_C0_FLOPS, frontierG: grokG });
-  const reading: WorldReading = {
-    ...(world.reading as WorldReading),
+  const reading: Json = {
+    ...(world.reading as Json),
     gwpUsdPerYear: Y0_USD * Math.exp(obs.lnY), gwpGrowthPerYear: obs.gwpGrowth,
     robotStock: obs.nRob, robotProductionPerYear: obs.robotProduction, spacePowerW: obs.spacePowerW,
   };
-  const ctx: InitContext = { rng: rng as unknown as RngStreams, params, reading };
   const { tree: _tree, ...grok } = o.grok as Json;
   // 事件切片在第 4 版加了监管裁决的三个量（实现包 E）
   const events = { ...(o.events as Json), regShiftYears: 0, regBonus: 0, govSeenT: null };
-  const tech = initTech(ctx);
+  const tech = v4Tech();
+  const done = tech.done as string[], doneDay = tech.doneDay as Record<string, number>;
   const plist = (o.projects as Json).list as Json[];
-  for (const n of TECH_NODES) {
-    if (n.carrier.kind !== 'project' || !n.prereqs.every((p) => tech.done.includes(p))) continue;
-    const tpl = n.carrier.template;
+  for (const n of V4_PROJECT_TECH_NODES) {
+    if (!n.prereqs.every((p) => done.includes(p))) continue;
     let day = Infinity;
-    for (const p of plist) if (p.template === tpl && p.status === 'done' && typeof p.doneDay === 'number' && p.doneDay < day) day = p.doneDay;
+    for (const p of plist) if (p.template === n.template && p.status === 'done' && typeof p.doneDay === 'number' && p.doneDay < day) day = p.doneDay;
     if (day === Infinity) continue;
-    tech.done.push(n.id);
-    tech.doneDay[n.id] = day;
+    done.push(n.id);
+    doneDay[n.id] = day;
   }
   return {
     ...o,
@@ -132,15 +187,117 @@ function migrate3to4(o: Json): Json {
     world: { ...world, reading },
     grok,
     events,
-    markets: initMarkets(ctx),
+    markets: v4Markets(),
     tech,
-    oversight: initOversight(ctx),
-    signals: initSignals(ctx),
+    oversight: v4Oversight(),
+    signals: v4Signals(),
+  };
+}
+
+/**
+ * 第 4 版 → 第 5 版（M4 地基；M4 设计第 3、13 节）。阶段一的新机制都是中性默认值，迁移后接着跑，旧字段与没存过档的那一局逐位相同。
+ * - rng：补新增的随机流（orbit、optimus、lunar），种子由主种子和流名派生；已有的流不动。
+ * - 新切片 optimus：initOptimus 的初值，再按存档里的 companies.optimus 补产量和存量（年产 > 0 时记成第 0 号产线 ol0，
+ *   存量全部算在自家工厂，cumBuilt = 存量），目标取 companies.targets.optimusPerYear。companies.optimus 和那个目标保留不动——
+ *   地基里 Optimus 的产量仍由 companies 推进（见 optimus.ts 文件头），搬家由调度方安排。
+ * - 新切片 lunar：initLunar 的初值（全零）。
+ * - 既有切片的新字段，取阶段一行为不变的值：
+ *   orbital.design.shell = 'sso'、sizeClass = 'ai1'；在轨批次 source = 'earth'、shell = 'sso'、cumDoseRad = 0；批次与待发射清单的
+ *   规格补 radiatorTempK = START 的 AI1 板温、linkBps = 0、radiationRadPerYear = 0（与 satSpec 在阶段一给的值相同，同结构照样合并）；
+ *   shells.sso.sats = 在轨颗数，其余为 0；kessler 不在进行；metrics 的三个读数为 0。
+ *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0），否则为空；chips.grade：库存全部算标准级。
+ *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
+ *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
+ *   companies.boring.lunarTunnelMPerWeek = 0；oversight.jobsToGrok = { 0, -1 }；markets.phys 两类全为 0。
+ * - tech：补新增的效果键（1）、加成键（0）、解锁标志（false）；已有的缓存值不动（新键还没有节点给效果，所以不用重算）。
+ * 注意：和 M3 的 3 → 4 一样，这里调的是当前代码的 initOptimus / initLunar 和当前的键表，一波实现包改了这两个切片的初值或加了键，
+ * 迁移自动跟上；到第 6 版若再改形状，要像上面的 3 → 4 一样把这里改成写死第 5 版的形状。
+ */
+function migrate4to5(o: Json): Json {
+  const seed = (o.seed as number) | 0;
+  const rng = { ...(o.rng as Json) };
+  for (const id of STREAM_IDS) if (typeof rng[id] !== 'number') rng[id] = deriveStreamSeed(seed, id);
+  const world = o.world as Json;
+  const ctx: InitContext = { rng: rng as unknown as RngStreams, params: world.params as WorldParams, reading: world.reading as WorldReading };
+
+  // ---- 新切片
+  const companies = o.companies as Json;
+  const co = companies.optimus as Json;
+  const perYear = co.perYear as number, stock = co.stock as number;
+  const target = (companies.targets as Json).optimusPerYear;
+  const optimus = initOptimus(ctx);
+  optimus.lines = perYear > 0 ? [{ id: 'ol0', capacityPerYear: perYear, onlineDay: 0, yieldFactor: 1 }] : [];
+  optimus.perYear = perYear;
+  optimus.targetPerYear = typeof target === 'number' ? target : null;
+  optimus.stock = { factory: stock, external: 0, lunar: 0, idle: 0 };
+  optimus.cumBuilt = stock;
+  optimus.cumRetired = 0;
+  const lunar = initLunar(ctx);
+
+  // ---- 在轨
+  const orbital = o.orbital as Json;
+  const om = orbital.metrics as Json;
+  const tempK = START.engineering.radiatorTempAi1.value;
+  const specV5 = (sp: unknown): Json => ({ ...(sp as Json), radiatorTempK: tempK, linkBps: 0, radiationRadPerYear: 0 });
+  const orbitalV5: Json = {
+    ...orbital,
+    design: { ...(orbital.design as Json), shell: 'sso', sizeClass: 'ai1' },
+    manifest: (orbital.manifest as Json[]).map((m) => ({ ...m, spec: specV5(m.spec) })),
+    cohorts: (orbital.cohorts as Json[]).map((c) => ({ ...c, spec: specV5(c.spec), source: 'earth', shell: 'sso', cumDoseRad: 0 })),
+    metrics: { ...om, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: 0 },
+    shells: { sso: { sats: om.satellites as number, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } },
+    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0 },
+  };
+
+  // ---- 芯片
+  const chips = o.chips as Json;
+  const tf = chips.terafab as Json;
+  const modules = tf.built === true
+    ? [{ id: 'tf0', wafersPerMonth: 0, capacityWPerYear: tf.capacityWPerYear, onlineDay: typeof tf.onlineDay === 'number' ? tf.onlineDay : 0, yieldFactor: tf.yieldFactor }]
+    : [];
+
+  // ---- 发射
+  const launch = o.launch as Json;
+  const st = launch.starship as Json;
+  const padAnnualCap: number[] = [];
+  for (let i = 0; i < (st.pads as number); i++) padAnnualCap.push(padFaaCap(i));
+  const withLunar = (p: unknown): Json => ({ ...(p as Json), lunarCargo: 0 });
+  const today = launch.today as Json, cum = launch.cum as Json;
+  const launchV5: Json = {
+    ...launch,
+    starship: { ...st, padAnnualCap },
+    today: { ...today, deliveredKg: withLunar(today.deliveredKg), lostKg: withLunar(today.lostKg) },
+    cum: { ...cum, deliveredKg: withLunar(cum.deliveredKg), lostKg: withLunar(cum.lostKg) },
+    payloadClassKg: { orbitalCompute: st.payloadKg as number, lunarCargo: 0 },
+    cislunarMultiplier: LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
+  };
+
+  // ---- 科技：补新键（中性值）
+  const tech = o.tech as Json;
+  const effects = { ...(tech.effects as Json) }, bonuses = { ...(tech.bonuses as Json) }, flags = { ...(tech.flags as Json) };
+  for (const k of TECH_EFFECT_KEYS) if (typeof effects[k] !== 'number') effects[k] = 1;
+  for (const k of TECH_BONUS_KEYS) if (typeof bonuses[k] !== 'number') bonuses[k] = 0;
+  for (const k of TECH_FLAGS) if (typeof flags[k] !== 'boolean') flags[k] = false;
+
+  const zeroPhys = (): Json => ({ capUsdPerYear: 0, salesUsdPerYear: 0, revenueUsdPerYear: 0 });
+  return {
+    ...o,
+    rng,
+    companies: { ...companies, boring: { ...(companies.boring as Json), lunarTunnelMPerWeek: 0 } },
+    launch: launchV5,
+    chips: { ...chips, modules, grade: { standard: chips.inventoryW as number, space: 0 } },
+    orbital: orbitalV5,
+    compute: { ...(o.compute as Json), backhaulLimited: false, soldFlops: 0 },
+    markets: { ...(o.markets as Json), phys: { physStructured: zeroPhys(), physUnstructured: zeroPhys() } },
+    tech: { ...tech, effects, bonuses, flags },
+    oversight: { ...(o.oversight as Json), jobsToGrok: { share: 0, appliedDay: -1 } },
+    optimus,
+    lunar,
   };
 }
 
 /** 迁移表：键是“从哪一版”。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4 };
+export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4, 4: migrate4to5 };
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 

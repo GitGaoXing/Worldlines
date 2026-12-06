@@ -27,11 +27,16 @@
 //   trySpendExact(spacex, costPerKg × payloadKg, 'launchOps') 付钱，付不出就不飞。
 // - 压力 pressure（kg/年）：demand = 待发射的算力卫星质量按 LAUNCH_BACKLOG_CLEAR_DAYS 折年 + 卫星产线的年产质量；
 //   supply = 年发射能力 × 单次运力。Starlink 只吃剩余运力，不计入需求。
+//
+// 【M4 地基新增的字段】（M4 实现包 E 接上；地基只给初值，阶段一逐位不变）
+// - PayloadKg.lunarCargo（地月货运，today / cum 里恒为 0）；payloadClassKg（各类别的单次运力）；cislunarMultiplier（地月一次几架次）。
+// - starship.padAnnualCap：每个台的年上限（初值 FAA 上限，新台启用时追加）。能力仍按 padFaaCap 算，E 包改成读它。
+// - 发射计划（manifest 份额）没有加地月货运的份额：怎么给月面分运力由 E 包定（见地基报告）。
 
 import {
   ANOMALY_EXPEDITE_COST_FLIGHTS, ANOMALY_EXPEDITE_RISK_MULT, ANOMALY_EXPEDITE_STANDDOWN_FACTOR,
   ANOMALY_OVERHAUL_LEARNING_FLIGHTS, ANOMALY_OVERHAUL_STANDDOWN_FACTOR, ANOMALY_RISK_FLIGHTS, DAYS_PER_YEAR,
-  LAUNCH_BACKLOG_CLEAR_DAYS, LAUNCH_MANIFEST_START, PAD_TURNAROUND_DAYS_REUSE, PHASE1_SHIP_REFLIGHTS,
+  LAUNCH_BACKLOG_CLEAR_DAYS, LAUNCH_MANIFEST_START, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PAD_TURNAROUND_DAYS_REUSE, PHASE1_SHIP_REFLIGHTS,
   REFUEL_MISSION_FLIGHTS, STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_FAILURE_HALF_FLIGHTS, STARSHIP_FAILURE_P0,
   STARSHIP_MAX_FLIGHTS, STARSHIP_SPARE_VEHICLES, STARSHIP_STAND_DOWN_DAYS, STARSHIP_START_BOOSTERS, STARSHIP_START_SHIPS,
   STARSHIP_VEHICLE_TURNAROUND_DAYS,
@@ -49,10 +54,11 @@ import type { ActionResult, LaunchAction } from './actions';
 import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
 
-/** 载荷类别。质量守恒只追踪 orbitalCompute。 */
+/** 载荷类别。质量守恒只追踪 orbitalCompute。lunarCargo（M4 地基新增）是地月货运，不进 orbitalCompute 的质量账；地基恒为 0。 */
 export interface PayloadKg {
   orbitalCompute: number;
   starlink: number;
+  lunarCargo: number;
 }
 
 export interface Vehicle {
@@ -99,6 +105,11 @@ export interface LaunchState {
     riskFlightsLeft: number;
     /** “彻底整改”换来的等效飞行经验（次）：加在失败概率的学习曲线上，只增不减。 */
     reliabilityFlights: number;
+    /**
+     * （M4）每个发射台的年飞行上限，次/年，下标同发射台顺序（长度 = pads）。初值是 FAA 上限 padFaaCap(i)，新台启用时追加；
+     * M4 实现包 E 让项目和节点提高它。地基里能力仍按 padFaaCap 算（两者相等）。
+     */
+    padAnnualCap: number[];
   };
   falcon: {
     flightsPerYear: number;
@@ -113,6 +124,10 @@ export interface LaunchState {
   cum: { deliveredKg: PayloadKg; lostKg: PayloadKg };
   /** 当前 Starship 入轨成本，美元/kg（每天按已验证的复用次数、发射台数和节奏更新）。 */
   costPerKg: number;
+  /** （M4）各载荷类别的单次运力，kg：算力卫星 = starship.payloadKg（迁移时取存档里的值），地月货运地基为 0。M4 实现包 E 维护。 */
+  payloadClassKg: { orbitalCompute: number; lunarCargo: number };
+  /** （M4）地月货运：一次送到月面要几次 Starship 飞行（含加注），初值 LUNAR_CARGO_FLIGHTS_PER_DELIVERY。M4 实现包 E 维护。 */
+  cislunarMultiplier: number;
   /** 发射压力（kg/年）。 */
   pressure: Pressure;
 }
@@ -128,7 +143,9 @@ export function initLaunch(_ctx: InitContext): LaunchState {
   let n = 1;
   for (let i = 0; i < STARSHIP_START_SHIPS; i++) vehicles.push({ id: `s${n++}`, kind: 'ship', flights: 0, status: 'ready', readyDay: 0 });
   for (let i = 0; i < STARSHIP_START_BOOSTERS; i++) vehicles.push({ id: `b${n++}`, kind: 'booster', flights: 0, status: 'ready', readyDay: 0 });
-  const zero = (): PayloadKg => ({ orbitalCompute: 0, starlink: 0 });
+  const zero = (): PayloadKg => ({ orbitalCompute: 0, starlink: 0, lunarCargo: 0 });
+  const padAnnualCap: number[] = [];
+  for (let i = 0; i < X.starshipPads.value; i++) padAnnualCap.push(padFaaCap(i));
   return {
     starship: {
       pads: X.starshipPads.value,
@@ -150,12 +167,15 @@ export function initLaunch(_ctx: InitContext): LaunchState {
       riskMult: 1,
       riskFlightsLeft: 0,
       reliabilityFlights: 0,
+      padAnnualCap,
     },
     falcon: { flightsPerYear: X.falconLaunchesPerYear.value, costPerKg: X.falconInternalCostPerKg.value },
     manifest: { ...LAUNCH_MANIFEST_START },
     today: { flights: 0, deliveredKg: zero(), lostKg: zero() },
     cum: { deliveredKg: zero(), lostKg: zero() },
     costPerKg: X.starshipCostPerKg.value,
+    payloadClassKg: { orbitalCompute: starshipPayloadKg(), lunarCargo: 0 },
+    cislunarMultiplier: LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
     pressure: makePressure(),
   };
 }
@@ -357,7 +377,7 @@ export function loadableComputeKg(s: GameState, capKg: number): number {
 // 每日步进
 // ============================================================================
 
-function clearPayload(p: PayloadKg): void { p.orbitalCompute = 0; p.starlink = 0; }
+function clearPayload(p: PayloadKg): void { p.orbitalCompute = 0; p.starlink = 0; p.lunarCargo = 0; }
 
 function removeVehicle(st: LaunchState['starship'], v: Vehicle): void {
   const i = st.vehicles.indexOf(v);
@@ -400,6 +420,7 @@ function applyCompletions(s: GameState): void {
         break;
       case 'launchPad':
         st.pads++;
+        st.padAnnualCap.push(padFaaCap(st.pads - 1));
         logEvent(s, 'launch', `第 ${st.pads} 个 Starship 发射台启用（FAA 年上限 ${padFaaCap(st.pads - 1)} 次）`, 'good');
         break;
       default: break;

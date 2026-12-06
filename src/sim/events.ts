@@ -61,7 +61,10 @@ export type DecisionKind =
   | 'merger' | 'board' | 'leaseExpiry' | 'launchAnomaly' | 'projectMilestone' | 'modelRelease'
   // M3 新增：年终预测题（signals；答案是概率，用 answerForecast 行动回答，'skip' 选项 = 不作答）、监管裁决与世界里程碑带来的选择
   // （events 自己）、对齐事故（oversight）。
-  | 'forecastQuestion' | 'regulatory' | 'worldMilestone' | 'alignmentIncident';
+  | 'forecastQuestion' | 'regulatory' | 'worldMilestone' | 'alignmentIncident'
+  // M4 地基新增（只注册类型，地基里还不会出现）：壳层碰撞级联与太阳风暴（orbital，'orbit' 流）、Terafab 良率爬坡（chips）、
+  // Optimus 召回（optimus，'optimus' 流）。处理函数见 actions.DECISION_HANDLERS，现在是桩。
+  | 'kesslerCascade' | 'solarStorm' | 'terafabYield' | 'optimusRecall';
 
 export interface DecisionOption {
   id: string;

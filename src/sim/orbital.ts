@@ -27,6 +27,14 @@
 // - 有卫星在等发射而发射计划里算力卫星的份额是 0：记一条提醒日志（直到份额改成正数或清单发空之前不重复）。
 // - 压力 pressure（卫星产线的芯片，W/年）：demand = min(目标, 产能) × 单星芯片功率，supply = 平滑后的实际造星速度 × 单星芯片功率。
 // - setSatelliteDesign：三个份额 ≥ SAT_MIN_SHARE、之和为 1（已实现）；只影响之后造的卫星。
+//
+// 【M4 地基新增的字段】（M4 实现包 A 接上；现在都是中性初值，阶段一逐位不变）
+// - design.shell（'sso' | 'dawnDusk'，默认 sso）、design.sizeClass（'ai1' | 'heavy'，默认 ai1；massKg 暂时仍是 AI1 的质量）。
+// - spec.radiatorTempK（板温，K，= 当前技术的板温）、spec.linkBps（激光链路，bit/s，0）、spec.radiationRadPerYear（年剂量，rad，0）：每批次冻结。
+// - cohort.source（'earth' | 'moon'）、cohort.shell、cohort.cumDoseRad（累计剂量，rad）：入轨时记 earth、当前设计的壳层、0。
+//   在轨批次只和来源、壳层都相同的最后一个批次合并（阶段一恒为 earth / sso，合并结果不变）。
+// - shells（各壳层的颗数与碎片指数）、kessler（碰撞级联）、metrics.backhaulBps / sellableFlops / specificPowerWPerKg：初值 0，暂不维护。
+// - 行动 setSatelliteShell、setSatelliteSizeClass、deorbitCohort 和决策 'kesslerCascade'、'solarStorm' 只有桩（还没有开放 / 不会出现）。
 
 import {
   DAYS_PER_YEAR, FCC_WARN_LEAD_DAYS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE,
@@ -43,7 +51,17 @@ import { techEffect } from './tech';
 import { logEvent } from './events';
 import { formatGameDate, isoToDay } from './calendar';
 import type { ActionResult, OrbitalAction } from './actions';
+import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
+
+/** 轨道壳层（M4）：太阳同步轨道、晨昏轨道。 */
+export const SHELL_IDS = ['sso', 'dawnDusk'] as const;
+export type ShellId = (typeof SHELL_IDS)[number];
+/** 卫星规格档（M4）：AI1、重型。 */
+export const SAT_SIZE_CLASSES = ['ai1', 'heavy'] as const;
+export type SatSizeClass = (typeof SAT_SIZE_CLASSES)[number];
+/** 在轨质量的来源（M4）：地球发射、月面投射。 */
+export type MassSource = 'earth' | 'moon';
 
 /** 卫星设计：质量配比（三者之和为 1，平台质量另按 SAT_BUS_MASS_SHARE）和整星质量。 */
 export interface SatDesign {
@@ -54,6 +72,10 @@ export interface SatDesign {
   massKg: number;
   /** 日距，AU（近地轨道 = 1）。 */
   distanceAU: number;
+  /** （M4）轨道壳层；默认 sso。 */
+  shell: ShellId;
+  /** （M4）规格档；默认 ai1（massKg 暂时仍是 AI1 的质量）。 */
+  sizeClass: SatSizeClass;
 }
 
 /** 由设计和当前技术算出的单星规格（纯数据，存进批次，之后不随技术变）。 */
@@ -71,6 +93,12 @@ export interface SatSpec {
   chipW: number;
   /** 芯片能效，FLOP/J。 */
   flopsPerJ: number;
+  /** （M4）散热板温度，K。 */
+  radiatorTempK: number;
+  /** （M4）激光链路容量，bit/s（地基为 0）。 */
+  linkBps: number;
+  /** （M4）年辐射剂量，rad(Si)/年（地基为 0）。 */
+  radiationRadPerYear: number;
 }
 
 /** 在轨批次。 */
@@ -80,6 +108,12 @@ export interface Cohort {
   count: number;
   spec: SatSpec;
   launchedDay: number;
+  /** （M4）质量来源。 */
+  source: MassSource;
+  /** （M4）所在壳层。 */
+  shell: ShellId;
+  /** （M4）累计辐射剂量，rad(Si)。 */
+  cumDoseRad: number;
 }
 
 /** 待发射的一组卫星（同一设计）。 */
@@ -120,7 +154,17 @@ export interface OrbitalState {
     /** Σ count × min(发电, 散热, 芯片)，W。 */
     effectiveW: number;
     flops: number;
+    /** （M4）回传带宽合计，bit/s（地基为 0，暂不维护）。 */
+    backhaulBps: number;
+    /** （M4）回传带宽允许卖出的算力，FLOP/s（地基为 0，暂不维护）。 */
+    sellableFlops: number;
+    /** （M4）整星比功率 = 有效功率 / 在轨质量，W/kg（地基为 0，暂不维护）。 */
+    specificPowerWPerKg: number;
   };
+  /** （M4）各壳层的颗数与碎片指数（地基为 0，暂不维护）。 */
+  shells: Record<ShellId, { sats: number; debrisIndex: number }>;
+  /** （M4）碰撞级联：是否进行中、到哪天（不在进行为 -1）、叠加的年损失率。 */
+  kessler: { cascadeActive: boolean; untilDay: number; lossRatePerYear: number };
   pressure: Pressure;
 }
 
@@ -207,6 +251,9 @@ export function satSpec(d: SatDesign, tech: SatTech): SatSpec {
     heatW: radiatorCapacityW(radiatorKg / tech.radiatorKgPerM2, tech.emissivity, tech.radiatorTempK),
     chipW: computeKg * tech.computeWPerKg,
     flopsPerJ: tech.flopsPerJ,
+    radiatorTempK: tech.radiatorTempK,
+    linkBps: 0,
+    radiationRadPerYear: 0,
   };
 }
 
@@ -226,6 +273,8 @@ export function initOrbital(_ctx: InitContext): OrbitalState {
     panelShare: AI1.panelShare, radiatorShare: AI1.radiatorShare, computeShare: AI1.computeShare,
     massKg: AI1.massKg,
     distanceAU: 1,
+    shell: 'sso',
+    sizeClass: 'ai1',
   };
   return {
     design,
@@ -242,7 +291,9 @@ export function initOrbital(_ctx: InitContext): OrbitalState {
     stagedChipW: 0,
     buildRateSmooth: 0,
     idleReminderSent: false,
-    metrics: { satellites: 0, massKg: 0, powerW: 0, heatW: 0, chipW: 0, effectiveW: 0, flops: 0 },
+    metrics: { satellites: 0, massKg: 0, powerW: 0, heatW: 0, chipW: 0, effectiveW: 0, flops: 0, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: 0 },
+    shells: { sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } },
+    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0 },
     pressure: makePressure(),
   };
 }
@@ -315,17 +366,21 @@ export function satsToGroundParity(launchUsdPerKg: number, learningRate: number 
 
 // ---------------------------------------------------------------- 内部
 
-/** 当前设计的单星芯片功率，W（与 satSpec 的算法逐位相同，但不分配内存）。 */
+/**
+ * 当前设计的单星芯片功率，W（与 satSpec 的算法逐位相同，但不分配内存）：计算载荷质量 × 计算载荷比功率，
+ * 比功率含科技效果 satComputeWPerKg（与 currentSatTech 同一个乘法顺序；M4 地基修正了漏读，效果为 1 时逐位不变）。
+ */
 function designChipW(s: GameState): number {
   const d = s.orbital.design;
   const busKg = d.massKg * SAT_BUS_MASS_SHARE;
   const rest = d.massKg - busKg;
-  return rest * d.computeShare * START.engineering.computePayloadSpecificPower.value;
+  return rest * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
 function sameStructure(a: SatSpec, b: SatSpec): boolean {
   return a.massKg === b.massKg && a.panelKg === b.panelKg && a.radiatorKg === b.radiatorKg && a.computeKg === b.computeKg
-    && a.busKg === b.busKg && a.powerW === b.powerW && a.heatW === b.heatW && a.chipW === b.chipW;
+    && a.busKg === b.busKg && a.powerW === b.powerW && a.heatW === b.heatW && a.chipW === b.chipW
+    && a.radiatorTempK === b.radiatorTempK && a.linkBps === b.linkBps && a.radiationRadPerYear === b.radiationRadPerYear;
 }
 
 /** 造好一颗进 manifest（与最后一项同结构就合并，能效按颗数加权）。 */
@@ -339,18 +394,22 @@ function pushManifest(o: OrbitalState, spec: SatSpec): void {
   }
 }
 
-/** 并入在轨批次（与最后一个批次同结构就合并，能效按颗数加权）。 */
+/**
+ * 并入在轨批次（与最后一个批次同结构、同来源、同壳层就合并，能效按颗数加权）。地基：从地球发射，壳层取当前设计的壳层
+ * （造星时没有记壳层；阶段一恒为 sso），累计剂量从 0 起。
+ */
 function addCohort(s: GameState, count: number, spec: SatSpec): void {
   const o = s.orbital;
   if (o.cohorts.length === 0) {
     logEvent(s, 'orbital', `第一批算力卫星入轨：${+count.toFixed(1)} 颗，每颗有效功率 ${Math.round(specEffectiveW(spec) / 1e3)} kW`, 'good');
   }
+  const source: MassSource = 'earth', shell = o.design.shell;
   const last = o.cohorts.length > 0 ? o.cohorts[o.cohorts.length - 1] : null;
-  if (last !== null && sameStructure(last.spec, spec)) {
+  if (last !== null && last.source === source && last.shell === shell && sameStructure(last.spec, spec)) {
     last.spec.flopsPerJ = (last.spec.flopsPerJ * last.count + spec.flopsPerJ * count) / (last.count + count);
     last.count += count;
   } else {
-    o.cohorts.push({ id: `c${o.nextCohortId++}`, count, spec: { ...spec }, launchedDay: s.day });
+    o.cohorts.push({ id: `c${o.nextCohortId++}`, count, spec: { ...spec }, launchedDay: s.day, source, shell, cumDoseRad: 0 });
   }
 }
 
@@ -496,5 +555,17 @@ export function handleOrbitalAction(s: GameState, a: OrbitalAction): ActionResul
       s.orbital.productionPerYear = a.perYear;
       return { ok: true };
     }
+    // ---- M4 地基：只有桩（M4 实现包 A 实现）----
+    case 'setSatelliteShell':
+      return { ok: false, code: 'unsupported', message: '换轨道壳层还没有开放' };
+    case 'setSatelliteSizeClass':
+      return { ok: false, code: 'unsupported', message: '换卫星规格还没有开放' };
+    case 'deorbitCohort':
+      return { ok: false, code: 'unsupported', message: '主动离轨还没有开放' };
   }
+}
+
+/** 'kesslerCascade'、'solarStorm' 决策。地基包：桩（这两种决策还不会出现），接受任何选项、不做事。 */
+export function resolveOrbitalDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+  return { ok: true };
 }

@@ -13,8 +13,12 @@ import { createRng, gauss, logn } from './rng';
  * eta 项目工期区间的隐藏种子），这样一个选择不会让别的系统的随机序列错位。
  * M3：signals（季度读数的噪声；M2 起就有、从未被抽过）、events（M3 的经营与世界线事件；同上）、tech（科技树，地基新增）、
  * oversight（对齐事故，地基新增）。'market' 从未被抽过（加训奖励用的是 grokBonus）；存档里有这个键，所以先留着。
+ * M4 地基新增（暂未使用）：orbit（壳层碰撞级联、太阳风暴）、optimus（Optimus 召回）、lunar（月面事件）。
  */
-export const STREAM_IDS = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'] as const;
+export const STREAM_IDS = [
+  'world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight',
+  'orbit', 'optimus', 'lunar',
+] as const;
 export type StreamId = (typeof STREAM_IDS)[number];
 /** 各流的当前状态（有符号 32 位整数）。 */
 export type RngStreams = Record<StreamId, number>;

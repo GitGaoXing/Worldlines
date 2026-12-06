@@ -1,0 +1,388 @@
+// M4 地基的骨架测试：新切片与新字段的初值（阶段一行为不变）、桩是空操作、新切片的 initX 不读世界线参数、每日顺序的两个新槽、
+// 新随机流、流速接口、存档 4 → 5 迁移（第 3、4 版的 fixture）与冻结的 3 → 4、新行动与新决策种类的桩、satComputeWPerKg 漏读的修正、
+// runPhases 骨架。阶段二、三门槛的判定在 tests/phases.test.ts。各实现包在自己的测试文件里补具体行为。
+//
+// fixture（tests/fixtures/）由地基包生成，之后不要重新生成（它们记的是旧版本代码的结果）：
+// - save-v4.json：M3 收尾时的代码（第 4 版），种子 42、默认的抽样世界线、默认策略玩 800 天后存档。
+// - save-v4.cont364.json：同一存档在 M3 代码里按默认策略再推进 364 天后的关键量。
+// - save-v3.json：M2 收尾时的代码（第 3 版，提交 3c0986d），同样的玩法，800 天后存档。
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  BASE_DAYS_PER_MINUTE, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, OPTIMUS_FIRST_UNIT_COST_USD, PHASE_SPEED_FACTOR, SPEED_MULTIPLIERS,
+} from '../src/data/balance';
+import type { WorldParams } from '../src/data/priors';
+import { START } from '../src/data/start2027';
+import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS } from '../src/data/tech';
+import { applyAction, DECISION_HANDLERS, validateShape, type Action } from '../src/sim/actions';
+import { stepChips } from '../src/sim/chips';
+import type { Decision, DecisionKind } from '../src/sim/events';
+import { checkInvariants, findJsonHazard } from '../src/sim/invariants';
+import { padFaaCap } from '../src/sim/launch';
+import { initLunar, moonMassShare, playerSpacePowerW, stepLunar } from '../src/sim/lunar';
+import { initOptimus, stepOptimus } from '../src/sim/optimus';
+import { currentSatTech, satSpec, stepOrbital } from '../src/sim/orbital';
+import { daysForMinutes, daysPerMinute, minutesForDays, phaseSpeedFactor } from '../src/sim/pacing';
+import { defaultPolicy } from '../src/sim/policy';
+import { createStreams, deriveStreamSeed, STREAM_IDS } from '../src/sim/random';
+import { cloneState, createInitialState, SCHEMA_VERSION, type GameState, type InitContext } from '../src/sim/state';
+import { techBonus, techEffect, techUnlocked } from '../src/sim/tech';
+import { advance } from '../src/sim/tick';
+import { deserializeState, MIGRATIONS } from '../src/save/codec';
+import { runPhase1, runPhases } from '../tools/simulate';
+
+type J = Record<string, any>;
+
+const json = (x: unknown): string => JSON.stringify(x);
+const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+
+/**
+ * 4 → 5 迁移按存档时的现值补、没存过档的一局停在初值的桩字段：optimus（照 companies.optimus）、chips.grade（照库存）、
+ * orbital.shells（照在轨颗数）。地基里没有 step 维护也没有 step 读它们，所以其余字段照样逐位相同。
+ */
+function withoutDerivedStubs(s: GameState): J {
+  const o = JSON.parse(json(s)) as J;
+  delete o.optimus; delete o.chips.grade; delete o.orbital.shells;
+  return o;
+}
+
+/** 动态键的表（键是科技节点 id，随进度变）：只比“是对象”，不比键。 */
+const DYNAMIC_KEY_PATHS = new Set(['tech.progress', 'tech.doneDay']);
+
+/**
+ * 两个状态的形状差异：只比对象的键与值的类别（对象 / 数组 / 标量的 typeof）；任一边是 null 的不比（可空字段）；
+ * 数组两边都非空时比第一个元素。返回差异的说明，形状相同返回空数组。
+ */
+function shapeDiff(a: unknown, b: unknown, path = '', out: string[] = []): string[] {
+  if (a === null || b === null) return out;
+  const kind = (x: unknown): string => (Array.isArray(x) ? 'array' : typeof x === 'object' ? 'object' : typeof x);
+  const ka = kind(a), kb = kind(b);
+  if (ka !== kb) { out.push(`${path}：${ka} ≠ ${kb}`); return out; }
+  if (ka === 'array') {
+    const xa = a as unknown[], xb = b as unknown[];
+    if (xa.length > 0 && xb.length > 0) shapeDiff(xa[0], xb[0], `${path}[0]`, out);
+    return out;
+  }
+  if (ka !== 'object' || DYNAMIC_KEY_PATHS.has(path)) return out;
+  const ak = Object.keys(a as J), bk = Object.keys(b as J);
+  for (const k of ak) if (!bk.includes(k)) out.push(`${path ? `${path}.` : ''}${k}：只在前者`);
+  for (const k of bk) if (!ak.includes(k)) out.push(`${path ? `${path}.` : ''}${k}：只在后者`);
+  for (const k of ak) if (bk.includes(k)) shapeDiff((a as J)[k], (b as J)[k], path ? `${path}.${k}` : k, out);
+  return out;
+}
+
+let fresh800: GameState | null = null;
+/** 当前代码里从头玩 fixture 那一局（种子 42、抽样世界线、默认策略）到第 800 天。 */
+function freshAt800(): GameState {
+  if (fresh800 === null) {
+    fresh800 = createInitialState(42);
+    advance(fresh800, 800, { policy: defaultPolicy });
+  }
+  return cloneState(fresh800);
+}
+
+describe('M4 地基：新切片与新字段的初值（阶段一行为不变）', () => {
+  it('开局：第 5 版；optimus 按 START、lunar 全零；既有切片的新字段是中性值；新科技键中性；状态是纯 JSON', () => {
+    const s = createInitialState(1);
+    expect(SCHEMA_VERSION).toBe(5);
+    expect(s.schema).toBe(5);
+    // optimus：年产与 companies 的开局值相同（地基里产量仍由 companies 推进），存量 0
+    expect(s.optimus.perYear).toBe(START.tesla.optimusProduction.value);
+    expect(s.optimus.perYear).toBe(s.companies.optimus.perYear);
+    expect(s.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: s.optimus.perYear, onlineDay: 0, yieldFactor: 1 }]);
+    expect(s.optimus.stock).toEqual({ factory: 0, external: 0, lunar: 0, idle: 0 });
+    expect(s.optimus.targetPerYear).toBeNull();
+    expect(s.optimus.unitCostUsd).toBe(OPTIMUS_FIRST_UNIT_COST_USD);
+    expect(s.optimus.recall).toEqual({ active: false, untilDay: -1, severity: 0 });
+    // lunar：全零（极地起步：polarShare = 1），阶段三的两个读数
+    expect(s.lunar.base).toEqual({ built: false, onlineDay: -1, powerW: 0, storageWh: 0, polarShare: 1 });
+    expect(s.lunar.drivers).toEqual([]);
+    expect(s.lunar.window).toEqual({ day: [], earthKg: [], moonKg: [], earthSumKg: 0, moonSumKg: 0 });
+    expect(moonMassShare(s)).toBe(0);
+    expect(playerSpacePowerW(s)).toBe(s.orbital.metrics.powerW);
+    // 在轨
+    expect([s.orbital.design.shell, s.orbital.design.sizeClass]).toEqual(['sso', 'ai1']);
+    expect(s.orbital.shells).toEqual({ sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
+    expect(s.orbital.kessler).toEqual({ cascadeActive: false, untilDay: -1, lossRatePerYear: 0 });
+    expect([s.orbital.metrics.backhaulBps, s.orbital.metrics.sellableFlops, s.orbital.metrics.specificPowerWPerKg]).toEqual([0, 0, 0]);
+    const spec = satSpec(s.orbital.design, currentSatTech(s));
+    expect([spec.radiatorTempK, spec.linkBps, spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, 0]);
+    // 芯片、算力、发射、公司、监督、市场
+    expect(s.chips.modules).toEqual([]);
+    expect(s.chips.grade).toEqual({ standard: 0, space: 0 });
+    expect([s.compute.backhaulLimited, s.compute.soldFlops]).toEqual([false, 0]);
+    expect(s.launch.payloadClassKg).toEqual({ orbitalCompute: s.launch.starship.payloadKg, lunarCargo: 0 });
+    expect(s.launch.cislunarMultiplier).toBe(LUNAR_CARGO_FLIGHTS_PER_DELIVERY);
+    expect(s.launch.starship.padAnnualCap).toEqual(Array.from({ length: s.launch.starship.pads }, (_, i) => padFaaCap(i)));
+    expect([s.launch.today.deliveredKg.lunarCargo, s.launch.cum.deliveredKg.lunarCargo, s.launch.cum.lostKg.lunarCargo]).toEqual([0, 0, 0]);
+    expect(s.companies.boring.lunarTunnelMPerWeek).toBe(0);
+    expect(s.oversight.jobsToGrok).toEqual({ share: 0, appliedDay: -1 });
+    const zero = { capUsdPerYear: 0, salesUsdPerYear: 0, revenueUsdPerYear: 0 };
+    expect(s.markets.phys).toEqual({ physStructured: zero, physUnstructured: zero });
+    for (const k of TECH_EFFECT_KEYS) expect(techEffect(s, k), k).toBe(1);
+    for (const k of TECH_BONUS_KEYS) expect(techBonus(s, k), k).toBe(0);
+    for (const f of TECH_FLAGS) expect(techUnlocked(s, f), f).toBe(false);
+    expect(findJsonHazard(s)).toBeNull();
+  });
+
+  it('新切片的 initX 不读 ctx.params、不抽随机数；换种子、换世界线，初值都一样', () => {
+    const s = createInitialState(7, { worldLine: 'sampled' });
+    const trap = new Proxy({} as WorldParams, {
+      get: (_t, k) => { throw new Error(`initX 读了 ctx.params.${String(k)}`); },
+      has: (_t, k) => { throw new Error(`initX 查了 ctx.params 里有没有 ${String(k)}`); },
+      ownKeys: () => { throw new Error('initX 枚举了 ctx.params'); },
+    });
+    const rng = { ...s.rng };
+    const ctx: InitContext = { rng, params: trap, reading: s.world.reading };
+    expect(initOptimus(ctx)).toEqual(s.optimus);
+    expect(initLunar(ctx)).toEqual(s.lunar);
+    expect(rng).toEqual(s.rng);
+    const r = createInitialState(8, { worldLine: 'reference' });
+    expect(r.optimus).toEqual(s.optimus);
+    expect(r.lunar).toEqual(s.lunar);
+  });
+
+  it('每日顺序：optimus 在 chips 之后、ground 之前（4b），lunar 在 launch 之后、orbital 之前（6b），其余顺序不动', () => {
+    const src = readFileSync(new URL('../src/sim/tick.ts', import.meta.url), 'utf8');
+    const body = src.slice(src.indexOf('export function stepDayInPlace'));
+    const order = ['stepCompanies(s)', 'stepProjects(s)', 'stepChips(s)', 'stepOptimus(s)', 'stepGround(s)', 'stepLaunch(s)', 'stepLunar(s)', 'stepOrbital(s)', 'stepCompute(s)'];
+    const at = order.map((c) => body.indexOf(c));
+    for (let i = 0; i < order.length; i++) expect(at[i], order[i]).toBeGreaterThanOrEqual(0);
+    for (let i = 1; i < order.length; i++) expect(at[i] > at[i - 1], `${order[i - 1]} → ${order[i]}`).toBe(true);
+  });
+
+  it('桩是空操作：默认策略玩 900 天，新切片停在初值、桩字段不动、批次记 earth / sso，不变量全程成立', () => {
+    const s = createInitialState(3);
+    advance(s, 900, { policy: defaultPolicy, ctx: { checkInvariants: true } });
+    const before = json(s);
+    stepOptimus(s);
+    stepLunar(s);
+    expect(json(s)).toBe(before);
+    const ctx: InitContext = { rng: s.rng, params: s.world.params, reading: s.world.reading };
+    expect(s.optimus).toEqual(initOptimus(ctx));
+    expect(s.lunar).toEqual(initLunar(ctx));
+    expect(s.orbital.cohorts.length).toBeGreaterThan(0);
+    for (const c of s.orbital.cohorts) {
+      expect([c.source, c.shell, c.cumDoseRad]).toEqual(['earth', 'sso', 0]);
+      expect([c.spec.radiatorTempK, c.spec.linkBps, c.spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, 0]);
+    }
+    expect(s.orbital.shells).toEqual({ sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
+    expect(s.chips.grade).toEqual({ standard: 0, space: 0 });
+    expect(s.launch.starship.padAnnualCap).toEqual(Array.from({ length: s.launch.starship.pads }, (_, i) => padFaaCap(i)));
+    expect(s.launch.cum.deliveredKg.lunarCargo).toBe(0);
+    expect(s.oversight.jobsToGrok).toEqual({ share: 0, appliedDay: -1 });
+    expect(s.markets.phys.physStructured.revenueUsdPerYear + s.markets.phys.physUnstructured.revenueUsdPerYear).toBe(0);
+  });
+});
+
+describe('M4 地基：随机流与流速', () => {
+  it('新随机流只往后加（orbit、optimus、lunar），第 4 版的 14 条流顺序与种子不变', () => {
+    const v4 = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'];
+    expect(STREAM_IDS.slice(0, v4.length)).toEqual(v4);
+    expect(STREAM_IDS.slice(v4.length)).toEqual(['orbit', 'optimus', 'lunar']);
+    const r = createStreams(99);
+    for (const id of STREAM_IDS) expect(r[id], id).toBe(deriveStreamSeed(99, id));
+  });
+
+  it('流速接口：阶段一、倍速 1 逐位等于 BASE_DAYS_PER_MINUTE；各阶段、各倍速与界面 store 现在的算法逐位相同', () => {
+    expect(daysPerMinute(1)).toBe(BASE_DAYS_PER_MINUTE);
+    expect(phaseSpeedFactor(1)).toBe(1);
+    for (const speed of SPEED_MULTIPLIERS) {
+      for (let p = 1; p <= 7; p++) {
+        const pf = PHASE_SPEED_FACTOR[p - 1] ?? PHASE_SPEED_FACTOR[PHASE_SPEED_FACTOR.length - 1];
+        expect(daysPerMinute(p, speed), `阶段 ${p}、×${speed}`).toBe(BASE_DAYS_PER_MINUTE * speed * pf);
+      }
+    }
+    for (const d of [1, 364, 1386, 1624.5]) {
+      expect(minutesForDays(d, 1)).toBe(d / BASE_DAYS_PER_MINUTE);
+      expect(daysForMinutes(minutesForDays(d, 3), 3)).toBeCloseTo(d, 9);
+    }
+  });
+});
+
+describe('M4 地基：存档 4 → 5（fixture）', () => {
+  const v4Text = fixture('save-v4.json');
+  const v4 = JSON.parse(v4Text) as { schema: number; state: J };
+  const cont = JSON.parse(fixture('save-v4.cont364.json')) as J;
+
+  it('第 4 版存档读成第 5 版：与当前代码里没存过档的同一局逐键相同（桩字段除外），桩字段按存档时的现值补', () => {
+    expect(v4.schema).toBe(4);
+    const r = deserializeState(v4Text);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.migratedFrom).toBe(4);
+    const m = r.state;
+    expect(m.schema).toBe(5);
+    expect(findJsonHazard(m)).toBeNull();
+    checkInvariants(m);
+    expect(withoutDerivedStubs(m)).toEqual(withoutDerivedStubs(freshAt800()));
+    const old = v4.state;
+    expect(m.optimus.perYear).toBe(old.companies.optimus.perYear);
+    expect(m.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: old.companies.optimus.perYear, onlineDay: 0, yieldFactor: 1 }]);
+    expect(m.optimus.stock).toEqual({ factory: old.companies.optimus.stock, external: 0, lunar: 0, idle: 0 });
+    expect([m.optimus.cumBuilt, m.optimus.cumRetired]).toEqual([old.companies.optimus.stock, 0]);
+    expect(m.optimus.targetPerYear).toBe(old.companies.targets.optimusPerYear);
+    expect(m.companies.optimus).toEqual(old.companies.optimus);
+    expect(m.chips.grade).toEqual({ standard: old.chips.inventoryW, space: 0 });
+    expect(m.orbital.shells).toEqual({ sso: { sats: old.orbital.metrics.satellites, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
+    expect(m.lunar).toEqual(createInitialState(1).lunar);
+  });
+
+  it('迁移后接着跑 364 天：旧字段与同一存档在 M3 代码里接着跑的结果逐位相同，不变量全程成立', () => {
+    const r = deserializeState(v4Text);
+    if (!r.ok) throw new Error(r.error);
+    const s = r.state;
+    const res = advance(s, cont.contDays as number, { policy: defaultPolicy, ctx: { checkInvariants: true } });
+    expect(res.stoppedBy).toBe(cont.stoppedBy);
+    expect(s.day).toBe(cont.day);
+    expect(s.phase.current).toBe(cont.phase);
+    expect(s.phase.enteredDay).toEqual(cont.enteredDay);
+    expect(s.finance.pools).toEqual(cont.pools);
+    expect(Object.fromEntries(Object.entries(s.finance.entities).map(([k, v]) => [k, v.debtUsd]))).toEqual(cont.debtUsd);
+    expect(s.orbital.metrics.effectiveW).toBe(cont.orbitalEffectiveW);
+    expect(s.orbital.metrics.massKg).toBe(cont.orbitalMassKg);
+    expect(s.orbital.metrics.satellites).toBe(cont.orbitalSatellites);
+    expect(s.ground.metrics.effectiveW).toBe(cont.groundEffectiveW);
+    expect(s.chips.inventoryW).toBe(cont.chipsInventoryW);
+    expect(s.launch.starship.flightsGame).toBe(cont.flightsGame);
+    expect(s.grok.G).toBe(cont.grokG);
+    expect(s.projects.credibility).toBe(cont.credibility);
+    expect(s.companies.optimus.perYear).toBe(cont.optimusPerYear);
+    expect(s.companies.optimus.stock).toBe(cont.optimusStock);
+    expect(s.tech.done).toEqual(cont.techDone);
+    expect(s.stats).toEqual(cont.stats);
+    const oldRng = cont.rng as Record<string, number>;
+    expect(Object.keys(oldRng).length).toBe(14);
+    for (const id of Object.keys(oldRng)) expect(s.rng[id as keyof typeof s.rng], id).toBe(oldRng[id]);
+  });
+});
+
+describe('M4 地基：存档 3 → 4 → 5（fixture）与冻结的 3 → 4', () => {
+  const v3Text = fixture('save-v3.json');
+  const v3 = JSON.parse(v3Text) as { schema: number; state: J };
+  const v4 = JSON.parse(fixture('save-v4.json')) as { schema: number; state: J };
+
+  it('冻结的 3 → 4 只产出第 4 版的形状：与 M3 代码存的第 4 版存档形状相同，没有第 5 版的字段', () => {
+    expect(v3.schema).toBe(3);
+    const s4 = MIGRATIONS[3](JSON.parse(json(v3.state)) as J) as J;
+    expect(shapeDiff(s4, v4.state)).toEqual([]);
+    expect('optimus' in s4 || 'lunar' in s4).toBe(false);
+    expect(Object.keys(s4.rng).sort()).toEqual(Object.keys(v4.state.rng).sort());
+    expect(Object.keys(s4.tech.effects).sort()).toEqual(Object.keys(v4.state.tech.effects).sort());
+    expect(Object.keys(s4.tech.bonuses).sort()).toEqual(Object.keys(v4.state.tech.bonuses).sort());
+    expect(Object.keys(s4.tech.flags).sort()).toEqual(Object.keys(v4.state.tech.flags).sort());
+  });
+
+  it('第 3 版存档读成第 5 版：形状与当前代码的同一局相同，接着跑 364 天不变量全程成立', () => {
+    const r = deserializeState(v3Text);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.migratedFrom).toBe(3);
+    const s = r.state;
+    expect(s.schema).toBe(5);
+    expect(findJsonHazard(s)).toBeNull();
+    expect(shapeDiff(s, freshAt800())).toEqual([]);
+    expect(Object.keys(s.rng).sort()).toEqual([...STREAM_IDS].sort());
+    checkInvariants(s);
+    const day0 = s.day;
+    const res = advance(s, 364, { policy: defaultPolicy, ctx: { checkInvariants: true } });
+    expect(res.stoppedBy).toBe('days');
+    expect(s.day).toBe(day0 + 364);
+    expect(findJsonHazard(s)).toBeNull();
+  });
+});
+
+describe('M4 地基：新行动与新决策种类（桩）', () => {
+  const stubs: Action[] = [
+    { type: 'setSatelliteShell', shell: 'dawnDusk' },
+    { type: 'setSatelliteSizeClass', sizeClass: 'heavy' },
+    { type: 'deorbitCohort', cohortId: 'c1' },
+    { type: 'setJobsToGrok', share: 0.3 },
+    { type: 'setOptimusDeployment', factory: 0.5, external: 0.3, lunar: 0, idle: 0.2 },
+  ];
+
+  it('形状校验', () => {
+    for (const a of stubs) expect(validateShape(a), a.type).toBeNull();
+    const bad: unknown[] = [
+      { type: 'setSatelliteShell', shell: 'geo' },
+      { type: 'setSatelliteSizeClass', sizeClass: 'tiny' },
+      { type: 'deorbitCohort', cohortId: '' },
+      { type: 'setJobsToGrok', share: 1.5 },
+      { type: 'setOptimusDeployment', factory: 0.5, external: 0.3, lunar: 0, idle: 0.1 },
+      { type: 'setOptimusDeployment', factory: -0.1, external: 0.6, lunar: 0.3, idle: 0.2 },
+    ];
+    for (const a of bad) expect(validateShape(a)?.ok, json(a)).toBe(false);
+  });
+
+  it('五个新行动还没开放：返回 unsupported，状态和行动计数都不变', () => {
+    const s = createInitialState(2);
+    const before = json(s);
+    for (const a of stubs) {
+      const r = applyAction(s, a);
+      expect(r.ok ? 'ok' : r.code, a.type).toBe('unsupported');
+    }
+    expect(json(s)).toBe(before);
+  });
+
+  it('四种新决策已注册到所属模块的处理函数；桩接受选项、不改状态（地基里不会出现）', () => {
+    const kinds: DecisionKind[] = ['kesslerCascade', 'solarStorm', 'terafabYield', 'optimusRecall'];
+    const s = createInitialState(2);
+    const before = json(s);
+    for (const kind of kinds) {
+      const d: Decision = { ...s.events.pending!, kind };
+      expect(DECISION_HANDLERS[kind](s, d, d.defaultOptionId), kind).toEqual({ ok: true });
+    }
+    expect(json(s)).toBe(before);
+  });
+});
+
+describe('M4 地基：satComputeWPerKg 的漏读已修正', () => {
+  it('造星的芯片需求（在轨压力、芯片压力）跟着计算载荷比功率的科技效果走，与 satSpec 的单星芯片功率一致', () => {
+    const base = createInitialState(4);
+    base.orbital.lineCapacityPerYear = 100;
+    base.orbital.productionPerYear = 100;
+    const run = (mul: number): GameState => {
+      const s = cloneState(base);
+      s.tech.effects.satComputeWPerKg = mul;
+      stepChips(s);
+      stepOrbital(s);
+      return s;
+    };
+    const a = run(1), b = run(2);
+    const chipA = satSpec(a.orbital.design, currentSatTech(a)).chipW, chipB = satSpec(b.orbital.design, currentSatTech(b)).chipW;
+    expect(chipB / chipA).toBeCloseTo(2, 12);
+    expect(a.orbital.pressure.demand).toBe(100 * chipA);
+    expect(b.orbital.pressure.demand).toBe(100 * chipB);
+    // 芯片压力 = 地面缺口 + 卫星产线 × 单星芯片功率；地面部分两边相同
+    expect((b.chips.pressure.demand - a.chips.pressure.demand) / (100 * (chipB - chipA))).toBeCloseTo(1, 9);
+  });
+});
+
+describe('M4 地基：runPhases 骨架', () => {
+  it('阶段一的读数与 runPhase1 逐位相同；跑到阶段三时停在阶段二（Optimus 年产是桩），阶段二记成没走完', () => {
+    const p1 = runPhase1(1, { line: 'reference', maxYears: 10, lean: true });
+    expect(p1.reached).toBe(true);
+    const r2 = runPhases(1, { line: 'reference', maxYears: 10 });
+    expect([r2.reachedPhase, r2.stoppedBy, r2.daysStepped]).toEqual([2, 'phase', p1.daysStepped]);
+    expect(r2.phases.length).toBe(1);
+    const ph1 = r2.phases[0];
+    expect(ph1.enteredDay).toBe(0);
+    expect(ph1.days).toBe(p1.phaseDays);
+    expect(ph1.minutes).toBe(p1.minutes);
+    expect(ph1.decisions).toBe(p1.decisions);
+    expect(ph1.minutesPerDecision).toBe(p1.minutesPerDecision);
+    expect(ph1.bottleneckDays).toEqual(p1.bottleneckDays);
+
+    const r3 = runPhases(1, { line: 'reference', toPhase: 3, maxYears: 8 });
+    expect([r3.reachedPhase, r3.stoppedBy]).toEqual([2, 'days']);
+    expect(r3.phases.map((p) => p.phase)).toEqual([1, 2]);
+    expect(r3.phases[0]).toEqual(ph1);
+    const ph2 = r3.phases[1];
+    expect(ph2.enteredDay).toBe(r3.final.phase.enteredDay[2]);
+    expect([ph2.days, ph2.minutes]).toEqual([null, null]);
+    expect(ph2.decisions).toBe(r3.final.stats.decisionsAnswered - ph1.decisions);
+    // 瓶颈按推进后所在的阶段记：跨进阶段二的那一天记在阶段二
+    expect(Object.values(ph2.bottleneckDays).reduce((x, y) => x + y, 0)).toBe(r3.daysStepped - ph2.enteredDay + 1);
+  });
+});

@@ -16,12 +16,13 @@ import { CAPEX_LINES, handleEconomyAction, resolveEconomyDecision } from './econ
 import { handleCompanyAction, resolveCompanyDecision } from './companies';
 import { handleProjectAction, resolveProjectDecision } from './projects';
 import { handleLaunchAction, resolveLaunchDecision } from './launch';
-import { handleChipsAction } from './chips';
-import { handleOrbitalAction } from './orbital';
+import { handleChipsAction, resolveChipsDecision } from './chips';
+import { SAT_SIZE_CLASSES, SHELL_IDS, handleOrbitalAction, resolveOrbitalDecision, type SatSizeClass, type ShellId } from './orbital';
 import { handleComputeAction, resolveComputeDecision } from './compute';
 import { handleResearchAction, resolveResearchDecision } from './research';
 import { handleTechAction } from './tech';
 import { DELEGATION_DOMAINS, MAX_AUTONOMY, handleOversightAction, resolveOversightDecision, type Autonomy, type DelegationDomain } from './oversight';
+import { handleOptimusAction, resolveOptimusDecision } from './optimus';
 import { resolveForecastAnswer, resolveSignalsDecision } from './signals';
 import { resolveEventDecision } from './events';
 import { closePending, type Decision, type DecisionKind } from './events';
@@ -52,7 +53,11 @@ export type LaunchAction = { type: 'setLaunchPlan'; starshipFlightsPerYear: numb
 
 export type OrbitalAction =
   | { type: 'setSatelliteDesign'; panelShare: number; radiatorShare: number; computeShare: number }
-  | { type: 'setSatelliteProduction'; perYear: number };
+  | { type: 'setSatelliteProduction'; perYear: number }
+  // M4 地基新增（只有桩，M4 实现包 A 实现）：之后造的卫星用哪个壳层、哪个规格档；主动离轨一个在轨批次。
+  | { type: 'setSatelliteShell'; shell: ShellId }
+  | { type: 'setSatelliteSizeClass'; sizeClass: SatSizeClass }
+  | { type: 'deorbitCohort'; cohortId: string };
 
 export type ChipsAction = { type: 'setChipOrders'; wattsPerYear: number; split: { ground: number; orbital: number } };
 
@@ -75,11 +80,21 @@ export type TechAction = { type: 'setResearchQueue'; queue: string[] };
 export type OversightAction =
   | { type: 'setDelegation'; domain: DelegationDomain; autonomy: Autonomy }
   | { type: 'setOversightBudget'; governanceUsdPerYear: number; safetyUsdPerYear: number }
-  | { type: 'setResearchThrottle'; throttle: number };
+  | { type: 'setResearchThrottle'; throttle: number }
+  // M4 地基新增（只有桩，M4 实现包 C 实现）：“岗位交给 Grok”的份额 0–1（调度方 R-9：是设置，不是业务域）。
+  | { type: 'setJobsToGrok'; share: number };
+
+// ---- M4 新增 ----
+
+/**
+ * Optimus 的部署：存量按份额分到自家工厂、对外（体力市场）、月面、闲置，四项之和为 1。归 optimus.ts。
+ * 地基只有桩（还没有开放）；形状是地基定的，M4 实现包 C 实现。
+ */
+export type OptimusAction = { type: 'setOptimusDeployment'; factory: number; external: number; lunar: number; idle: number };
 
 export type Action =
   | DecisionAction | EconomyAction | ProjectAction | LaunchAction | OrbitalAction | ChipsAction | ComputeAction | CompanyAction
-  | ForecastAction | ResearchAction | TechAction | OversightAction;
+  | ForecastAction | ResearchAction | TechAction | OversightAction | OptimusAction;
 
 export type ActionType = Action['type'];
 
@@ -178,6 +193,18 @@ export function validateShape(a: unknown): ActionResult | null {
       return isNonNeg(x.governanceUsdPerYear) && isNonNeg(x.safetyUsdPerYear) ? null : fail('invalid', '预算不能为负');
     case 'setResearchThrottle':
       return isShare(x.throttle) ? null : fail('invalid', '限速必须在 0–100% 之间');
+    // ---- M4 ----
+    case 'setSatelliteShell':
+      return typeof x.shell === 'string' && (SHELL_IDS as readonly string[]).includes(x.shell) ? null : fail('invalid', '没有这个轨道壳层');
+    case 'setSatelliteSizeClass':
+      return typeof x.sizeClass === 'string' && (SAT_SIZE_CLASSES as readonly string[]).includes(x.sizeClass) ? null : fail('invalid', '没有这种卫星规格');
+    case 'deorbitCohort':
+      return isId(x.cohortId) ? null : fail('invalid', '缺少批次 id');
+    case 'setJobsToGrok':
+      return isShare(x.share) ? null : fail('invalid', '份额必须在 0–100% 之间');
+    case 'setOptimusDeployment':
+      if (!isShare(x.factory) || !isShare(x.external) || !isShare(x.lunar) || !isShare(x.idle)) return fail('invalid', '份额必须在 0–100% 之间');
+      return sumsToOne(x.factory as number, x.external as number, x.lunar as number, x.idle as number) ? null : fail('invalid', '各处的份额之和必须是 100%');
     default:
       return fail('invalid', `未知的操作类型：${x.type}`);
   }
@@ -201,6 +228,11 @@ export const DECISION_HANDLERS: Readonly<Record<DecisionKind, DecisionHandler>> 
   regulatory: resolveEventDecision,
   worldMilestone: resolveEventDecision,
   alignmentIncident: resolveOversightDecision,
+  // M4 地基：桩（这几种决策还不会出现）。
+  kesslerCascade: resolveOrbitalDecision,
+  solarStorm: resolveOrbitalDecision,
+  terafabYield: resolveChipsDecision,
+  optimusRecall: resolveOptimusDecision,
 };
 
 function answerDecision(s: GameState, a: DecisionAction): ActionResult {
@@ -247,14 +279,16 @@ export function applyAction(s: GameState, a: Action): ActionResult {
     case 'startProject': case 'setProjectFunding': case 'cancelProject': case 'commitProject':
       r = handleProjectAction(s, a); break;
     case 'setLaunchPlan': r = handleLaunchAction(s, a); break;
-    case 'setSatelliteDesign': case 'setSatelliteProduction': r = handleOrbitalAction(s, a); break;
+    case 'setSatelliteDesign': case 'setSatelliteProduction': case 'setSatelliteShell': case 'setSatelliteSizeClass': case 'deorbitCohort':
+      r = handleOrbitalAction(s, a); break;
     case 'setChipOrders': r = handleChipsAction(s, a); break;
     case 'setComputeAllocation': r = handleComputeAction(s, a); break;
     case 'setUnitTarget': r = handleCompanyAction(s, a); break;
     case 'answerForecast': r = answerForecast(s, a); break;
     case 'setResearchSpend': r = handleResearchAction(s, a); break;
     case 'setResearchQueue': r = handleTechAction(s, a); break;
-    case 'setDelegation': case 'setOversightBudget': case 'setResearchThrottle': r = handleOversightAction(s, a); break;
+    case 'setDelegation': case 'setOversightBudget': case 'setResearchThrottle': case 'setJobsToGrok': r = handleOversightAction(s, a); break;
+    case 'setOptimusDeployment': r = handleOptimusAction(s, a); break;
   }
   if (r.ok) s.stats.actionsApplied++;
   return r;

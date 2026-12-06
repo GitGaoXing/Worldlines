@@ -1,18 +1,22 @@
 // phases.ts — 阶段门槛判定（PLAN「六个阶段」）。门槛只看玩家自己造出来的东西，不看世界层的里程碑。
 //
-// 【所有权】切片 state.phase。已实现阶段一 → 二的判定；阶段二以后的门槛在 M4/M5 补（数值已在 balance）。
-// 读：launch.starship（复飞、加注）、orbital.metrics（在轨有效功率）、companies.optimus。
+// 【所有权】切片 state.phase。已接入阶段一 → 二、二 → 三、三 → 四的判定（M4 地基）；阶段四以后的门槛在 M5 补（数值已在 balance）。
+// 读：launch.starship（复飞、加注）、orbital.metrics（在轨有效功率）、optimus.perYear（Optimus 年产）、
+//     lunar.moonMassShare / playerSpacePowerW（阶段三：新增在轨质量来自月球的比例、太空功率）。
+// M4 地基里 optimus.perYear 和月面的量还是桩（停在初值），所以阶段二、三的判定接上了但不会因它们达标（实现包 C、D 接上后生效）。
 
 import {
   PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, PHASE2_OPTIMUS_PER_YEAR, PHASE2_ORBITAL_COMPUTE_W,
+  PHASE3_MOON_MASS_SHARE, PHASE3_SPACE_POWER_W,
 } from '../data/balance';
 import { logEvent } from './events';
+import { moonMassShare, playerSpacePowerW } from './lunar';
 import type { GameState, InitContext } from './state';
 
 export const PHASE_LABELS = ['', '地球', '近地轨道', '地月空间', '小行星带', '水星与戴森群', '套娃脑'] as const;
 export const MAX_PHASE = 6;
-/** 门槛已经接入判定的最后一个阶段（现在只有阶段一 → 二）。之后的阶段照常显示门槛进度，但还不会推进（M4/M5 接入）。 */
-export const LAST_JUDGED_PHASE = 1;
+/** 门槛已经接入判定的最后一个阶段（阶段一 → 二到三 → 四）。之后的阶段照常显示门槛进度（如果有），但还不会推进（M5 接入）。 */
+export const LAST_JUDGED_PHASE = 3;
 
 const PHASE_NUMERALS = ['', '一', '二', '三', '四', '五', '六'];
 
@@ -54,21 +58,32 @@ export function phaseThresholds(s: GameState): ThresholdItem[] {
     ];
     case 2: return [
       item('orbitalW', '在轨算力', s.orbital.metrics.effectiveW, PHASE2_ORBITAL_COMPUTE_W, 'W'),
-      item('optimus', 'Optimus 年产', s.companies.optimus.perYear, PHASE2_OPTIMUS_PER_YEAR, '台/年'),
+      item('optimus', 'Optimus 年产', s.optimus.perYear, PHASE2_OPTIMUS_PER_YEAR, '台/年'),
+    ];
+    case 3: return [
+      item('moonShare', '新增在轨质量来自月球', moonMassShare(s), PHASE3_MOON_MASS_SHARE, '比例'),
+      item('spaceW', '太空功率', playerSpacePowerW(s), PHASE3_SPACE_POWER_W, 'W'),
     ];
     default: return [];
   }
 }
 
-/** 当前阶段的门槛是否全部达成。阶段二以后（M4 起）暂不判定。 */
+/** 当前阶段的门槛是否全部达成。阶段四以后（M5 起）暂不判定。 */
 export function phaseComplete(s: GameState): boolean {
   // 热路径：每天调用，不分配内存（与 phaseThresholds 的条件保持一致）。
-  if (s.phase.current === 1) {
-    const st = s.launch.starship;
-    return st.maxShipReflights >= PHASE1_SHIP_REFLIGHTS && st.refuelsDone >= PHASE1_ORBITAL_REFUELS
-      && s.orbital.metrics.effectiveW >= PHASE1_ORBITAL_COMPUTE_W;
+  switch (s.phase.current) {
+    case 1: {
+      const st = s.launch.starship;
+      return st.maxShipReflights >= PHASE1_SHIP_REFLIGHTS && st.refuelsDone >= PHASE1_ORBITAL_REFUELS
+        && s.orbital.metrics.effectiveW >= PHASE1_ORBITAL_COMPUTE_W;
+    }
+    case 2:
+      return s.orbital.metrics.effectiveW >= PHASE2_ORBITAL_COMPUTE_W && s.optimus.perYear >= PHASE2_OPTIMUS_PER_YEAR;
+    case 3:
+      return moonMassShare(s) >= PHASE3_MOON_MASS_SHARE && playerSpacePowerW(s) >= PHASE3_SPACE_POWER_W;
+    default:
+      return false;
   }
-  return false;
 }
 
 /** 每日判定（tick 顺序 11）。达成即进入下一阶段，进入日 = 下一天。 */

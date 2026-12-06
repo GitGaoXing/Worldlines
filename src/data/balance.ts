@@ -49,8 +49,10 @@ export const PHASE1_ORBITAL_COMPUTE_W = 1e9;
 export const PHASE2_ORBITAL_COMPUTE_W = 100e9;
 /** 阶段二：Optimus 年产量，台/年。 */
 export const PHASE2_OPTIMUS_PER_YEAR = 1e6;
-/** 阶段三：太空功率，W（M4 接入，M2 不判定）。 */
+/** 阶段三：太空功率，W（M4 接入判定；按装机发电算 = 在轨卫星发电 + 月面电源，不按算力，调度方 R-1）。 */
 export const PHASE3_SPACE_POWER_W = 10e12;
+/** 阶段三：近 364 天新增的在轨质量里来自月球的比例要达到多少（PLAN 只给了文字“过半”；M4 地基新增）。 */
+export const PHASE3_MOON_MASS_SHARE = 0.5;
 /** 阶段四：太空功率，W（K = 1.0）。 */
 export const PHASE4_SPACE_POWER_W = 1e16;
 /** 阶段五：截获的太阳功率，W（太阳输出的 10%）。 */
@@ -828,3 +830,51 @@ export const POLICY_FORECAST_MIN_YEARS = 0.25;
 export const POLICY_FORECAST_REF_YEARS = 60;
 /** 填的概率夹在这个区间里（不填 0 和 100%），按整百分点取整（界面的粒度）。 */
 export const POLICY_FORECAST_P_RANGE: readonly [number, number] = [0.02, 0.98];
+
+// ============================================================================
+// M4 各实现包的常数（阶段二、三）。每个包只往自己的小节里加；用 Edit 小范围追加，不要整文件重写。
+// 地基只放定契约时就需要的常数（切片初值要用的）。现实数据的规矩见调度方决定：只有一手出处的进 start2027.ts
+// （一波里只由包 E 改），其余（二手、推算、查不到）作为占位放在各包自己的小节，注释写
+// “设定值，待核：见 M4 研究清单 R-n” 或 “设定值，待核：M4_DATA.json 第 n 项（二手/推算，区间 …）”。
+// 阶段门槛的数值在文件开头的「阶段门槛」小节（PHASE3_MOON_MASS_SHARE 已由地基加上）。
+// ============================================================================
+
+// ---- M4-A：轨道（orbital.ts）----
+// 归实现包 A（质量配比扩展、晨昏轨道、芯片耐温、辐射老化、整星比功率读数；壳层容量与碰撞级联、主动离轨；批次合并）。
+// 放：SHELL_DEFS（各壳层的 sunGain、年剂量、容量）、KESSLER_*（级联速率、警戒利用率、硬上限余量）、SAT_DOSE_*（剂量敏感度、预算）、
+//     MAX_COHORTS（批次上限，调度方 R-15 定为 256）、MAX_DAILY_GROWTH（不变量 I-6 的单步增长上限）。
+
+// ---- M4-B：芯片与 Terafab 量产（chips.ts）----
+// 归实现包 B（Terafab 模块化、片/月 → W/年、模块良率爬坡、空间级芯片、'terafabYield' 决策）。
+// 放：CHIP_W_PER_WAFER（由一期反解，使一期仍约 0.79 GW/年）、CHIP_SPACE_GRADE_*（份额上限、溢价）、CHIP_NON_SPACE_DOSE_PENALTY 等。
+
+// ---- M4-C：Optimus、体力市场、岗位交给 Grok（optimus.ts、markets.ts、oversight.ts、economy.ts 的人力成本乘点）----
+// 归实现包 C。放：OPTIMUS_*（单线上限、学习率、机载算力、单台人力、召回概率）、体力市场的单台年收入、JOBS_TO_GROK_*（监督占用、省下的人力成本）。
+// 体力市场渠道的改正（调度方 R-5：physStructured ← Cybercab，physUnstructured ← Optimus）改的是上面「M3-A」小节的 MARKET_PHYS_CHANNELS，由 C 包做。
+
+/** Optimus 首台单位成本，美元/台（Wright 律的第一台成本；optimus 切片 unitCostUsd 的初值）。设定值，待核：见 M4 研究清单 R-1。 */
+export const OPTIMUS_FIRST_UNIT_COST_USD = 1e5;
+
+// ---- M4-D：月面工业（lunar.ts；companies.ts 的月面掘进；projects.ts 的月面项目模板）----
+// 归实现包 D（掩体与屏蔽、月壤造太阳翼/散热板/结构、质量投射器、遥操作与 ROB、月夜、阶段三的质量窗口）。
+// 放：LUNAR_*（倍增天数 LUNAR_DOUBLING_DAYS = 420 见调度方 R-3、月夜下限、遥操作效率、掘进折减、月面太阳翼比功率、窗口天数）、
+//     极地站址的面积上限（调度方 R-13）、质量投射器的占位（Ames 暑期研究量级，二手）。
+
+// ---- M4-E：发射扩张（launch.ts）----
+// 归实现包 E（Starship 200 吨运力、发射台年上限档、环评扩容项目、地月货运）。
+// 放：PAD_ANNUAL_CAP_*（一天多次发射的上限档，调度方 R-2：项目 + 节点双解锁）、LAUNCH_SITE_EXPANSION_MUL、POLICY_MAX_CONCURRENT_PADS_LATE 等。
+
+/**
+ * 地月货运：一次送到月面要几次 Starship 飞行（含在轨加注），launch.cislunarMultiplier 的初值（越小越好；deepSpaceTug 节点改善）。
+ * 设定值，待核：见 M4 研究清单 R-11（公开讨论里 Artemis HLS 的加注次数区间 4–22，取偏低值）。
+ */
+export const LUNAR_CARGO_FLIGHTS_PER_DELIVERY = 6;
+
+// ---- M4-F：算力分配与回传带宽（compute.ts；policy.ts 的 computeAlloc 规则）----
+// 归实现包 F（不是地基包）：回传带宽封顶可卖的在轨算力、开放“算力分配”业务域（调度方 R-7：阶段一不可委托、规则不生效）。
+// 放：BACKHAUL_BITS_PER_FLOP、SAT_LINK_BPS_BASE（设定值，待核：R-5、R-6）、TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR 等。
+
+// ---- M4-G：门槛、流速、科技树解锁与离线（phases.ts、pacing.ts、tech.ts、data/tech.ts、save/offline.ts）----
+// 归实现包 G（科技树 phase ≥ 4 才锁定、阶段三节点的真效果、预研与可重复的工程迭代节点（调度方 R-8 的 C + D）、离线按阶段流速（R-12））。
+// 放：可重复节点的工作量倍数与等级上限、预研相关的常数等。流速本身仍是上面「日历与流速」小节的 BASE_DAYS_PER_MINUTE 与
+// 「阶段门槛」小节的 PHASE_SPEED_FACTOR，sim/pacing.ts 读它们。

@@ -97,6 +97,8 @@ export interface CompaniesState {
     tunnelingMPerWeek: number;
     /** 已运营隧道，m。 */
     tunnelM: number;
+    /** （M4）月面掘进速度，m/周（M4 实现包 D 维护；地基为 0）。 */
+    lunarTunnelMPerWeek: number;
   };
   /** 各单元的扩张目标（setUnitTarget），单位同对应字段；null = 维持。 */
   targets: { starlinkSubscribers: number | null; cybercabPerYear: number | null; optimusPerYear: number | null };
@@ -122,7 +124,7 @@ export function initCompanies(_ctx: InitContext): CompaniesState {
     starlink: { subscribers: X.starlinkSubscribers.value, arpuUsdPerMonth: X.starlinkArpu.value, satellites: X.starlinkOperating.value, v3Satellites: 0, lastDeliveredKg: 0 },
     optimus: { perYear: T.optimusProduction.value, stock: 0 },
     neuralink: { implants: START.neuralink.implants.value, bandwidthBitS: START.neuralink.bandwidth.value, level: NEURALINK_START_LEVEL },
-    boring: { tunnelingMPerWeek: START.boring.tunnelingSpeed.value, tunnelM: START.boring.vegasLoopLength.value },
+    boring: { tunnelingMPerWeek: START.boring.tunnelingSpeed.value, tunnelM: START.boring.vegasLoopLength.value, lunarTunnelMPerWeek: 0 },
     targets: { starlinkSubscribers: null, cybercabPerYear: null, optimusPerYear: null },
     governance: { merger: { status: 'undecided', decidedDay: null, reviewEndDay: null }, compTiersUnlocked: T.compPlanTiersUnlocked.value },
     labour: makePressure(),

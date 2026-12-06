@@ -47,20 +47,35 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - signalNoise        信号面板读数噪声的倍数（越小越好）。signals（实现包 B 读）
  * - alignmentRiskRate  无人看管时对齐风险累积速度的倍数（越小越好）。oversight（实现包 D 读）
  * - safetyResearch     安全研究每周降低风险的速度的倍数。oversight（实现包 D 读）
+ *
+ * M4 地基新增（还没有节点给它们效果、也还没有读取点，恒为 1；读者由 M4 实现包接上，括号里是设计第 5、6、8 节的出处）：
+ * - satRadHardening     卫星年辐射剂量的除数（越大越好：spec.radiationRadPerYear = 壳层年剂量 / 它）。orbital（A，5.1）
+ * - shellCapacity       每个轨道壳层容量的倍数。orbital（A，5.2）
+ * - kesslerRisk         碰撞级联风险的倍数（越小越好）。orbital（A，5.2）
+ * - cislunarMultiplier  地月货运每次要几架次的倍数（越小越好）。launch（E，5.9 / 6.3）
+ * - teleopProductivity  月面遥操作效率的倍数。lunar（D，6.4）
+ * - lunarProductivity   月面 Optimus 产出的倍数。lunar（D，8.2）
+ * - physSaleableShare   体力市场可卖份额的倍数。markets（C，5.6 / 8.2）
+ * - researcherCost      研究人力单价的倍数（越小越好：同样的钱买更多人年）。tech.researchLaborFromSpend（G，8.2）
+ * - terafabRamp         Terafab 良率爬坡天数的倍数（越小越好）。chips（B，5.4）
  */
 export const TECH_EFFECT_KEYS = [
   'padTurnaround', 'flightCost', 'launchFailure',
   'satPanelWPerKg', 'satRadiatorKgPerM2', 'satComputeWPerKg', 'satBusCost',
   'gridQueue', 'selfPowerRate', 'chipEfficiency', 'starlinkCapacity',
   'grokDiffusion', 'signalNoise', 'alignmentRiskRate', 'safetyResearch',
+  // M4
+  'satRadHardening', 'shellCapacity', 'kesslerRisk', 'cislunarMultiplier', 'teleopProductivity', 'lunarProductivity',
+  'physSaleableShare', 'researcherCost', 'terafabRamp',
 ] as const;
 export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
 
 /**
  * 加成键（加法，默认 0）：
- * - oversightSlots  监督容量的加成，格（评测、可解释性、自动研究审计）。oversight.capacity（实现包 D 读）
+ * - oversightSlots        监督容量的加成，格（评测、可解释性、自动研究审计）。oversight.capacity（实现包 D 读）
+ * - satRadiatorTempGainK  （M4 地基新增，恒为 0）散热板温度的加量，K：板温 = START 的 AI1 板温 + 它（芯片耐温；设计 5.1，A 包读）。
  */
-export const TECH_BONUS_KEYS = ['oversightSlots'] as const;
+export const TECH_BONUS_KEYS = ['oversightSlots', 'satRadiatorTempGainK'] as const;
 export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
 
 /**
@@ -102,6 +117,13 @@ export interface TechNodeDef {
   carrier: TechCarrier;
   effects: readonly TechEffect[];
   unlocks: readonly TechFlag[];
+  // ---- M4 地基新增的可选字段（只定类型；现有节点都不填，M4 实现包 G 接上）----
+  /** 完成后允许立项的项目模板（projects.handleProjectAction 的 startProject 校验它；设计 8.2）。 */
+  unlocksProject?: readonly ProjectTemplateId[];
+  /** 可重复的工程迭代节点（调度方 R-8 方案 D）：做完一级还能再做下一级，每级工作量按倍数上涨、效果固定。 */
+  repeatable?: boolean;
+  /** 可重复节点的等级上限（由 START 的物理极限封住；不填 = 不可重复或没有上限，由 G 包定）。 */
+  maxLevel?: number;
 }
 
 // ============================================================================

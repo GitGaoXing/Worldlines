@@ -44,7 +44,7 @@ describe('M3 地基：新切片与桩', () => {
   it('开局有四个新切片，初值是中性的，状态是纯 JSON', () => {
     const s = createInitialState(1);
     expect(s.schema).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(4);
+    expect(SCHEMA_VERSION).toBe(5); // M4 地基升到 5（新切片 optimus、lunar），4 → 5 的迁移见 tests/m4-foundation.test.ts
     expect(s.markets.cats.map((m) => m.revenuePerYear)).toEqual([0, 0, 0, 0, 0, 0]);
     for (const k of TECH_EFFECT_KEYS) expect(techEffect(s, k)).toBe(1);
     for (const k of TECH_BONUS_KEYS) expect(techBonus(s, k)).toBe(0);
@@ -187,9 +187,12 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     expect(a.day).toBe(b.day);
     // 信号切片（实现包 B）第 3 版存档里没有：迁移后从空开始，迁移后的第一个季度边界只记真值、不出读数（也就不抽 'signals' 流），
     // 所以这两样不比；其余逐位相同。
+    // M4 地基的桩字段也不比：4 → 5 迁移按存档时的现值补（optimus 照 companies.optimus、chips.grade 照库存、orbital.shells 照卫星数），
+    // 没存过档的那一局停在初值（桩没有 step 维护）；两边的 step 都不读它们，其余照样逐位相同。
     const noSignals = (x: GameState): unknown => {
       const o = JSON.parse(json(x)) as Record<string, any>;
       delete o.signals; delete o.rng.signals;
+      delete o.optimus; delete o.chips.grade; delete o.orbital.shells;
       return o;
     };
     expect(noSignals(a)).toEqual(noSignals(b));

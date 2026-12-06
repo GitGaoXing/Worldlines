@@ -9,6 +9,8 @@
 // 输出：每个种子一行（阶段一用时 = 游戏日与基础流速下的现实分钟、三项门槛各自达成的日期、各瓶颈类型占的时间比例、
 //       决策个数与平均间隔），汇总（中位数、±25% 内的比例、决策密度、瓶颈先后），以及一个种子的逐年摘要。
 // 结果是情景，不是预测。runPhase1 也给 tests/pacing.test.ts 用。
+// runPhases（M4 地基新增的骨架）：跑到指定阶段，逐阶段记用时（分钟按各阶段自己的流速折算，sim/pacing.ts）、瓶颈和决策；
+// 命令行暂时仍走 runPhase1，输出不变（M4 实现包 I 接到 --to-phase 上）。
 
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +24,8 @@ import { playerComputeFlops, playerComputeW, playerKardashev, totalCash } from '
 import { ocfPerYear } from '../src/sim/economy';
 import { gapOOM } from '../src/sim/research';
 import { GROUP_CONSTRAINTS, type GroupConstraint } from '../src/sim/ids';
+import { minutesForDays } from '../src/sim/pacing';
+import { phaseDurationDays } from '../src/sim/phases';
 
 export type BottleneckKey = GroupConstraint | 'none';
 export const BOTTLENECK_KEYS: readonly BottleneckKey[] = [...GROUP_CONSTRAINTS, 'none'];
@@ -161,6 +165,81 @@ export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
 export function bottleneckOrder(r: Phase1Run): GroupConstraint[] {
   return GROUP_CONSTRAINTS.filter((k) => r.bottleneckFirstDay[k] !== null)
     .sort((a, b) => (r.bottleneckFirstDay[a]! - r.bottleneckFirstDay[b]!));
+}
+
+// ============================================================================
+// 多阶段（M4 地基：骨架）
+// ============================================================================
+
+/** 一个阶段的读数。 */
+export interface PhaseRun {
+  phase: number;
+  /** 进入这个阶段的游戏日。 */
+  enteredDay: number;
+  /** 这个阶段的用时，游戏日；没走完（到上限年数或停在决策）为 null。 */
+  days: number | null;
+  /** 折合这个阶段自己的基础流速下的现实分钟（pacing.minutesForDays）；没走完为 null。 */
+  minutes: number | null;
+  /** 这个阶段里各瓶颈类型占的天数（与 runPhase1 同一个记法：按推进后所在的阶段记，跨进 toPhase 的那天不记）。 */
+  bottleneckDays: Record<BottleneckKey, number>;
+  /** 这个阶段里回答的决策数。 */
+  decisions: number;
+  /** 决策平均间隔，现实分钟（没走完的阶段按已经走的天数算）。 */
+  minutesPerDecision: number | null;
+}
+
+export interface PhasesRun {
+  seed: number;
+  line: 'reference' | 'sampled';
+  /** 跑到的阶段（s.phase.current）。 */
+  reachedPhase: number;
+  /** 阶段一到 min(跑到的阶段, toPhase − 1) 逐阶段的读数（最后一个可能没走完）。 */
+  phases: PhaseRun[];
+  daysStepped: number;
+  stoppedBy: string;
+  final: GameState;
+}
+
+/**
+ * 把一个种子跑到进入 toPhase（或上限年数），逐阶段记用时、瓶颈和决策。阶段一的用时、分钟、决策数与 runPhase1 相同
+ * （阶段一的流速倍数是 1）。不记逐年摘要和 CSV（骨架；M4 实现包 I 按需要补）。
+ */
+export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
+  const line = opts.line ?? 'reference';
+  const toPhase = opts.toPhase ?? 2;
+  const maxDays = Math.round((opts.maxYears ?? 12) * DAYS_PER_YEAR);
+  const policy = opts.policy ?? defaultPolicy;
+  const ctx = opts.ctx ?? { checkInvariants: false };
+  const s = createInitialState(seed, { worldLine: line });
+  const bDays: Record<number, Record<BottleneckKey, number>> = {};
+  const decisionsAtEnd: Record<number, number> = {};
+  let stoppedBy = 'days';
+  while (s.day < maxDays && s.phase.current < toPhase) {
+    const before = s.phase.current;
+    const r = advance(s, 1, { policy, ctx });
+    if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError') { stoppedBy = r.stoppedBy; break; }
+    if (s.phase.current !== before) decisionsAtEnd[before] = s.stats.decisionsAnswered;
+    if (s.phase.current >= toPhase) { stoppedBy = 'phase'; break; }
+    const a = analyzeBottleneck(s).group;
+    const counts = bDays[s.phase.current] ?? (bDays[s.phase.current] = emptyCounts());
+    counts[a.isBinding ? a.binding : 'none']++;
+  }
+  const phases: PhaseRun[] = [];
+  const last = Math.min(s.phase.current, toPhase - 1);
+  let prevDecisions = 0;
+  for (let p = 1; p <= last; p++) {
+    const enteredDay = s.phase.enteredDay[p];
+    const days = phaseDurationDays(s, p);
+    const decEnd = decisionsAtEnd[p] ?? s.stats.decisionsAnswered;
+    const decisions = decEnd - prevDecisions;
+    prevDecisions = decEnd;
+    const span = days ?? s.day - enteredDay;
+    phases.push({
+      phase: p, enteredDay, days, minutes: days === null ? null : minutesForDays(days, p), bottleneckDays: bDays[p] ?? emptyCounts(),
+      decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null,
+    });
+  }
+  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, final: s };
 }
 
 // ============================================================================

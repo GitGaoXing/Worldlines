@@ -100,6 +100,10 @@ export interface ComputeState {
     /** 服务算力能挣的钱（不考虑需求上限），美元/年。 */
     capacityPerYear: number;
   };
+  /** （M4）出租与服务是否被回传带宽封顶（M4 实现包 F 维护；地基恒为 false）。 */
+  backhaulLimited: boolean;
+  /** （M4）实际卖出（出租 + 服务）的在轨算力，FLOP/s（M4 实现包 F 维护；地基为 0）。 */
+  soldFlops: number;
 }
 
 // ============================================================================
@@ -148,6 +152,8 @@ export function initCompute(_ctx: InitContext): ComputeState {
     metrics: { totalW: 0, totalFlops: 0, leasedW: 0, spotW: 0, serveW: 0, trainW: 0, serveFlops: 0, trainFlops: 0 },
     rent: { leasePerYear: 0, spotPerYear: 0, spotUsdPerWYear: 0, spotCapW: 0 },
     serve: { revenuePerYear: 0, marketCapPerYear: 0, capacityPerYear: 0 },
+    backhaulLimited: false,
+    soldFlops: 0,
   };
 }
 

@@ -64,6 +64,17 @@ export interface MarketEntry {
   revenuePerYear: number;
 }
 
+/** （M4）两个体力市场的键（与 priors.CATS 里体力两类的 key 相同）。 */
+export const PHYS_KEYS = ['physStructured', 'physUnstructured'] as const;
+export type PhysKey = (typeof PHYS_KEYS)[number];
+
+/** （M4）一个体力市场的账：上限、销售能力、收入，美元/年。 */
+export interface PhysMarket {
+  capUsdPerYear: number;
+  salesUsdPerYear: number;
+  revenueUsdPerYear: number;
+}
+
 export interface MarketsState {
   /** 六个市场，顺序同 priors.CATS。 */
   cats: MarketEntry[];
@@ -73,12 +84,19 @@ export interface MarketsState {
   totalDemandPerYear: number;
   /** 服务算力能挣的钱（不考虑需求），美元/年（= compute.serve.capacityPerYear）。 */
   serveCapacityPerYear: number;
+  /**
+   * （M4）两个体力市场（Cybercab、Optimus 卖进去的账）。M4 实现包 C 维护；地基全为 0、不维护。
+   * 注意与 cats 里体力两类的 capPerYear / revenuePerYear 有重叠，C 包定下以哪边为准。
+   */
+  phys: Record<PhysKey, PhysMarket>;
 }
 
 export function initMarkets(_ctx: InitContext): MarketsState {
   const cats: MarketEntry[] = [];
   for (let j = 0; j < N_CATS; j++) cats.push({ key: CATS[j].key, capPerYear: 0, playerShare: 0, serveFlops: 0, demandPerYear: 0, revenuePerYear: 0 });
-  return { cats, totalRevenuePerYear: 0, totalDemandPerYear: 0, serveCapacityPerYear: 0 };
+  const phys = {} as Record<PhysKey, PhysMarket>;
+  for (const k of PHYS_KEYS) phys[k] = { capUsdPerYear: 0, salesUsdPerYear: 0, revenueUsdPerYear: 0 };
+  return { cats, totalRevenuePerYear: 0, totalDemandPerYear: 0, serveCapacityPerYear: 0, phys };
 }
 
 // ============================================================================

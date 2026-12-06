@@ -26,6 +26,11 @@
 // - 分配：split 是新到芯片（外购和自产）在地面与在轨之间的优先份额。见 takeChips 的说明。
 // - 压力 pressure（W/年）：demand = 地面机房（已建与在建）空着的机位 ÷ CHIP_DEMAND_HORIZON_YEARS − 库存折算
 //   + 卫星产线想要的芯片（单星芯片功率 × min(年产目标, 产线能力)）；supply = 到货能力（配额 × (1 + 超配额份额) + Terafab 当前产能）。
+//
+// 【M4 地基新增的字段】（M4 实现包 B 接上；现在不维护，阶段一逐位不变）
+// - modules：Terafab 模块化产能（片/月、W/年、上线日、良率）。旧的单体 terafab 字段保留；从第 4 版存档迁移时，已投产的一期记成第 0 号模块。
+// - grade：库存按等级分（标准 / 空间级，W）。新开局与迁移时全部算标准级。
+// - 决策 'terafabYield' 只有桩（不会出现）。
 
 import {
   CHIP_DEMAND_HORIZON_YEARS, CHIP_INVENTORY_MAX_DAYS, CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, CHIP_QUOTA_GROWTH_PER_YEAR,
@@ -38,7 +43,21 @@ import { logEvent } from './events';
 import { techEffect } from './tech';
 import { makePressure, type Pressure } from './ids';
 import type { ActionResult, ChipsAction } from './actions';
+import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
+
+/** （M4）Terafab 的一个模块。 */
+export interface TerafabModule {
+  id: string;
+  /** 晶圆产能，片/月。 */
+  wafersPerMonth: number;
+  /** 满良率产能，W/年。 */
+  capacityWPerYear: number;
+  /** 投产的游戏日。 */
+  onlineDay: number;
+  /** 当前良率，0–1。 */
+  yieldFactor: number;
+}
 
 export interface ChipsState {
   /** 已到货、未安装的芯片，W（额定功率）。 */
@@ -74,6 +93,10 @@ export interface ChipsState {
   /** 2027 年以来累计到货与安装，W。 */
   cumDeliveredW: number;
   cumInstalledW: number;
+  /** （M4）Terafab 模块（地基不维护）。 */
+  modules: TerafabModule[];
+  /** （M4）库存分级，W：标准级、空间级（地基不维护）。 */
+  grade: { standard: number; space: number };
   pressure: Pressure;
 }
 
@@ -119,6 +142,8 @@ export function initChips(_ctx: InitContext): ChipsState {
     deliveredTodayW: 0,
     cumDeliveredW: 0,
     cumInstalledW: 0,
+    modules: [],
+    grade: { standard: 0, space: 0 },
     pressure: makePressure(),
   };
 }
@@ -205,10 +230,13 @@ function terafabCompletedToday(s: GameState): boolean {
   return false;
 }
 
-/** 单颗当前设计卫星的芯片功率，W（与 orbital.satSpec 同式：计算载荷质量 × 计算载荷比功率；不分配内存）。 */
+/**
+ * 单颗当前设计卫星的芯片功率，W（与 orbital.satSpec 同式：计算载荷质量 × 计算载荷比功率；不分配内存）。
+ * 比功率含科技效果 satComputeWPerKg（M4 地基修正了漏读，效果为 1 时逐位不变）。
+ */
 function satChipW(s: GameState): number {
   const d = s.orbital.design;
-  return d.massKg * (1 - SAT_BUS_MASS_SHARE) * d.computeShare * START.engineering.computePayloadSpecificPower.value;
+  return d.massKg * (1 - SAT_BUS_MASS_SHARE) * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
 /** 每日芯片到货与 Terafab 产出（tick 顺序 4）。 */
@@ -301,5 +329,10 @@ export function handleChipsAction(s: GameState, a: ChipsAction): ActionResult {
   if (c.split.ground !== a.split.ground || c.split.orbital !== a.split.orbital) { c.reserved.ground = 0; c.reserved.orbital = 0; }
   c.orderWPerYear = a.wattsPerYear;
   c.split = { ground: a.split.ground, orbital: a.split.orbital };
+  return { ok: true };
+}
+
+/** 'terafabYield' 决策。地基包：桩（这种决策还不会出现），接受任何选项、不做事。 */
+export function resolveChipsDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
   return { ok: true };
 }

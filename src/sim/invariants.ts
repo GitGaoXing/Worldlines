@@ -10,6 +10,8 @@
 //      芯片预留不超过库存；机房芯片不超过设计功率；算力的出租 + 现货 + 服务 + 训练 = 总有效功率。
 //   7. 世界层和玩家 Grok 的状态量都是有限数（数值发散在这里就拦下，不让它流进存档和界面）。
 //   8. （M3）对齐风险在 0–1、监督容量与占用不为负；科技进度与研究速度不为负；信号读数与预测题不超过上限、预测题的概率在 0–1。
+//   9. （M4）新切片的钩子：optimus.checkOptimusInvariants、lunar.checkLunarInvariants（返回问题说明或 null）。钩子放在所属文件里，
+//      实现包 C、D 填自己的条件，不用改这个文件；地基里是空的。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
@@ -19,6 +21,8 @@ import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
 import { manifestKg, specEffectiveW } from './orbital';
 import { siteEffectiveW } from './ground';
+import { checkOptimusInvariants } from './optimus';
+import { checkLunarInvariants } from './lunar';
 import type { GameState } from './state';
 
 export class InvariantError extends Error {
@@ -165,6 +169,12 @@ export function checkInvariants(s: GameState): void {
   const c = s.projects.credibility;
   if (!(c >= CREDIBILITY_MIN && c <= CREDIBILITY_MAX)) throw new InvariantError(`信誉 = ${c}`);
   if (!(s.phase.current >= 1 && s.phase.current <= 6)) throw new InvariantError(`阶段 = ${s.phase.current}`);
+
+  // 9. M4 新切片（钩子在所属文件里）
+  const op = checkOptimusInvariants(s);
+  if (op !== null) throw new InvariantError(`Optimus：${op}`);
+  const ln = checkLunarInvariants(s);
+  if (ln !== null) throw new InvariantError(`月面：${ln}`);
 }
 
 function maxSiteEff(s: GameState): number {

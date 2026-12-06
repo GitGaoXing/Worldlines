@@ -15,6 +15,7 @@ import { ForecastAnswer } from './ForecastSheet';
 export const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
   merger: '合并', board: '季度董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
   forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
+  kesslerCascade: '轨道碰撞', solarStorm: '太阳风暴', terafabYield: 'Terafab 良率', optimusRecall: 'Optimus 召回',
 };
 
 export function DecisionSheet() {

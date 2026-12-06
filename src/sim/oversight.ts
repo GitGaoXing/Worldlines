@@ -138,6 +138,11 @@ export interface OversightState {
   /** 失控标志（风险到 ALIGNMENT_LOSS_RISK；M5 的失控结局读它）。 */
   lostControl: boolean;
   lostControlDay: number | null;
+  /**
+   * （M4）“岗位交给 Grok”的设置（调度方 R-9：是设置，不是业务域）：交出去的认知类岗位份额 0–1、最近一次生效的游戏日（没设过为 -1）。
+   * M4 实现包 C 实现（占监督容量、降人力成本）；地基里 setJobsToGrok 还没有开放，恒为 0。
+   */
+  jobsToGrok: { share: number; appliedDay: number };
 }
 
 export function initOversight(_ctx: InitContext): OversightState {
@@ -150,6 +155,7 @@ export function initOversight(_ctx: InitContext): OversightState {
     capacitySlots: 0, usedSlots: 0, unsupervisedSlots: 0,
     risk: 0, peakRisk: 0, maxUnsupervisedShare: 0, incidentArmed: true, incidents: 0,
     lostControl: false, lostControlDay: null,
+    jobsToGrok: { share: 0, appliedDay: -1 },
   };
 }
 
@@ -513,5 +519,8 @@ export function handleOversightAction(s: GameState, a: OversightAction): ActionR
     case 'setResearchThrottle':
       o.researchThrottle = a.throttle;
       return { ok: true };
+    case 'setJobsToGrok':
+      // M4 地基：只有桩（M4 实现包 C 实现）。
+      return { ok: false, code: 'unsupported', message: '“岗位交给 Grok”还没有开放' };
   }
 }
