@@ -18,6 +18,7 @@ import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
 import { initOptimus } from '../sim/optimus';
 import { initLunar } from '../sim/lunar';
+import { shellDoseRadPerYear } from '../sim/orbital';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -203,8 +204,10 @@ function migrate3to4(o: Json): Json {
  * - 新切片 lunar：initLunar 的初值（全零）。
  * - 既有切片的新字段，取阶段一行为不变的值：
  *   orbital.design.shell = 'sso'、sizeClass = 'ai1'；在轨批次 source = 'earth'、shell = 'sso'、cumDoseRad = 0；批次与待发射清单的
- *   规格补 radiatorTempK = START 的 AI1 板温、linkBps = 0、radiationRadPerYear = 0（与 satSpec 在阶段一给的值相同，同结构照样合并）；
- *   shells.sso.sats = 在轨颗数，其余为 0；kessler 不在进行；metrics 的三个读数为 0。
+ *   规格补 radiatorTempK = START 的 AI1 板温、linkBps = 0、radiationRadPerYear = sso 的年剂量、shell = 'sso'、spaceGradeShare = 0
+ *   （与 satSpec 在阶段一给的值相同，同结构照样合并）；shells.sso.sats = 在轨颗数，其余为 0；kessler 不在进行（shell = null）；
+ *   metrics 的 backhaulBps、sellableFlops 为 0，specificPowerWPerKg = 有效功率 / 在轨质量（与 summarizeOrbital 同式），出力系数 1；
+ *   M4-A 的新字段取初值：cumRemovedMoonKg = 0、held = []、stagedSpaceChipW = 0、stormSafeUntilDay = -1。
  *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0；M4-B 起带 rampProgress / boosted / asked，新开局投产时 chips.syncPhaseOneModule 写成同样的形状），否则为空；chips.grade：库存全部算标准级。
  *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
  *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
@@ -234,19 +237,29 @@ function migrate4to5(o: Json): Json {
   optimus.cumRetired = 0;
   const lunar = initLunar(ctx);
 
-  // ---- 在轨
+  // ---- 在轨（M4-A：规格补壳层、空间级份额和 sso 的年剂量；比功率读数按存档时的 metrics 算；新状态取初值）
   const orbital = o.orbital as Json;
   const om = orbital.metrics as Json;
   const tempK = START.engineering.radiatorTempAi1.value;
-  const specV5 = (sp: unknown): Json => ({ ...(sp as Json), radiatorTempK: tempK, linkBps: 0, radiationRadPerYear: 0 });
+  const doseSso = shellDoseRadPerYear('sso'); // = satSpec 在 sso、没有加固时给的年剂量
+  const specV5 = (sp: unknown): Json => ({
+    ...(sp as Json), radiatorTempK: tempK, linkBps: 0, radiationRadPerYear: doseSso, shell: 'sso', spaceGradeShare: 0,
+  });
+  const omMassKg = om.massKg as number, omEffW = om.effectiveW as number;
   const orbitalV5: Json = {
     ...orbital,
     design: { ...(orbital.design as Json), shell: 'sso', sizeClass: 'ai1' },
     manifest: (orbital.manifest as Json[]).map((m) => ({ ...m, spec: specV5(m.spec) })),
     cohorts: (orbital.cohorts as Json[]).map((c) => ({ ...c, spec: specV5(c.spec), source: 'earth', shell: 'sso', cumDoseRad: 0 })),
-    metrics: { ...om, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: 0 },
+    metrics: {
+      ...om, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: omMassKg > 0 ? omEffW / omMassKg : 0, availability: 1,
+    },
     shells: { sso: { sats: om.satellites as number, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } },
-    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0 },
+    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0, shell: null },
+    cumRemovedMoonKg: 0,
+    held: [],
+    stagedSpaceChipW: 0,
+    stormSafeUntilDay: -1,
   };
 
   // ---- 芯片

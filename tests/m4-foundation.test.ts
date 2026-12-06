@@ -104,10 +104,11 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
     // 在轨
     expect([s.orbital.design.shell, s.orbital.design.sizeClass]).toEqual(['sso', 'ai1']);
     expect(s.orbital.shells).toEqual({ sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
-    expect(s.orbital.kessler).toEqual({ cascadeActive: false, untilDay: -1, lossRatePerYear: 0 });
+    expect(s.orbital.kessler).toEqual({ cascadeActive: false, untilDay: -1, lossRatePerYear: 0, shell: null }); // M4-A：加了 shell
     expect([s.orbital.metrics.backhaulBps, s.orbital.metrics.sellableFlops, s.orbital.metrics.specificPowerWPerKg]).toEqual([0, 0, 0]);
     const spec = satSpec(s.orbital.design, currentSatTech(s));
-    expect([spec.radiatorTempK, spec.linkBps, spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, 0]);
+    // M4-A：年剂量 = sso 的年剂量（START），不再是 0
+    expect([spec.radiatorTempK, spec.linkBps, spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, START.engineering.leoDosePerYearSso.value]);
     // 芯片、算力、发射、公司、监督、市场
     expect(s.chips.modules).toEqual([]);
     expect(s.chips.grade).toEqual({ standard: 0, space: 0 });
@@ -165,9 +166,10 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
     expect(s.orbital.cohorts.length).toBeGreaterThan(0);
     for (const c of s.orbital.cohorts) {
       expect([c.source, c.shell, c.cumDoseRad]).toEqual(['earth', 'sso', 0]);
-      expect([c.spec.radiatorTempK, c.spec.linkBps, c.spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, 0]);
+      expect([c.spec.radiatorTempK, c.spec.linkBps, c.spec.radiationRadPerYear]).toEqual([START.engineering.radiatorTempAi1.value, 0, START.engineering.leoDosePerYearSso.value]);
     }
-    expect(s.orbital.shells).toEqual({ sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
+    // M4-A：壳层颗数每天按批次重算（阶段一全在 sso），碎片指数不动
+    expect(s.orbital.shells).toEqual({ sso: { sats: s.orbital.metrics.satellites, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
     expect(s.chips.grade.standard + s.chips.grade.space).toBeCloseTo(s.chips.inventoryW, 3); // M4-B 起 grade 由 chips 维护（原为停在 {0,0} 的桩）
     expect(s.launch.starship.padAnnualCap).toEqual(Array.from({ length: s.launch.starship.pads }, (_, i) => padFaaCap(i)));
     expect(s.launch.cum.deliveredKg.lunarCargo).toBe(0);
@@ -318,9 +320,11 @@ describe('M4 地基：新行动与新决策种类（桩）', () => {
   it('五个新行动还没开放：返回 unsupported，状态和行动计数都不变', () => {
     const s = createInitialState(2);
     const before = json(s);
+    // M4-A：三个在轨行动已实现，阶段一返回 blocked（要到阶段二）
+    const phase2Only = new Set(['setSatelliteShell', 'setSatelliteSizeClass', 'deorbitCohort']);
     for (const a of stubs) {
       const r = applyAction(s, a);
-      expect(r.ok ? 'ok' : r.code, a.type).toBe('unsupported');
+      expect(r.ok ? 'ok' : r.code, a.type).toBe(phase2Only.has(a.type) ? 'blocked' : 'unsupported');
     }
     expect(json(s)).toBe(before);
   });

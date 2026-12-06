@@ -12,14 +12,18 @@
 //   8. （M3）对齐风险在 0–1、监督容量与占用不为负；科技进度与研究速度不为负；信号读数与预测题不超过上限、预测题的概率在 0–1。
 //   9. （M4）新切片的钩子：optimus.checkOptimusInvariants、lunar.checkLunarInvariants（返回问题说明或 null）。钩子放在所属文件里，
 //      实现包 C、D 填自己的条件，不用改这个文件；地基里是空的。
+//  10. （M4-A）在轨：各壳层颗数之和 = 在轨颗数、每个壳层不超过容量 × 硬上限余量（I-8）、碎片指数有界、批次数 ≤ MAX_COHORTS、
+//      累计剂量有限、空间级份额在 0–1、扣下的卫星与空间级备料不为负、出力系数在 (0, 1]、级联状态自洽。第 1 条的“metrics 与批次一致”
+//      乘出力系数。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
   CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP, TERAFAB_MAX_MODULES,
+  KESSLER_DEBRIS_MAX, KESSLER_HARD_CAP_SLACK, MAX_COHORTS,
 } from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
-import { manifestKg, specEffectiveW } from './orbital';
+import { manifestKg, shellCapacity, SHELL_IDS, specEffectiveW } from './orbital';
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
 import { checkLunarInvariants } from './lunar';
@@ -93,7 +97,8 @@ export function checkInvariants(s: GameState): void {
   }
   const om = s.orbital.metrics;
   if (om.effectiveW > Math.min(om.powerW, om.heatW, om.chipW) * (1 + REL_TOL) + 1e-6) throw new InvariantError('在轨有效功率超过 min(发电, 散热, 芯片)');
-  if (!near(om.effectiveW, effSum) && s.day > 0) throw new InvariantError(`在轨 metrics 与批次不一致：${om.effectiveW} vs ${effSum}`);
+  // M4-A：metrics.effectiveW 乘了出力系数（太阳风暴安全模式时 < 1，平时恰好是 1）
+  if (!near(om.effectiveW, effSum * om.availability) && s.day > 0) throw new InvariantError(`在轨 metrics 与批次不一致：${om.effectiveW} vs ${effSum} × ${om.availability}`);
 
   // 3. 质量守恒
   const L = s.launch.cum;
@@ -187,6 +192,34 @@ export function checkInvariants(s: GameState): void {
     if (!(m.rampProgress >= -REL_TOL && m.rampProgress <= 1 + REL_TOL)) throw new InvariantError(`Terafab 模块 ${m.id} 的爬坡进度 = ${m.rampProgress}`);
     nonNeg(`Terafab 模块 ${m.id} 的产能`, m.capacityWPerYear);
   }
+
+  // 10. （M4-A）在轨：壳层颗数与硬上限（I-8）、批次上限、剂量与空间级份额、扣下的卫星、出力系数、级联状态
+  const ob = s.orbital;
+  let shellSats = 0;
+  for (const id of SHELL_IDS) {
+    const sh = ob.shells[id];
+    nonNeg(`壳层 ${id} 颗数`, sh.sats);
+    shellSats += sh.sats;
+    const hardCap = shellCapacity(s, id) * KESSLER_HARD_CAP_SLACK;
+    if (sh.sats > hardCap * (1 + REL_TOL) + 1e-6) throw new InvariantError(`壳层 ${id} 在轨 ${sh.sats} 颗，超过硬上限 ${hardCap}`);
+    if (!(sh.debrisIndex >= 0 && sh.debrisIndex <= KESSLER_DEBRIS_MAX)) throw new InvariantError(`壳层 ${id} 碎片指数 = ${sh.debrisIndex}`);
+  }
+  if (!near(shellSats, om.satellites)) throw new InvariantError(`各壳层颗数之和 ${shellSats} ≠ 在轨颗数 ${om.satellites}`);
+  if (ob.cohorts.length > MAX_COHORTS) throw new InvariantError(`在轨批次 ${ob.cohorts.length} 个，超过上限 ${MAX_COHORTS}`);
+  for (const k of ob.cohorts) {
+    finite(`批次 ${k.id} 累计超额剂量`, k.cumDoseRad);
+    nonNeg(`批次 ${k.id} 年剂量`, k.spec.radiationRadPerYear);
+    if (!(k.spec.spaceGradeShare >= 0 && k.spec.spaceGradeShare <= 1)) throw new InvariantError(`批次 ${k.id} 空间级份额 = ${k.spec.spaceGradeShare}`);
+    if (k.shell !== k.spec.shell) throw new InvariantError(`批次 ${k.id} 的壳层 ${k.shell} 与规格的壳层 ${k.spec.shell} 不一致`);
+  }
+  for (const m of ob.held) nonNeg('扣下的卫星数', m.count);
+  nonNeg('备料里的空间级芯片', ob.stagedSpaceChipW);
+  if (ob.stagedSpaceChipW > ob.stagedChipW * (1 + REL_TOL) + 1e-6) throw new InvariantError(`备料里的空间级芯片 ${ob.stagedSpaceChipW} 多于备料 ${ob.stagedChipW}`);
+  nonNeg('月球来源的移除质量', ob.cumRemovedMoonKg);
+  if (!(om.availability > 0 && om.availability <= 1)) throw new InvariantError(`在轨出力系数 = ${om.availability}`);
+  const kz = ob.kessler;
+  nonNeg('级联损失率', kz.lossRatePerYear);
+  if (kz.cascadeActive !== (kz.shell !== null)) throw new InvariantError(`级联状态不一致：进行中 = ${kz.cascadeActive}，壳层 = ${kz.shell}`);
 }
 
 function maxSiteEff(s: GameState): number {

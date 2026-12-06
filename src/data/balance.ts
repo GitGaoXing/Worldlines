@@ -885,6 +885,95 @@ export const POLICY_FORECAST_P_RANGE: readonly [number, number] = [0.02, 0.98];
 // 归实现包 A（质量配比扩展、晨昏轨道、芯片耐温、辐射老化、整星比功率读数；壳层容量与碰撞级联、主动离轨；批次合并）。
 // 放：SHELL_DEFS（各壳层的 sunGain、年剂量、容量）、KESSLER_*（级联速率、警戒利用率、硬上限余量）、SAT_DOSE_*（剂量敏感度、预算）、
 //     MAX_COHORTS（批次上限，调度方 R-15 定为 256）、MAX_DAILY_GROWTH（不变量 I-6 的单步增长上限）。
+// 现实锚点不在这里：年剂量的基准是 START.engineering.leoDosePerYearSso（150 rad/yr），剂量预算是 trilliumTidTolerance（15 krad），
+// 壳层容量合计对 START.spacex.fccAuthorizedSatellites（100 万颗）。下面只放相对它们的倍数和游戏性常数。
+
+/**
+ * 轨道壳层（设计 5.1、5.2）。阶段一只用 sso；dawnDusk 要到阶段二（setSatelliteShell）。
+ * - sunGain：发电相对默认壳层的倍数（乘在可用系数上）。sso = 1（阶段一逐位不变）；dawnDusk = 1.15（设计 5.1 的自行决定：
+ *   晨昏轨道几乎常年在阳光里，上界是 1 / 可用系数 0.83 ≈ 1.20；可用系数里还含变换损耗和余量，只给增量）。
+ * - doseMul：年剂量相对 START 太阳同步轨道年剂量的倍数。sso = 1。dawnDusk = 3：设定值，待核：M4_DATA.json 第 15 项（查不到量化数据）。
+ *   理由：晨昏面是很窄的一族轨道面，要在 FCC 批的 500–1,002 km 里放下第二个 50 万颗的壳层又不和默认壳层交叉，只能放在上半段
+ *   （约 900–1,000 km）；同样屏蔽下，捕获质子剂量从约 600 km 到约 1,000 km 涨几倍（量级判断，区间约 3–10 倍，取下沿）。
+ * - capacitySats：壳层容量，颗（利用率 = 在轨颗数 / 容量 × techEffect('shellCapacity')）。两个壳层各 5e5，合计等于 FCC 批准的
+ *   100 万颗（设计 5.2 的自行决定）。设定值，待核：M4_DATA.json 第 15 项（MIT 的低轨拥挤研究没有给出可用的容量数）。
+ * - debrisHalfLifeYears：碎片指数的半衰期，年。设定值：真实碎片在 550 km 附近约 5–25 年衰减、1,000 km 附近要几百年；这里为了
+ *   让级联不做成不可逆（调度方 R-14）取几年量级，高的壳层慢一倍。
+ */
+export const SHELL_DEFS: Readonly<Record<'sso' | 'dawnDusk', {
+  sunGain: number; doseMul: number; capacitySats: number; debrisHalfLifeYears: number;
+}>> = {
+  sso: { sunGain: 1, doseMul: 1, capacitySats: 5e5, debrisHalfLifeYears: 3 },
+  dawnDusk: { sunGain: 1.15, doseMul: 3, capacitySats: 5e5, debrisHalfLifeYears: 6 },
+};
+
+/**
+ * 辐射老化（设计 5.1）：批次日退化率 = 基础退化 × clamp(1 + SAT_DOSE_SENSITIVITY × 累计超额等效剂量 / 剂量预算, MIN, MAX)。
+ * 剂量预算 = START trilliumTidTolerance（15 krad 无硬失效）。SAT_DOSE_SENSITIVITY = 15 krad / 2 krad = 7.5：同一条 START 注释说
+ * HBM 从 2 krad 起出现异常，取“超额剂量到 2 krad 时退化率翻倍”（设定值，待核：M4_DATA.json 第 15 项，商用 GPU 测到 6 krad）。
+ * “超额”是相对基线（sso、标准芯片、没有抗辐射加固）的差额：基础年退化 3% 已经含基线下的老化，所以默认情形附加项恰好为 0。
+ */
+export const SAT_DOSE_SENSITIVITY = 7.5;
+/** 剂量对退化率的倍数下限：抗辐射加固或空间级芯片最多把基础退化压到一半（另一半是与辐射无关的故障）。设定值。 */
+export const SAT_DOSE_FACTOR_MIN = 0.5;
+/** 剂量对退化率的倍数上限（有界，防止很老的批次退化率失控）：最多 5 倍，即年退化 15%。设定值。 */
+export const SAT_DOSE_FACTOR_MAX = 5;
+/**
+ * 空间级（耐辐射）芯片的剂量敏感度系数：整颗都用空间级时，等效剂量 = 物理剂量 × 它（调度方约定：有空间级时降低该批剂量敏感度）。
+ * 设定值，待核：M4_DATA.json 第 15 项（耐辐射器件常标 100 krad 以上，商用芯片的试验点 6–15 krad，约差一个量级；HBM 和封装仍是短板，
+ * 保守取 5 倍）。
+ */
+export const CHIP_SPACE_GRADE_DOSE_FACTOR = 0.2;
+
+/**
+ * 碰撞级联（设计 5.2，调度方 R-14：只影响一个壳层，不做全局不可逆）。年风险 = KESSLER_RATE_PER_YEAR × 利用率² × (1 + 碎片指数)
+ * × techEffect('kesslerRisk')；利用率超过警戒线才每周判一次（'orbit' 流）。速率 0.5/年：利用率 0.6 时约 0.18/年、满容量时 0.5/年
+ * （碰撞率 ∝ 密度²）。设定值，待核：M4_DATA.json 第 15 项（MIT ARCLab：2019→2025 年每月要 10 次以上规避的卫星占比涨了 7 倍，没有量化容量）。
+ */
+export const KESSLER_RATE_PER_YEAR = 0.5;
+/** 警戒利用率：超过它才有级联风险（设计 5.2）。 */
+export const KESSLER_WARN_UTILIZATION = 0.6;
+/** 硬上限余量：壳层在轨颗数最多到容量的这么多倍，超出的卫星扣在地面不发射（不变量 I-8）。设定值：容许超过名义容量两成。 */
+export const KESSLER_HARD_CAP_SLACK = 1.2;
+/** 一次级联的急性期，天（碎片云在壳层里散开要几周到几个月）。期间该壳层暂停交付。设定值。 */
+export const KESSLER_CASCADE_DAYS = 91;
+/**
+ * 级联期间该壳层卫星的额外年损失率（再乘当时的利用率：每颗星的碰撞率 ∝ 密度）。满容量时 91 天约损失 9.5%。设定值（温和，
+ * 一次级联不毁掉一个壳层）。
+ */
+export const KESSLER_CASCADE_LOSS_PER_YEAR = 0.4;
+/** 一次级联给该壳层碎片指数加多少（加 1 = 之后的级联风险翻倍，按壳层半衰期衰减）。设定值。 */
+export const KESSLER_CASCADE_DEBRIS = 1;
+/** 碎片指数的上限（有界：风险最多 × 5）。设定值。 */
+export const KESSLER_DEBRIS_MAX = 4;
+/** 级联决策“清出最旧的卫星”：让该壳层最旧的这么多比例的卫星主动离轨。设定值。 */
+export const KESSLER_DEORBIT_RESPONSE_SHARE = 0.2;
+
+/**
+ * 太阳风暴（'solarStorm' 决策，'orbit' 流）：每年出现的概率。设定值，待核：NOAA 空间天气等级的频率（每 11 年周期 G5 地磁暴约 4 次、
+ * S3 以上辐射暴约 10 次，即每年约 0.4–0.9 次；没核 NOAA 原文），取 0.5/年。
+ */
+export const SOLAR_STORM_P_PER_YEAR = 0.5;
+/** 默认选项“收拢”：安全模式持续的天数（地磁暴一般持续 1–3 天）。设定值。 */
+export const SOLAR_STORM_SAFE_DAYS = 3;
+/** 安全模式期间在轨算力损失的比例：只在高纬和南大西洋异常区上空关掉计算载荷，约半圈。设定值（温和）。 */
+export const SOLAR_STORM_SAFE_OUTPUT_LOSS = 0.5;
+/** 选项“照常运行”：永久损坏的卫星比例（单粒子锁定、表面充放电）。设定值（温和：约基础年退化的三分之一）。 */
+export const SOLAR_STORM_RIDE_LOSS_SHARE = 0.01;
+
+/**
+ * 重型卫星（sizeClass 'heavy'，阶段二起可选）的整星质量，kg。设定值：Starship V3 近地轨道运力约 100 吨的五分之一，整颗装 5 颗；
+ * 与国际空间站单个舱段（约 20 吨）同一量级。单星功率约是 AI1 的 7 倍，同样的总功率要的颗数少得多（壳层利用率低）。
+ */
+export const SAT_HEAVY_MASS_KG = 20000;
+/**
+ * 重型卫星的平台质量占比（AI1 是 SAT_BUS_MASS_SHARE = 0.15）。设定值：姿控、通信、星务每颗星大致固定，结构随尺寸长，
+ * 星越大占比越低。代价是累计颗数涨得慢，Wright 学习曲线走得慢（平台成本按颗数学习）。
+ */
+export const SAT_HEAVY_BUS_MASS_SHARE = 0.12;
+
+/** 在轨批次数上限（调度方 R-15）：超过时合并最旧的两个同壳层、同来源的批次。 */
+export const MAX_COHORTS = 256;
 
 // ---- M4-B：芯片与 Terafab 量产（chips.ts）----
 // 归实现包 B（Terafab 模块化、片/月 → W/年、模块良率爬坡、空间级芯片、'terafabYield' 决策）。

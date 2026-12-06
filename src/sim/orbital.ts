@@ -1,12 +1,13 @@
-// orbital.ts — 在轨算力：卫星设计（质量配比）、产线、待发射清单、在轨批次。
+// orbital.ts — 在轨算力：卫星设计（质量配比）、产线、待发射清单、在轨批次；M4 起加壳层、辐射老化、碰撞级联与太阳风暴。
 //
 // 【所有权】切片 state.orbital。
-// 读：launch.today（当天送入轨道 / 损失的算力卫星质量），chips（调 takeChips('orbital', …) 造星），
-// projects.completedToday（satelliteLine 完工 → 产能增加）。
+// 读：launch.today（当天送入轨道 / 损失的算力卫星质量），chips（调 takeChips('orbital', …) 造星；领之前读 chips.grade.space），
+// projects.completedToday（satelliteLine 完工 → 产能增加），tech（效果键、加成键），phase.current（阶段二起的机制）。
 //
 // 【质量守恒】（invariants.ts 检查）
-//   cumBuiltKg = manifest 中的质量 + launch.cum.deliveredKg.orbitalCompute + launch.cum.lostKg.orbitalCompute
-//   launch.cum.deliveredKg.orbitalCompute = 在轨批次质量合计 + cumRemovedKg
+//   cumBuiltKg = 待发射质量（manifest + held，manifestKg）+ launch.cum.deliveredKg.orbitalCompute + launch.cum.lostKg.orbitalCompute
+//   launch.cum.deliveredKg.orbitalCompute = 地球来源的在轨批次质量合计 + cumRemovedKg
+//   月球来源的批次（实现包 K 接上）另成一条链：月球来源批次质量 + cumRemovedMoonKg；移除时按批次来源记到两个累计量之一。
 //
 // 【M2 的行为】
 // - 产线：产能 lineCapacityPerYear = 已完工的卫星产线项目的规模之和（开局 0，0 时不造星）。第一条产线完工时，
@@ -17,28 +18,63 @@
 //   芯片能效按颗数加权平均，用造星时的库存平均能效 chips.inventoryFlopsPerJ）。
 // - 平台成本（2.5）：Wright 定律 c(n) = c1 × n^log2(1 − SAT_BUS_LEARNING_RATE)，按质量计；第一颗的每瓦平台成本由
 //   “起点时在轨每瓦造价是地面的 spaceComputeCostRatio 倍”反推（satBusFirstCostPerW），n 是累计造星数。
-// - 入轨：读 launch.today.deliveredKg.orbitalCompute，从 manifest 头部按质量取出卫星，并入在轨批次（与最后一个批次
-//   结构相同就合并，能效按颗数加权）；lostKg 对应的卫星从 manifest 移除（记在 launch.cum.lostKg，不进 cumRemovedKg）。
-// - 退化：每天按 SAT_DEGRADATION_PER_YEAR 减少各批次的 count（实数），减少的质量记 cumRemovedKg。
+// - 入轨：读 launch.today.deliveredKg.orbitalCompute，从 manifest 头部按质量取出卫星，并入在轨批次（见下面的“批次合并”）；
+//   lostKg 对应的卫星从 manifest 移除（记在 launch.cum.lostKg，不进 cumRemovedKg）。
+// - 退化：每天按 SAT_DEGRADATION_PER_YEAR 减少各批次的 count（实数），减少的质量记进移除量（M4 起再乘辐射老化的倍数、加级联损失）。
 // - metrics：Σ count × spec 的发电、散热、芯片功率和有效功率 min(…)，以及 FLOP/s。不变量：有效功率 ≤ min(三者)。
 // - 世界层：tick 把 metrics.flops 换算成世界 2027 年初算力 C0 的倍数传给世界层（WorldExo.extraComputeRel）。
 // - FCC 期限（START fcc*）：首星、10%、50%、全部四个期限，提前 FCC_WARN_LEAD_DAYS 天和到期当天，没达标就记日志
 //   （M2 只记日志，不收回许可）。
 // - 有卫星在等发射而发射计划里算力卫星的份额是 0：记一条提醒日志（直到份额改成正数或清单发空之前不重复）。
 // - 压力 pressure（卫星产线的芯片，W/年）：demand = min(目标, 产能) × 单星芯片功率，supply = 平滑后的实际造星速度 × 单星芯片功率。
-// - setSatelliteDesign：三个份额 ≥ SAT_MIN_SHARE、之和为 1（已实现）；只影响之后造的卫星。
+// - setSatelliteDesign：三个份额 ≥ SAT_MIN_SHARE、之和为 1；只影响之后造的卫星。
 //
-// 【M4 地基新增的字段】（M4 实现包 A 接上；现在都是中性初值，阶段一逐位不变）
-// - design.shell（'sso' | 'dawnDusk'，默认 sso）、design.sizeClass（'ai1' | 'heavy'，默认 ai1；massKg 暂时仍是 AI1 的质量）。
-// - spec.radiatorTempK（板温，K，= 当前技术的板温）、spec.linkBps（激光链路，bit/s，0）、spec.radiationRadPerYear（年剂量，rad，0）：每批次冻结。
-// - cohort.source（'earth' | 'moon'）、cohort.shell、cohort.cumDoseRad（累计剂量，rad）：入轨时记 earth、当前设计的壳层、0。
-//   在轨批次只和来源、壳层都相同的最后一个批次合并（阶段一恒为 earth / sso，合并结果不变）。
-// - shells（各壳层的颗数与碎片指数）、kessler（碰撞级联）、metrics.backhaulBps / sellableFlops / specificPowerWPerKg：初值 0，暂不维护。
-// - 行动 setSatelliteShell、setSatelliteSizeClass、deorbitCohort 和决策 'kesslerCascade'、'solarStorm' 只有桩（还没有开放 / 不会出现）。
+// 【M4 实现包 A：质量配比扩展（设计 5.1）】阶段一的默认情形逐位不变（sso、AI1、地球来源、阶段一的科技、没有空间级芯片）。
+// - 壳层 design.shell（'sso' | 'dawnDusk'）：satSpec 的发电乘 SHELL_DEFS[shell].sunGain（sso = 1）。造星时壳层冻结进 spec.shell，
+//   批次的 shell 取 spec.shell。dawnDusk 要到阶段二（setSatelliteShell）。
+// - 芯片耐温：spec.radiatorTempK = START 的 AI1 板温 + techBonus('satRadiatorTempGainK')。加 25 K 与把散热板面密度乘
+//   (330/355)⁴ 给出同样的单星散热能力（F = 2εσT⁴），但温度成了一等量，阶段三节点可以继续叠。
+// - 辐射老化：spec.radiationRadPerYear = START 太阳同步轨道年剂量 × SHELL_DEFS[shell].doseMul / techEffect('satRadHardening')；
+//   spec.spaceGradeShare = 该星芯片里空间级的份额。等效年剂量 = 年剂量 × (1 − 空间级份额 × (1 − CHIP_SPACE_GRADE_DOSE_FACTOR))。
+//   批次的 cumDoseRad 记“累计超额等效剂量” = ∫(等效年剂量 − START 太阳同步年剂量) dt：相对基线的差额（基础年退化 3% 已经含基线下的
+//   老化），可为负（加固、空间级芯片让它往下走）。日退化率 = 基础 × clamp(1 + SAT_DOSE_SENSITIVITY × cumDoseRad / 剂量预算, MIN, MAX)，
+//   剂量预算 = START trilliumTidTolerance。默认情形超额恰好为 0：cumDoseRad 恒为 0，退化走原来的式子（不引入任何改变浮点的运算）。
+// - 规格档 design.sizeClass：ai1（整星质量 = AI1、平台占比 SAT_BUS_MASS_SHARE）、heavy（SAT_HEAVY_MASS_KG、SAT_HEAVY_BUS_MASS_SHARE）。
+//   setSatelliteSizeClass 只影响之后造的卫星；阶段一只能是 ai1。
+// - metrics.specificPowerWPerKg = 在轨有效功率（不乘太阳风暴的出力系数）/ 在轨质量。
+//
+// 【M4 实现包 A：在轨容量与碰撞风险（设计 5.2），太阳风暴】
+// - shells[id].sats：各壳层的在轨颗数（summarizeOrbital 每天按批次重算，所有阶段都维护；阶段一全在 sso）。
+//   shellCapacity = SHELL_DEFS[id].capacitySats × techEffect('shellCapacity')；利用率 = sats / 容量。
+// - 碰撞级联（调度方 R-14：只影响一个壳层，不做全局不可逆）：阶段 ≥ 2 每周（isWorldStepDay）对利用率超过 KESSLER_WARN_UTILIZATION 的
+//   壳层按年风险 kesslerHazardPerYear 抽一次 'orbit' 流（周概率 1 − e^(−年风险 × 7/364)），中了就开始级联、开 'kesslerCascade' 决策；
+//   同一时间最多一个壳层在级联。级联 KESSLER_CASCADE_DAYS 天：该壳层的批次叠加年损失率 kessler.lossRatePerYear
+//   = KESSLER_CASCADE_LOSS_PER_YEAR × 当时的利用率（每天重算），发往该壳层的待发射卫星扣在 held 里不发射；碎片指数
+//   + KESSLER_CASCADE_DEBRIS（上限 KESSLER_DEBRIS_MAX），之后按壳层的半衰期衰减。到期自动结束，扣下的放回 manifest。
+//   决策：'ride'（默认，等它过去）、'deorbit'（该壳层最旧的 KESSLER_DEORBIT_RESPONSE_SHARE 卫星主动离轨）、'redirect'（设计改投
+//   另一个壳层，等发射的该壳层卫星一起改投，规格按新壳层的 sunGain、doseMul 换算）。
+// - 硬上限（不变量 I-8）：阶段 ≥ 2 每天收盘时，发往壳层 id 的待发射卫星最多留 floor(容量 × KESSLER_HARD_CAP_SLACK − 在轨颗数) 颗在
+//   manifest，多的移到 held（launch 只看 manifest）；有空位时按先后放回。所以在轨颗数永远不超过容量 × 余量。
+// - 太阳风暴：阶段 ≥ 2、有卫星在轨、不在安全模式时，每周按 SOLAR_STORM_P_PER_YEAR 抽一次 'orbit' 流，中了开 'solarStorm' 决策。
+//   'safe'（默认“收拢”）：之后 SOLAR_STORM_SAFE_DAYS 天出力系数 metrics.availability = 1 − SOLAR_STORM_SAFE_OUTPUT_LOSS（有效功率和
+//   算力乘它；发电、散热、芯片、比功率不乘），不损失卫星。'ride'：每个批次损失 SOLAR_STORM_RIDE_LOSS_SHARE。
+// - 批次合并（调度方 R-15）：入轨时并入同来源、同壳层的最后一个批次（同结构才并；阶段一就是最后一个批次，与原来相同）。批次数超过
+//   MAX_COHORTS 时，把最旧的批次和它之后第一个同来源、同壳层的批次合并：颗数、质量、发电的合计守恒；有效功率合计守恒（两批约束不同时，
+//   平均后的 min 会偏大，把散热、芯片里较小的一项压到平均有效功率）；能效按有效功率加权（FLOP/s 合计守恒）；累计剂量按颗数加权；
+//   空间级份额按剂量加权（等效剂量合计守恒）。
+// - 行动（阶段 ≥ 2，阶段一返回 blocked）：setSatelliteShell、setSatelliteSizeClass（只影响之后造的卫星）、deorbitCohort（整批离轨，
+//   质量记进移除量，质量守恒照样闭合）。
+// 【与芯片包（B）的接口】takeChips(s, 'orbital', w) 先扣 chips.grade.space（B 实现）。这里每次领芯片前记下 chips.grade.space，领到 got
+//   瓦后空间级部分 = min(领之前的空间级库存, got)，累计在 stagedSpaceChipW；造星时 spec.spaceGradeShare = stagedSpaceChipW / stagedChipW，
+//   备料按比例扣。本包的工作树里 grade.space 恒为 0。
+// 【不归 A】回传带宽（spec.linkBps、metrics.backhaulBps / sellableFlops 恒为 0，F 包接）；月面物料装配（K 包，用 addCohort(…, 'moon')）。
 
 import {
-  DAYS_PER_YEAR, FCC_WARN_LEAD_DAYS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE,
-  SAT_DEGRADATION_PER_YEAR, SAT_MIN_SHARE,
+  CHIP_SPACE_GRADE_DOSE_FACTOR, DAYS_PER_WEEK, DAYS_PER_YEAR, FCC_WARN_LEAD_DAYS, KESSLER_CASCADE_DAYS, KESSLER_CASCADE_DEBRIS,
+  KESSLER_CASCADE_LOSS_PER_YEAR, KESSLER_DEBRIS_MAX, KESSLER_DEORBIT_RESPONSE_SHARE, KESSLER_HARD_CAP_SLACK, KESSLER_RATE_PER_YEAR,
+  KESSLER_WARN_UTILIZATION, MAX_COHORTS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE, SAT_DEGRADATION_PER_YEAR,
+  SAT_DOSE_FACTOR_MAX, SAT_DOSE_FACTOR_MIN, SAT_DOSE_SENSITIVITY, SAT_HEAVY_BUS_MASS_SHARE, SAT_HEAVY_MASS_KG, SAT_MIN_SHARE, SHELL_DEFS,
+  SOLAR_STORM_P_PER_YEAR, SOLAR_STORM_RIDE_LOSS_SHARE, SOLAR_STORM_SAFE_DAYS, SOLAR_STORM_SAFE_OUTPUT_LOSS,
 } from '../data/balance';
 import { START } from '../data/start2027';
 import {
@@ -47,11 +83,12 @@ import {
 import { makePressure, type Pressure } from './ids';
 import { chipPriceStartUsdPerW, takeChips } from './chips';
 import { trySpendExact } from './economy';
-import { techEffect } from './tech';
-import { logEvent } from './events';
-import { formatGameDate, isoToDay } from './calendar';
+import { techBonus, techEffect } from './tech';
+import { logEvent, openDecision } from './events';
+import { chance } from './random';
+import { formatGameDate, isoToDay, isWorldStepDay } from './calendar';
 import type { ActionResult, OrbitalAction } from './actions';
-import type { Decision } from './events';
+import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
 
 /** 轨道壳层（M4）：太阳同步轨道、晨昏轨道。 */
@@ -63,18 +100,23 @@ export type SatSizeClass = (typeof SAT_SIZE_CLASSES)[number];
 /** 在轨质量的来源（M4）：地球发射、月面投射。 */
 export type MassSource = 'earth' | 'moon';
 
-/** 卫星设计：质量配比（三者之和为 1，平台质量另按 SAT_BUS_MASS_SHARE）和整星质量。 */
+/** 壳层的中文名（日志、决策；界面也可以用）。 */
+export const SHELL_LABELS: Readonly<Record<ShellId, string>> = { sso: '太阳同步轨道', dawnDusk: '晨昏轨道' };
+/** 规格档的中文名。 */
+export const SIZE_CLASS_LABELS: Readonly<Record<SatSizeClass, string>> = { ai1: 'AI1', heavy: '重型卫星' };
+
+/** 卫星设计：质量配比（三者之和为 1，平台质量另按规格档的平台占比）和整星质量。 */
 export interface SatDesign {
   panelShare: number;
   radiatorShare: number;
   computeShare: number;
-  /** 整星质量，kg。 */
+  /** 整星质量，kg（由 sizeClass 决定：sizeClassMassKg）。 */
   massKg: number;
   /** 日距，AU（近地轨道 = 1）。 */
   distanceAU: number;
-  /** （M4）轨道壳层；默认 sso。 */
+  /** （M4）轨道壳层；默认 sso，阶段二起可换。 */
   shell: ShellId;
-  /** （M4）规格档；默认 ai1（massKg 暂时仍是 AI1 的质量）。 */
+  /** （M4）规格档；默认 ai1，阶段二起可换。 */
   sizeClass: SatSizeClass;
 }
 
@@ -85,7 +127,7 @@ export interface SatSpec {
   radiatorKg: number;
   computeKg: number;
   busKg: number;
-  /** 太阳翼能供给计算载荷的功率，W（标称发电 × 可用系数）。 */
+  /** 太阳翼能供给计算载荷的功率，W（标称发电 × 可用系数 × 壳层日照倍数）。 */
   powerW: number;
   /** 散热能力，W。 */
   heatW: number;
@@ -93,12 +135,16 @@ export interface SatSpec {
   chipW: number;
   /** 芯片能效，FLOP/J。 */
   flopsPerJ: number;
-  /** （M4）散热板温度，K。 */
+  /** （M4）散热板温度，K（START 的 AI1 板温 + 芯片耐温加成）。 */
   radiatorTempK: number;
-  /** （M4）激光链路容量，bit/s（地基为 0）。 */
+  /** （M4）激光链路容量，bit/s（回传带宽归 F 包，现在为 0）。 */
   linkBps: number;
-  /** （M4）年辐射剂量，rad(Si)/年（地基为 0）。 */
+  /** （M4）年辐射剂量（物理剂量，含抗辐射加固），rad(Si)/年。 */
   radiationRadPerYear: number;
+  /** （M4-A）所在壳层（造星时的设计壳层；改投另一个壳层时连同发电、剂量一起换算）。 */
+  shell: ShellId;
+  /** （M4-A）芯片里空间级（耐辐射）的份额，0–1（造星时冻结）。 */
+  spaceGradeShare: number;
 }
 
 /** 在轨批次。 */
@@ -110,9 +156,9 @@ export interface Cohort {
   launchedDay: number;
   /** （M4）质量来源。 */
   source: MassSource;
-  /** （M4）所在壳层。 */
+  /** （M4）所在壳层（= spec.shell）。 */
   shell: ShellId;
-  /** （M4）累计辐射剂量，rad(Si)。 */
+  /** （M4）累计超额等效剂量，rad(Si)：∫(等效年剂量 − 基线年剂量) dt，基线（sso、标准芯片、没有加固）下恒为 0，可为负。 */
   cumDoseRad: number;
 }
 
@@ -135,7 +181,7 @@ export interface OrbitalState {
   nextCohortId: number;
   /** 2027 年以来造好的卫星质量，kg。 */
   cumBuiltKg: number;
-  /** 退化、离轨移除的在轨质量，kg。 */
+  /** 退化、离轨、级联、风暴移除的地球来源在轨质量，kg。 */
   cumRemovedKg: number;
   /** 2027 年以来造好的卫星颗数（Wright 定律的累计产量 n）。 */
   satsBuilt: number;
@@ -151,24 +197,34 @@ export interface OrbitalState {
     powerW: number;
     heatW: number;
     chipW: number;
-    /** Σ count × min(发电, 散热, 芯片)，W。 */
+    /** Σ count × min(发电, 散热, 芯片) × 出力系数，W。 */
     effectiveW: number;
     flops: number;
-    /** （M4）回传带宽合计，bit/s（地基为 0，暂不维护）。 */
+    /** （M4）回传带宽合计，bit/s（F 包维护，现在为 0）。 */
     backhaulBps: number;
-    /** （M4）回传带宽允许卖出的算力，FLOP/s（地基为 0，暂不维护）。 */
+    /** （M4）回传带宽允许卖出的算力，FLOP/s（F 包维护，现在为 0）。 */
     sellableFlops: number;
-    /** （M4）整星比功率 = 有效功率 / 在轨质量，W/kg（地基为 0，暂不维护）。 */
+    /** （M4）整星比功率 = 有效功率（不乘出力系数）/ 在轨质量，W/kg。 */
     specificPowerWPerKg: number;
+    /** （M4-A）出力系数：平时 1，太阳风暴安全模式时 1 − SOLAR_STORM_SAFE_OUTPUT_LOSS。 */
+    availability: number;
   };
-  /** （M4）各壳层的颗数与碎片指数（地基为 0，暂不维护）。 */
+  /** （M4）各壳层的颗数（每天按批次重算）与碎片指数（级联加、按半衰期衰减）。 */
   shells: Record<ShellId, { sats: number; debrisIndex: number }>;
-  /** （M4）碰撞级联：是否进行中、到哪天（不在进行为 -1）、叠加的年损失率。 */
-  kessler: { cascadeActive: boolean; untilDay: number; lossRatePerYear: number };
+  /** （M4）碰撞级联：是否进行中、到哪天（不在进行为 -1）、叠加的年损失率、哪个壳层（不在进行为 null）。 */
+  kessler: { cascadeActive: boolean; untilDay: number; lossRatePerYear: number; shell: ShellId | null };
+  /** （M4-A）月球来源批次的移除质量，kg（月球质量链用；实现包 K 接上月面装配之前恒为 0）。 */
+  cumRemovedMoonKg: number;
+  /** （M4-A）因壳层暂停交付（碰撞级联）或到了硬上限而扣下、暂不发射的卫星（launch 看不到；有空位或级联结束后放回 manifest）。 */
+  held: ManifestItem[];
+  /** （M4-A）stagedChipW 里空间级芯片的部分，W。 */
+  stagedSpaceChipW: number;
+  /** （M4-A）太阳风暴安全模式持续到哪天（不含这一天；没有为 -1）。 */
+  stormSafeUntilDay: number;
   pressure: Pressure;
 }
 
-/** 当前技术（M2 读 START；M3 的研究会改写这些量，届时从 research 切片取）。 */
+/** 当前技术（M2 读 START；M3 起研究会改写这些量）。 */
 export interface SatTech {
   /** 太阳翼比功率（标称发电），W/kg。 */
   panelWPerKg: number;
@@ -181,6 +237,8 @@ export interface SatTech {
   /** 计算载荷比功率，W/kg。 */
   computeWPerKg: number;
   flopsPerJ: number;
+  /** （M4-A）抗辐射加固：年剂量的除数（techEffect('satRadHardening')，越大越好）。 */
+  radHardening: number;
 }
 
 /**
@@ -227,33 +285,56 @@ export function ai1Breakdown(): Ai1Breakdown {
 
 const AI1 = ai1Breakdown();
 
+/** 基线年剂量（START 太阳同步轨道，约 10 mm 铝屏蔽），rad(Si)/年：基础退化率 SAT_DEGRADATION_PER_YEAR 已含这个剂量下的老化。 */
+const REF_DOSE_RAD_PER_YEAR = START.engineering.leoDosePerYearSso.value;
+/** 剂量预算（START Trillium TPU 质子束试验无硬失效的总剂量），rad(Si)。 */
+const DOSE_BUDGET_RAD = START.engineering.trilliumTidTolerance.value;
+
+/** 规格档的整星质量，kg。 */
+export function sizeClassMassKg(c: SatSizeClass): number {
+  return c === 'heavy' ? SAT_HEAVY_MASS_KG : AI1.massKg;
+}
+
+/** 规格档的平台质量占比（芯片包、策略包估算单星芯片功率时也该用它）。 */
+export function busShareOf(c: SatSizeClass): number {
+  return c === 'heavy' ? SAT_HEAVY_BUS_MASS_SHARE : SAT_BUS_MASS_SHARE;
+}
+
+/** 壳层的年剂量（没有加固），rad(Si)/年。 */
+export function shellDoseRadPerYear(id: ShellId): number {
+  return REF_DOSE_RAD_PER_YEAR * SHELL_DEFS[id].doseMul;
+}
+
 export function currentSatTech(s: GameState): SatTech {
   return {
     panelWPerKg: AI1.panelWPerKg * techEffect(s, 'satPanelWPerKg'),
     powerAvailability: AI1.powerAvailability,
     radiatorKgPerM2: START.engineering.radiatorArealDensityHeatPipe.value * techEffect(s, 'satRadiatorKgPerM2'),
     emissivity: START.engineering.radiatorEmissivity.value,
-    radiatorTempK: START.engineering.radiatorTempAi1.value,
+    radiatorTempK: START.engineering.radiatorTempAi1.value + techBonus(s, 'satRadiatorTempGainK'),
     computeWPerKg: START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'),
     flopsPerJ: s.chips.flopsPerJ,
+    radHardening: techEffect(s, 'satRadHardening'),
   };
 }
 
-/** 设计 + 技术 → 单星规格（physics.ts 的散热公式；发电按比功率并乘日距修正）。 */
+/** 设计 + 技术 → 单星规格（physics.ts 的散热公式；发电按比功率并乘日距修正和壳层日照倍数）。 */
 export function satSpec(d: SatDesign, tech: SatTech): SatSpec {
-  const busKg = d.massKg * SAT_BUS_MASS_SHARE;
+  const busKg = d.massKg * busShareOf(d.sizeClass);
   const rest = d.massKg - busKg;
   const panelKg = rest * d.panelShare, radiatorKg = rest * d.radiatorShare, computeKg = rest * d.computeShare;
   const fluxRatio = solarFluxWm2(d.distanceAU) / SOLAR_CONSTANT_W_M2;
   return {
     massKg: d.massKg, panelKg, radiatorKg, computeKg, busKg,
-    powerW: panelKg * tech.panelWPerKg * fluxRatio * tech.powerAvailability,
+    powerW: panelKg * tech.panelWPerKg * fluxRatio * tech.powerAvailability * SHELL_DEFS[d.shell].sunGain,
     heatW: radiatorCapacityW(radiatorKg / tech.radiatorKgPerM2, tech.emissivity, tech.radiatorTempK),
     chipW: computeKg * tech.computeWPerKg,
     flopsPerJ: tech.flopsPerJ,
     radiatorTempK: tech.radiatorTempK,
     linkBps: 0,
-    radiationRadPerYear: 0,
+    radiationRadPerYear: shellDoseRadPerYear(d.shell) / tech.radHardening,
+    shell: d.shell,
+    spaceGradeShare: 0,
   };
 }
 
@@ -265,6 +346,38 @@ export function specEffectiveW(x: SatSpec): number {
 /** 单星的约束：发电、散热还是芯片（physics.bindingConstraint）。 */
 export function specBinding(x: SatSpec): Constraint {
   return bindingConstraint(x.powerW, x.heatW, x.chipW);
+}
+
+/** 等效年剂量（空间级芯片按份额降低剂量敏感度），rad(Si)/年。 */
+export function equivalentDoseRadPerYear(x: SatSpec): number {
+  return x.radiationRadPerYear * (1 - x.spaceGradeShare * (1 - CHIP_SPACE_GRADE_DOSE_FACTOR));
+}
+
+/** 累计超额等效剂量对退化率的倍数，夹在 [SAT_DOSE_FACTOR_MIN, SAT_DOSE_FACTOR_MAX]（剂量为 0 时恰好是 1）。 */
+export function doseDecayFactor(cumDoseRad: number): number {
+  const f = 1 + (SAT_DOSE_SENSITIVITY * cumDoseRad) / DOSE_BUDGET_RAD;
+  return f < SAT_DOSE_FACTOR_MIN ? SAT_DOSE_FACTOR_MIN : f > SAT_DOSE_FACTOR_MAX ? SAT_DOSE_FACTOR_MAX : f;
+}
+
+/** 壳层容量，颗（SHELL_DEFS 的容量 × techEffect('shellCapacity')）。 */
+export function shellCapacity(s: GameState, id: ShellId): number {
+  return SHELL_DEFS[id].capacitySats * techEffect(s, 'shellCapacity');
+}
+
+/** 壳层利用率 = 在轨颗数 / 容量。 */
+export function shellUtilization(s: GameState, id: ShellId): number {
+  const cap = shellCapacity(s, id);
+  return cap > 0 ? s.orbital.shells[id].sats / cap : 0;
+}
+
+/**
+ * 壳层的碰撞级联年风险（1/年）= KESSLER_RATE_PER_YEAR × 利用率² × (1 + 碎片指数) × techEffect('kesslerRisk')；
+ * 利用率不超过警戒线 KESSLER_WARN_UTILIZATION 时为 0（不判级联）。界面按它给文字档位，不显示精确概率。
+ */
+export function kesslerHazardPerYear(s: GameState, id: ShellId): number {
+  const u = shellUtilization(s, id);
+  if (!(u > KESSLER_WARN_UTILIZATION)) return 0;
+  return KESSLER_RATE_PER_YEAR * u * u * (1 + s.orbital.shells[id].debrisIndex) * techEffect(s, 'kesslerRisk');
 }
 
 export function initOrbital(_ctx: InitContext): OrbitalState {
@@ -291,31 +404,50 @@ export function initOrbital(_ctx: InitContext): OrbitalState {
     stagedChipW: 0,
     buildRateSmooth: 0,
     idleReminderSent: false,
-    metrics: { satellites: 0, massKg: 0, powerW: 0, heatW: 0, chipW: 0, effectiveW: 0, flops: 0, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: 0 },
+    metrics: {
+      satellites: 0, massKg: 0, powerW: 0, heatW: 0, chipW: 0, effectiveW: 0, flops: 0, backhaulBps: 0, sellableFlops: 0, specificPowerWPerKg: 0,
+      availability: 1,
+    },
     shells: { sso: { sats: 0, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } },
-    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0 },
+    kessler: { cascadeActive: false, untilDay: -1, lossRatePerYear: 0, shell: null },
+    cumRemovedMoonKg: 0,
+    held: [],
+    stagedSpaceChipW: 0,
+    stormSafeUntilDay: -1,
     pressure: makePressure(),
   };
 }
 
-/** 重算 metrics（不分配内存）。 */
+/** 重算 metrics 和各壳层颗数（不分配内存）。有效功率和算力乘出力系数 metrics.availability。 */
 export function summarizeOrbital(o: OrbitalState): void {
   let n = 0, m = 0, p = 0, h = 0, c = 0, e = 0, f = 0;
+  const sh = o.shells;
+  sh.sso.sats = 0; sh.dawnDusk.sats = 0;
   for (let i = 0; i < o.cohorts.length; i++) {
     const k = o.cohorts[i], x = k.spec, cnt = k.count;
     const ew = specEffectiveW(x);
     n += cnt; m += cnt * x.massKg; p += cnt * x.powerW; h += cnt * x.heatW; c += cnt * x.chipW;
     e += cnt * ew; f += cnt * ew * x.flopsPerJ;
+    sh[k.shell].sats += cnt;
   }
-  const mt = o.metrics;
-  mt.satellites = n; mt.massKg = m; mt.powerW = p; mt.heatW = h; mt.chipW = c; mt.effectiveW = e; mt.flops = f;
+  const mt = o.metrics, av = mt.availability;
+  mt.satellites = n; mt.massKg = m; mt.powerW = p; mt.heatW = h; mt.chipW = c; mt.effectiveW = e * av; mt.flops = f * av;
+  mt.specificPowerWPerKg = m > 0 ? e / m : 0;
 }
 
-/** 待发射清单的质量合计，kg。 */
+/** 造好还没入轨的卫星质量合计（manifest + held），kg。 */
 export function manifestKg(o: OrbitalState): number {
   let m = 0;
   for (let i = 0; i < o.manifest.length; i++) m += o.manifest[i].count * o.manifest[i].spec.massKg;
+  for (let i = 0; i < o.held.length; i++) m += o.held[i].count * o.held[i].spec.massKg;
   return m;
+}
+
+/** 扣下（暂停交付或到了硬上限）的卫星颗数。 */
+export function heldCount(o: OrbitalState): number {
+  let n = 0;
+  for (let i = 0; i < o.held.length; i++) n += o.held[i].count;
+  return n;
 }
 
 // ============================================================================
@@ -368,19 +500,31 @@ export function satsToGroundParity(launchUsdPerKg: number, learningRate: number 
 
 /**
  * 当前设计的单星芯片功率，W（与 satSpec 的算法逐位相同，但不分配内存）：计算载荷质量 × 计算载荷比功率，
- * 比功率含科技效果 satComputeWPerKg（与 currentSatTech 同一个乘法顺序；M4 地基修正了漏读，效果为 1 时逐位不变）。
+ * 比功率含科技效果 satComputeWPerKg（与 currentSatTech 同一个乘法顺序）；平台占比按规格档。
  */
 function designChipW(s: GameState): number {
   const d = s.orbital.design;
-  const busKg = d.massKg * SAT_BUS_MASS_SHARE;
+  const busKg = d.massKg * busShareOf(d.sizeClass);
   const rest = d.massKg - busKg;
   return rest * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
+/** 同结构（能效 flopsPerJ 和空间级份额不算结构：合并时加权）。壳层算结构。 */
 function sameStructure(a: SatSpec, b: SatSpec): boolean {
   return a.massKg === b.massKg && a.panelKg === b.panelKg && a.radiatorKg === b.radiatorKg && a.computeKg === b.computeKg
     && a.busKg === b.busKg && a.powerW === b.powerW && a.heatW === b.heatW && a.chipW === b.chipW
-    && a.radiatorTempK === b.radiatorTempK && a.linkBps === b.linkBps && a.radiationRadPerYear === b.radiationRadPerYear;
+    && a.radiatorTempK === b.radiatorTempK && a.linkBps === b.linkBps && a.radiationRadPerYear === b.radiationRadPerYear
+    && a.shell === b.shell;
+}
+
+/** 把 count 颗 spec 并进同结构的 into（能效、空间级份额按颗数加权；默认情形份额都是 0，不做运算）。 */
+function mergeItem(into: ManifestItem, count: number, spec: SatSpec): void {
+  const n = into.count + count;
+  into.spec.flopsPerJ = (into.spec.flopsPerJ * into.count + spec.flopsPerJ * count) / n;
+  if (into.spec.spaceGradeShare !== spec.spaceGradeShare) {
+    into.spec.spaceGradeShare = (into.spec.spaceGradeShare * into.count + spec.spaceGradeShare * count) / n;
+  }
+  into.count = n;
 }
 
 /** 造好一颗进 manifest（与最后一项同结构就合并，能效按颗数加权）。 */
@@ -388,29 +532,114 @@ function pushManifest(o: OrbitalState, spec: SatSpec): void {
   const last = o.manifest.length > 0 ? o.manifest[o.manifest.length - 1] : null;
   if (last !== null && sameStructure(last.spec, spec)) {
     last.spec.flopsPerJ = (last.spec.flopsPerJ * last.count + spec.flopsPerJ) / (last.count + 1);
+    if (last.spec.spaceGradeShare !== spec.spaceGradeShare) {
+      last.spec.spaceGradeShare = (last.spec.spaceGradeShare * last.count + spec.spaceGradeShare) / (last.count + 1);
+    }
     last.count += 1;
   } else {
     o.manifest.push({ count: 1, spec });
   }
 }
 
+/** 往清单（manifest 或 held）末尾追加一组；与最后一项同结构就合并。item 的 spec 归清单所有。 */
+function appendItem(list: ManifestItem[], item: ManifestItem): void {
+  const last = list.length > 0 ? list[list.length - 1] : null;
+  if (last !== null && sameStructure(last.spec, item.spec)) mergeItem(last, item.count, item.spec);
+  else list.push(item);
+}
+
+/** 移除质量记账：按批次来源记进地球或月球的移除量。 */
+function addRemoved(o: OrbitalState, source: MassSource, kg: number): void {
+  if (source === 'earth') o.cumRemovedKg += kg;
+  else o.cumRemovedMoonKg += kg;
+}
+
 /**
- * 并入在轨批次（与最后一个批次同结构、同来源、同壳层就合并，能效按颗数加权）。地基：从地球发射，壳层取当前设计的壳层
- * （造星时没有记壳层；阶段一恒为 sso），累计剂量从 0 起。
+ * 并入在轨批次：并进同来源、同壳层的最后一个批次（同结构才并；能效、空间级份额、累计剂量按颗数加权），否则新开一个批次
+ * （累计剂量从 0 起）。批次数超过 MAX_COHORTS 时合并最旧的（mergeOldestCohorts）。地球发射的卫星由入轨记账调用；
+ * 月面装配的批次（实现包 K）传 source = 'moon'，质量链各自记账。
  */
-function addCohort(s: GameState, count: number, spec: SatSpec): void {
+export function addCohort(s: GameState, count: number, spec: SatSpec, source: MassSource = 'earth'): void {
   const o = s.orbital;
   if (o.cohorts.length === 0) {
     logEvent(s, 'orbital', `第一批算力卫星入轨：${+count.toFixed(1)} 颗，每颗有效功率 ${Math.round(specEffectiveW(spec) / 1e3)} kW`, 'good');
   }
-  const source: MassSource = 'earth', shell = o.design.shell;
-  const last = o.cohorts.length > 0 ? o.cohorts[o.cohorts.length - 1] : null;
-  if (last !== null && last.source === source && last.shell === shell && sameStructure(last.spec, spec)) {
-    last.spec.flopsPerJ = (last.spec.flopsPerJ * last.count + spec.flopsPerJ * count) / (last.count + count);
-    last.count += count;
+  const shell = spec.shell;
+  let last: Cohort | null = null;
+  for (let i = o.cohorts.length - 1; i >= 0; i--) {
+    const k = o.cohorts[i];
+    if (k.source === source && k.shell === shell) { last = k; break; }
+  }
+  if (last !== null && sameStructure(last.spec, spec)) {
+    const n = last.count + count;
+    last.spec.flopsPerJ = (last.spec.flopsPerJ * last.count + spec.flopsPerJ * count) / n;
+    if (last.spec.spaceGradeShare !== spec.spaceGradeShare) {
+      last.spec.spaceGradeShare = (last.spec.spaceGradeShare * last.count + spec.spaceGradeShare * count) / n;
+    }
+    if (last.cumDoseRad !== 0) last.cumDoseRad = (last.cumDoseRad * last.count) / n;
+    last.count = n;
   } else {
     o.cohorts.push({ id: `c${o.nextCohortId++}`, count, spec: { ...spec }, launchedDay: s.day, source, shell, cumDoseRad: 0 });
+    if (o.cohorts.length > MAX_COHORTS) mergeOldestCohorts(o);
   }
+}
+
+/**
+ * 批次数超过 MAX_COHORTS：把最旧的批次和它之后第一个同来源、同壳层的批次合并（守恒规则见文件头），直到不超过上限。
+ * 来源 × 壳层最多 4 种组合，超过 4 个批次就一定有可并的一对。不分配内存。
+ */
+function mergeOldestCohorts(o: OrbitalState): void {
+  const ks = o.cohorts;
+  while (ks.length > MAX_COHORTS) {
+    let done = false;
+    for (let i = 0; i < ks.length - 1 && !done; i++) {
+      const a = ks[i];
+      for (let j = i + 1; j < ks.length; j++) {
+        const b = ks[j];
+        if (b.source !== a.source || b.shell !== a.shell) continue;
+        mergeCohortInto(a, b);
+        for (let t = j; t < ks.length - 1; t++) ks[t] = ks[t + 1];
+        ks.length -= 1;
+        done = true;
+        break;
+      }
+    }
+    if (!done) return;
+  }
+}
+
+/** 把批次 b 并进更旧的批次 a（同来源、同壳层；规格可以不同）。a 保留 id 和入轨日。 */
+function mergeCohortInto(a: Cohort, b: Cohort): void {
+  const x = a.spec, y = b.spec;
+  const na = a.count, nb = b.count, n = na + nb;
+  if (!(n > 0)) return; // 两批都已退化到 0：留 a 原样（b 被丢掉，质量也是 0）
+  const ea = specEffectiveW(x), eb = specEffectiveW(y);
+  const eSum = na * ea + nb * eb;
+  const fSum = na * ea * x.flopsPerJ + nb * eb * y.flopsPerJ;
+  const rSum = na * x.radiationRadPerYear + nb * y.radiationRadPerYear;
+  const rsSum = na * x.radiationRadPerYear * x.spaceGradeShare + nb * y.radiationRadPerYear * y.spaceGradeShare;
+  const shareCount = (na * x.spaceGradeShare + nb * y.spaceGradeShare) / n;
+  const fpjCount = (na * x.flopsPerJ + nb * y.flopsPerJ) / n;
+  x.massKg = (na * x.massKg + nb * y.massKg) / n;
+  x.panelKg = (na * x.panelKg + nb * y.panelKg) / n;
+  x.radiatorKg = (na * x.radiatorKg + nb * y.radiatorKg) / n;
+  x.computeKg = (na * x.computeKg + nb * y.computeKg) / n;
+  x.busKg = (na * x.busKg + nb * y.busKg) / n;
+  x.powerW = (na * x.powerW + nb * y.powerW) / n;
+  x.heatW = (na * x.heatW + nb * y.heatW) / n;
+  x.chipW = (na * x.chipW + nb * y.chipW) / n;
+  x.radiatorTempK = (na * x.radiatorTempK + nb * y.radiatorTempK) / n;
+  x.linkBps = (na * x.linkBps + nb * y.linkBps) / n;
+  x.radiationRadPerYear = rSum / n;
+  x.spaceGradeShare = rSum > 0 ? rsSum / rSum : shareCount;
+  x.flopsPerJ = eSum > 0 ? fSum / eSum : fpjCount;
+  // 两批约束不同时 min(平均) > 平均(min)：把散热、芯片里较小的一项压到平均有效功率，发电合计不动（阶段三门槛按发电算）。
+  const e = eSum / n;
+  if (Math.min(x.powerW, x.heatW, x.chipW) > e) {
+    if (x.heatW <= x.chipW) x.heatW = e; else x.chipW = e;
+  }
+  a.cumDoseRad = (na * a.cumDoseRad + nb * b.cumDoseRad) / n;
+  a.count = n;
 }
 
 /** 从 manifest 头部按质量取出 kg；deliver 为真时并入在轨批次。 */
@@ -430,17 +659,29 @@ function takeFromManifest(s: GameState, kg: number, deliver: boolean): void {
 /** 质量比较的绝对容差，kg（浮点累加误差；远小于一颗卫星）。 */
 const MASS_EPS_KG = 1e-6;
 
-/** 试着造一颗：凑芯片、付平台成本。成功返回 true。 */
+/** 试着造一颗：凑芯片（记下其中空间级的部分）、付平台成本。成功返回 true。 */
 function tryBuildOne(s: GameState): boolean {
   const o = s.orbital;
   const need = designChipW(s);
-  if (o.stagedChipW < need) o.stagedChipW += takeChips(s, 'orbital', need - o.stagedChipW);
+  if (o.stagedChipW < need) {
+    const spaceBefore = s.chips.grade.space;
+    const got = takeChips(s, 'orbital', need - o.stagedChipW);
+    o.stagedChipW += got;
+    // 与芯片包的约定：takeChips('orbital') 先扣空间级，所以这次领到的里空间级是 min(领之前的空间级库存, got)。
+    if (got > 0 && spaceBefore > 0) o.stagedSpaceChipW += spaceBefore < got ? spaceBefore : got;
+  }
   if (o.stagedChipW < need * (1 - 1e-12)) return false;
   const bus = satBusCostUsd(o.design.massKg, o.satsBuilt + 1) * techEffect(s, 'satBusCost');
   if (!trySpendExact(s, 'spacex', bus, 'orbitalCapex')) return false;
   const spec = satSpec(o.design, currentSatTech(s));
   spec.flopsPerJ = s.chips.inventoryFlopsPerJ;
+  if (o.stagedSpaceChipW > 0) {
+    const share = o.stagedSpaceChipW >= o.stagedChipW ? 1 : o.stagedSpaceChipW / o.stagedChipW;
+    spec.spaceGradeShare = share;
+    o.stagedSpaceChipW = Math.max(0, o.stagedSpaceChipW - need * share);
+  }
   o.stagedChipW = Math.max(0, o.stagedChipW - need);
+  if (o.stagedSpaceChipW > o.stagedChipW) o.stagedSpaceChipW = o.stagedChipW;
   o.satsBuilt++;
   o.cumBuiltKg += spec.massKg;
   pushManifest(o, spec);
@@ -487,9 +728,211 @@ function checkFcc(s: GameState): void {
   }
 }
 
-/** 每日在轨算力（tick 顺序 7）：完工效果、入轨记账、退化、造星、提醒、metrics、压力。 */
+// ---------------------------------------------------------------- 阶段二：壳层、级联、风暴（内部）
+
+/** 另一个壳层。 */
+function otherShell(id: ShellId): ShellId {
+  return id === 'sso' ? 'dawnDusk' : 'sso';
+}
+
+/** 碎片指数每天的衰减倍数（按壳层的半衰期）。 */
+const DEBRIS_DAILY_FACTOR: Readonly<Record<ShellId, number>> = {
+  sso: Math.pow(0.5, 1 / (SHELL_DEFS.sso.debrisHalfLifeYears * DAYS_PER_YEAR)),
+  dawnDusk: Math.pow(0.5, 1 / (SHELL_DEFS.dawnDusk.debrisHalfLifeYears * DAYS_PER_YEAR)),
+};
+
+/** 年风险 → 一周内发生的概率。 */
+function weekChanceP(perYear: number): number {
+  return 1 - Math.exp(-perYear * (DAYS_PER_WEEK / DAYS_PER_YEAR));
+}
+
+/** 级联到期就结束；否则按当时的利用率重算损失率（退化之前调用）。 */
+function updateCascade(s: GameState): void {
+  const kz = s.orbital.kessler;
+  if (!kz.cascadeActive || kz.shell === null) return;
+  if (s.day >= kz.untilDay) {
+    logEvent(s, 'orbital', `${SHELL_LABELS[kz.shell]}的碰撞级联平息了，暂停的交付恢复`, 'info');
+    kz.cascadeActive = false; kz.untilDay = -1; kz.lossRatePerYear = 0; kz.shell = null;
+    return;
+  }
+  kz.lossRatePerYear = KESSLER_CASCADE_LOSS_PER_YEAR * shellUtilization(s, kz.shell);
+}
+
+/** 碎片指数按壳层半衰期衰减（为 0 时不动）。 */
+function decayDebris(o: OrbitalState): void {
+  for (let i = 0; i < SHELL_IDS.length; i++) {
+    const id = SHELL_IDS[i], sh = o.shells[id];
+    if (sh.debrisIndex > 0) {
+      sh.debrisIndex *= DEBRIS_DAILY_FACTOR[id];
+      if (sh.debrisIndex < 1e-9) sh.debrisIndex = 0;
+    }
+  }
+}
+
+function makeKesslerDecision(s: GameState, id: ShellId): DecisionDraft {
+  const other = otherShell(id);
+  const months = Math.round(KESSLER_CASCADE_DAYS / (DAYS_PER_YEAR / 12));
+  const pct = Math.round(s.orbital.kessler.lossRatePerYear * 100);
+  return {
+    kind: 'kesslerCascade',
+    title: `碰撞级联：${SHELL_LABELS[id]}`,
+    body: `${SHELL_LABELS[id]}的卫星太密，一次碰撞引出了连锁碎片。接下来约 ${months} 个月，这个壳层的卫星每年额外损失约 ${pct}%`
+      + `（随密度变化），发往这里的卫星暂停交付；${SHELL_LABELS[other]}不受影响。`,
+    options: [
+      { id: 'ride', label: '等它过去', detail: '暂停这个壳层的交付，级联平息后自动恢复。' },
+      {
+        id: 'deorbit', label: '清出最旧的卫星',
+        detail: `让这个壳层最旧的约 ${Math.round(KESSLER_DEORBIT_RESPONSE_SHARE * 100)}% 卫星主动离轨：在轨算力少一些，但密度降下来，级联损失和以后的风险都变小。`,
+      },
+      {
+        id: 'redirect', label: `改投${SHELL_LABELS[other]}`,
+        detail: `之后造的卫星和正在等发射的卫星都改投${SHELL_LABELS[other]}，不用等级联平息（规格按新轨道的日照和剂量换算）。`,
+      },
+    ],
+    defaultOptionId: 'ride',
+    ref: id,
+  };
+}
+
+/** 太阳风暴的决策草稿（默认“收拢”）。 */
+export function makeSolarStormDecision(): DecisionDraft {
+  return {
+    kind: 'solarStorm',
+    title: '太阳风暴',
+    body: '太阳爆发了强烈的日冕物质抛射，一两天后抵达地球：高能粒子会让在轨芯片出现单粒子锁定，强地磁扰动也会加大低轨的大气阻力。',
+    options: [
+      {
+        id: 'safe', label: '收拢',
+        detail: `卫星进安全模式 ${SOLAR_STORM_SAFE_DAYS} 天：这几天在轨算力只剩约 ${Math.round((1 - SOLAR_STORM_SAFE_OUTPUT_LOSS) * 100)}%，但不损失卫星。`,
+      },
+      {
+        id: 'ride', label: '照常运行',
+        detail: `算力不停，但约 ${Math.round(SOLAR_STORM_RIDE_LOSS_SHARE * 100)}% 的在轨卫星会因单粒子锁定和表面充放电永久损坏。`,
+      },
+    ],
+    defaultOptionId: 'safe',
+    ref: null,
+  };
+}
+
+/** 开始一次级联（只在一个壳层）。 */
+function startCascade(s: GameState, id: ShellId): void {
+  const o = s.orbital, kz = o.kessler, sh = o.shells[id];
+  kz.cascadeActive = true; kz.shell = id; kz.untilDay = s.day + KESSLER_CASCADE_DAYS;
+  kz.lossRatePerYear = KESSLER_CASCADE_LOSS_PER_YEAR * shellUtilization(s, id);
+  const d = sh.debrisIndex + KESSLER_CASCADE_DEBRIS;
+  sh.debrisIndex = d > KESSLER_DEBRIS_MAX ? KESSLER_DEBRIS_MAX : d;
+  logEvent(s, 'orbital', `${SHELL_LABELS[id]}发生碰撞级联：这个壳层的卫星加速损失，发往这里的卫星暂停交付`, 'bad');
+  openDecision(s, makeKesslerDecision(s, id));
+}
+
+/** 每周的在轨风险：碰撞级联（利用率过警戒线的壳层）与太阳风暴。都抽 'orbit' 流。 */
+function weeklyOrbitRisks(s: GameState): void {
+  const o = s.orbital;
+  if (!o.kessler.cascadeActive) {
+    for (let i = 0; i < SHELL_IDS.length; i++) {
+      const id = SHELL_IDS[i];
+      const h = kesslerHazardPerYear(s, id);
+      if (h > 0 && chance(s.rng, 'orbit', weekChanceP(h))) { startCascade(s, id); break; }
+    }
+  }
+  if (o.metrics.satellites > 0 && s.day >= o.stormSafeUntilDay && chance(s.rng, 'orbit', weekChanceP(SOLAR_STORM_P_PER_YEAR))) {
+    openDecision(s, makeSolarStormDecision());
+  }
+}
+
+/**
+ * 按壳层扣下 / 放回待发射卫星（阶段 ≥ 2 每天收盘、以及改投壳层后调用）：暂停交付的壳层一颗不留在 manifest；其余壳层 manifest 里
+ * 最多留 floor(容量 × KESSLER_HARD_CAP_SLACK − 在轨颗数) 颗，多的从清单尾部移到 held，有空位时从 held 头部按先后放回。
+ */
+export function applyShellHolds(s: GameState): void {
+  const o = s.orbital;
+  for (let si = 0; si < SHELL_IDS.length; si++) {
+    const id = SHELL_IDS[si];
+    const paused = o.kessler.cascadeActive && o.kessler.shell === id;
+    let room = paused ? 0 : Math.floor(shellCapacity(s, id) * KESSLER_HARD_CAP_SLACK - o.shells[id].sats);
+    if (!(room > 0)) room = 0;
+    let queued = 0;
+    for (let i = 0; i < o.manifest.length; i++) if (o.manifest[i].spec.shell === id) queued += o.manifest[i].count;
+    if (queued > room) {
+      let excess = queued - room;
+      const moved: ManifestItem[] = [];
+      for (let i = o.manifest.length - 1; i >= 0 && excess > 0; i--) {
+        const m = o.manifest[i];
+        if (m.spec.shell !== id) continue;
+        if (m.count <= excess) { excess -= m.count; o.manifest.splice(i, 1); moved.push(m); }
+        else { m.count -= excess; moved.push({ count: excess, spec: { ...m.spec } }); excess = 0; }
+      }
+      for (let i = moved.length - 1; i >= 0; i--) appendItem(o.held, moved[i]);
+    } else if (o.held.length > 0) {
+      let free = room - queued;
+      for (let i = 0; i < o.held.length && free > 0;) {
+        const h = o.held[i];
+        if (h.spec.shell !== id) { i++; continue; }
+        if (h.count <= free) { free -= h.count; o.held.splice(i, 1); appendItem(o.manifest, h); }
+        else { h.count -= free; appendItem(o.manifest, { count: free, spec: { ...h.spec } }); free = 0; }
+      }
+    }
+  }
+}
+
+/** 等发射（manifest 与 held）的 from 壳层卫星改投 to：规格按两个壳层的日照倍数、剂量倍数换算，然后重新扣放。 */
+function retargetWaiting(s: GameState, from: ShellId, to: ShellId): void {
+  const o = s.orbital;
+  const conv = (x: SatSpec): void => {
+    if (x.shell !== from) return;
+    x.powerW = (x.powerW / SHELL_DEFS[from].sunGain) * SHELL_DEFS[to].sunGain;
+    x.radiationRadPerYear = (x.radiationRadPerYear / SHELL_DEFS[from].doseMul) * SHELL_DEFS[to].doseMul;
+    x.shell = to;
+  };
+  for (const m of o.manifest) conv(m.spec);
+  for (const h of o.held) conv(h.spec);
+  applyShellHolds(s);
+}
+
+/** 移走第 i 个批次（整批离轨）：质量记进移除量。 */
+function removeCohortAt(o: OrbitalState, i: number): Cohort {
+  const k = o.cohorts[i];
+  addRemoved(o, k.source, k.count * k.spec.massKg);
+  o.cohorts.splice(i, 1);
+  return k;
+}
+
+/** 壳层 id 里最旧的 share 比例的卫星主动离轨（从最旧的批次起，最后一批按颗数部分离轨）。返回离轨颗数。 */
+function deorbitOldestShare(s: GameState, id: ShellId, share: number): number {
+  const o = s.orbital;
+  let target = o.shells[id].sats * share, removed = 0;
+  for (let i = 0; i < o.cohorts.length && target > 0;) {
+    const k = o.cohorts[i];
+    if (k.shell !== id) { i++; continue; }
+    if (k.count <= target) { target -= k.count; removed += k.count; removeCohortAt(o, i); }
+    else { addRemoved(o, k.source, target * k.spec.massKg); k.count -= target; removed += target; target = 0; }
+  }
+  summarizeOrbital(o);
+  return removed;
+}
+
+/** 太阳风暴“照常运行”：每个批次损失 SOLAR_STORM_RIDE_LOSS_SHARE。 */
+function stormLosses(s: GameState): number {
+  const o = s.orbital;
+  let lost = 0;
+  for (let i = 0; i < o.cohorts.length; i++) {
+    const k = o.cohorts[i];
+    const dc = k.count * SOLAR_STORM_RIDE_LOSS_SHARE;
+    k.count -= dc;
+    addRemoved(o, k.source, dc * k.spec.massKg);
+    lost += dc;
+  }
+  summarizeOrbital(o);
+  return lost;
+}
+
+// ---------------------------------------------------------------- 每日步进
+
+/** 每日在轨算力（tick 顺序 7）：完工效果、入轨记账、退化（含辐射老化、级联损失）、造星、提醒、阶段二的风险与扣放、metrics、压力。 */
 export function stepOrbital(s: GameState): void {
   const o = s.orbital;
+  const p2 = s.phase.current >= 2;
   applyCompletions(s);
 
   // 入轨与损失（launch 今天装走的，都从 manifest 头部取）
@@ -497,13 +940,25 @@ export function stepOrbital(s: GameState): void {
   if (t.deliveredKg.orbitalCompute > 0) takeFromManifest(s, t.deliveredKg.orbitalCompute, true);
   if (t.lostKg.orbitalCompute > 0) takeFromManifest(s, t.lostKg.orbitalCompute, false);
 
-  // 退化
+  // 级联到期 / 损失率（阶段二）
+  if (p2) updateCascade(s);
+
+  // 退化：基础 × 辐射老化倍数 + 级联损失。默认情形超额剂量恰好为 0，走原来的式子（rate 不经任何运算）。
   const rate = SAT_DEGRADATION_PER_YEAR / DAYS_PER_YEAR;
+  const kz = o.kessler;
+  const cascadeShell = kz.cascadeActive ? kz.shell : null;
+  const cascadeRate = kz.lossRatePerYear / DAYS_PER_YEAR;
   for (let i = 0; i < o.cohorts.length; i++) {
-    const k = o.cohorts[i];
-    const dc = k.count * rate;
+    const k = o.cohorts[i], x = k.spec;
+    const ex = x.radiationRadPerYear * (1 - x.spaceGradeShare * (1 - CHIP_SPACE_GRADE_DOSE_FACTOR)) - REF_DOSE_RAD_PER_YEAR;
+    if (ex !== 0) k.cumDoseRad += ex / DAYS_PER_YEAR;
+    let r = rate;
+    if (k.cumDoseRad !== 0) r = rate * doseDecayFactor(k.cumDoseRad);
+    if (k.shell === cascadeShell) r += cascadeRate;
+    const dc = k.count * r;
     k.count -= dc;
-    o.cumRemovedKg += dc * k.spec.massKg;
+    if (k.source === 'earth') o.cumRemovedKg += dc * x.massKg;
+    else o.cumRemovedMoonKg += dc * x.massKg;
   }
 
   // 造星
@@ -526,18 +981,29 @@ export function stepOrbital(s: GameState): void {
   } else if (o.idleReminderSent) o.idleReminderSent = false;
 
   checkFcc(s);
+
+  // 阶段二：碎片衰减、每周的级联与风暴、按壳层扣放待发射卫星
+  if (p2) {
+    decayDebris(o);
+    if (isWorldStepDay(s.day)) weeklyOrbitRisks(s);
+    applyShellHolds(s);
+  }
+  o.metrics.availability = p2 && s.day < o.stormSafeUntilDay ? 1 - SOLAR_STORM_SAFE_OUTPUT_LOSS : 1;
+
   summarizeOrbital(o);
   const chipW = designChipW(s);
   o.pressure.demand = perYear * chipW;
   o.pressure.supply = o.buildRateSmooth * chipW;
 }
 
-/** 待发射的颗数。 */
+/** 待发射的颗数（manifest；扣下的见 heldCount）。 */
 export function manifestCount(o: OrbitalState): number {
   let n = 0;
   for (let i = 0; i < o.manifest.length; i++) n += o.manifest[i].count;
   return n;
 }
+
+const PHASE2_BLOCKED = (what: string): ActionResult => ({ ok: false, code: 'blocked', message: `要到阶段二才能${what}` });
 
 export function handleOrbitalAction(s: GameState, a: OrbitalAction): ActionResult {
   switch (a.type) {
@@ -555,17 +1021,60 @@ export function handleOrbitalAction(s: GameState, a: OrbitalAction): ActionResul
       s.orbital.productionPerYear = a.perYear;
       return { ok: true };
     }
-    // ---- M4 地基：只有桩（M4 实现包 A 实现）----
-    case 'setSatelliteShell':
-      return { ok: false, code: 'unsupported', message: '换轨道壳层还没有开放' };
-    case 'setSatelliteSizeClass':
-      return { ok: false, code: 'unsupported', message: '换卫星规格还没有开放' };
-    case 'deorbitCohort':
-      return { ok: false, code: 'unsupported', message: '主动离轨还没有开放' };
+    // ---- M4-A：阶段二起开放 ----
+    case 'setSatelliteShell': {
+      if (s.phase.current < 2) return PHASE2_BLOCKED('换轨道壳层（阶段一只用太阳同步轨道）');
+      s.orbital.design.shell = a.shell;
+      return { ok: true };
+    }
+    case 'setSatelliteSizeClass': {
+      if (s.phase.current < 2) return PHASE2_BLOCKED('换卫星规格（阶段一只造 AI1）');
+      const d = s.orbital.design;
+      d.sizeClass = a.sizeClass;
+      d.massKg = sizeClassMassKg(a.sizeClass);
+      return { ok: true };
+    }
+    case 'deorbitCohort': {
+      if (s.phase.current < 2) return PHASE2_BLOCKED('主动离轨');
+      const o = s.orbital;
+      const i = o.cohorts.findIndex((k) => k.id === a.cohortId);
+      if (i < 0) return { ok: false, code: 'notFound', message: '没有这个在轨批次' };
+      const k = removeCohortAt(o, i);
+      summarizeOrbital(o);
+      logEvent(s, 'orbital', `批次 ${k.id}（${SHELL_LABELS[k.shell]}）的 ${Math.round(k.count)} 颗卫星主动离轨`, 'info');
+      return { ok: true };
+    }
   }
 }
 
-/** 'kesslerCascade'、'solarStorm' 决策。地基包：桩（这两种决策还不会出现），接受任何选项、不做事。 */
-export function resolveOrbitalDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+/**
+ * 'kesslerCascade'、'solarStorm' 决策（选项见 makeKesslerDecision、makeSolarStormDecision）。默认选项（'ride'、'safe'）总能成功。
+ * 认不出的选项或引用（例如别的种类的决策）什么也不做、返回成功。
+ */
+export function resolveOrbitalDecision(s: GameState, d: Decision, optionId: string): ActionResult {
+  const o = s.orbital;
+  if (d.kind === 'kesslerCascade') {
+    const id = d.ref;
+    if (id !== 'sso' && id !== 'dawnDusk') return { ok: true };
+    if (optionId === 'deorbit') {
+      const n = deorbitOldestShare(s, id, KESSLER_DEORBIT_RESPONSE_SHARE);
+      logEvent(s, 'orbital', `${SHELL_LABELS[id]}最旧的 ${Math.round(n)} 颗卫星主动离轨，降低密度`, 'info');
+    } else if (optionId === 'redirect') {
+      const to = otherShell(id);
+      o.design.shell = to;
+      retargetWaiting(s, id, to);
+      logEvent(s, 'orbital', `之后的卫星和等发射的卫星改投${SHELL_LABELS[to]}`, 'info');
+    }
+    return { ok: true };
+  }
+  if (d.kind === 'solarStorm') {
+    if (optionId === 'safe') {
+      o.stormSafeUntilDay = s.day + SOLAR_STORM_SAFE_DAYS;
+    } else if (optionId === 'ride') {
+      const n = stormLosses(s);
+      logEvent(s, 'orbital', `太阳风暴中照常运行：${Math.round(n)} 颗卫星永久损坏`, 'bad');
+    }
+    return { ok: true };
+  }
   return { ok: true };
 }
