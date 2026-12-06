@@ -111,7 +111,7 @@ export function ReportPage() {
         </div>
 
         <div class="row-wrap" aria-live="polite">
-          {isPreview && f.preview && <Chip tone="warn">预览：已完成 {formatCount(f.preview.lines)} 条，完整结果马上出来</Chip>}
+          {isPreview && f.preview && <Chip tone="warn">预览：已完成 {formatCount(f.preview.lines)} 条，完整的 {nText} 条还在算</Chip>}
           {Object.keys(f.beliefs).length > 0 && <Chip tone="accent">用的是你改过的先验</Chip>}
           {weighted && f.calibration && <Chip tone="accent">已按 {f.calibration.used.length} 条读数加权</Chip>}
         </div>

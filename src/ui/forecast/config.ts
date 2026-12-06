@@ -3,15 +3,27 @@
 
 import { CATS, MODEL_PROTOTYPE, MODEL_VERSION, PRIORS, T_END } from '../../data/priors';
 
-/** 世界线条数（PLAN.md「两种模式」：推演默认跑 2,000 条）。 */
-export const REPORT_RUNS = 2000;
+/**
+ * 世界线条数。以准确为先（2026-12-06 拍板：手机上“2,000 条 5 秒”不是硬指标，多几秒可以）：取 5,000 条，与命令行
+ * npm run forecast 的默认值、check:forecast 和 WORLD_MODEL.md 的结果同一组（5,000 条、种子 20270101、推到 2200 年），报告页显示的
+ * 就是文档里的数。代价：同一终点下推进时间是 2,000 条的 2.5 倍；连同默认终点改成 2200 年，约为之前默认（2,000 条、2100 年）的 3 倍，
+ * 轨迹约 62 MB。PLAN.md「两种模式」还写着 2,000 条，待改设计文档。
+ */
+export const REPORT_RUNS = 5000;
 /** 种子，与命令行 npm run forecast 的默认值相同。 */
 export const REPORT_SEED = 20270101;
 /** 终点选项（小数年）。主要里程碑大多在 2060–2100 年前定下来；太空段要推到 2200 年。 */
 export const HORIZONS: readonly number[] = [2060, 2100, T_END];
-export const DEFAULT_HORIZON = 2100;
-/** 完成到这个比例时先出一版预览（从第 0 段起连续完成的前缀）。 */
-export const PREVIEW_FRACTIONS: readonly number[] = [0.25];
+/**
+ * 默认推到 2200 年（原型的终点）：太空段的 K = 2 在 2100 年时还有约四分之一的世界线没到，推到 2200 年只剩约 6%；多数世界线到 K = 2
+ * 就提前结束，所以比推到 2100 年只多约两成时间。之前存过设置的，沿用存下的终点。
+ */
+export const DEFAULT_HORIZON = T_END;
+/**
+ * 完成到这些比例时先出预览（从第 0 段起连续完成的前缀）。第一版 500 条，和改成 5,000 条之前的预览一样快；第二版 2,000 条，
+ * 相当于之前的完整结果；然后是完整的 5,000 条。
+ */
+export const PREVIEW_FRACTIONS: readonly number[] = [0.1, 0.4];
 
 /** 模型版本的说法。 */
 export const MODEL_LABEL = `世界模型 ${MODEL_VERSION}（src/sim/world.ts，对应原型 ${MODEL_PROTOTYPE}）`;
