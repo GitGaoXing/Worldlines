@@ -492,12 +492,24 @@ export const PROJECT_MILESTONE_PROGRESS = 0.5;
 /** 项目节点决策里“推迟承诺”立刻扣的信誉（比逾期几个月便宜，但是确定的）。 */
 export const MILESTONE_DELAY_CREDIBILITY_COST = 3;
 
-/** 同时在造的 Starship 飞船 / 助推器的上限（各自计；造船不单独花钱，成本摊在每次飞行里）。设定值。 */
-export const STARSHIP_BUILD_SLOTS = 3;
+/**
+ * 同时在造的 Starship 飞船 / 助推器的上限（各自计；造船不单独花钱，成本摊在每次飞行里）。设定值。
+ * M4-I 改 3 → 12（本小节属 M2 的 S2；索引见「M4-I」小节）：机队的稳态飞行上限 ≈ 上限 × 364 / STARSHIP_BUILD_DAYS × STARSHIP_MAX_FLIGHTS，
+ * 取 3 时约 910 次/年，阶段二末年要约 2,750 次（设计第 11 节，200 吨），而第 11 节没算机队；参考线种子 1 的阶段二从 2034 年起就被
+ * 机队卡在每年约 940 次（发射台上限已到 2,400）。取 12 约 3,600 次/年，每年能多造约 36 艘。阶段一的发射只受发射台周转限制，
+ * 参考线 20 个种子的阶段一逐位不变（复飞以前每次飞行耗一艘，那时发射台一年只够飞约 6 次）。
+ */
+export const STARSHIP_BUILD_SLOTS = 12;
 /** 回收后的飞船、助推器再次可用前的检修天数（复飞解锁后的飞船；助推器从开局就回收复用）。设定值。 */
 export const STARSHIP_VEHICLE_TURNAROUND_DAYS = 14;
-/** 机队目标：在“周期内要飞的次数”之外多备几艘。 */
-export const STARSHIP_SPARE_VEHICLES = 1;
+/**
+ * 机队目标：在“周期内要飞的次数”之外多备几艘。
+ * M4-I 改 1 → 6（本小节属 M2 的 S2；索引见「M4-I」小节）：飞船飞满 STARSHIP_MAX_FLIGHTS 次退役，补的船要造 STARSHIP_BUILD_DAYS 天，
+ * 退役到补上之间机队缺的船 ≈ 年飞行 / 100 × 120 / 364，阶段二末年约 2,000 次/年时约 6.6 艘；只备 1 艘时，阶段二同一批造的船
+ * 一起到寿（参考线种子 11：2036–2037 年 40 多艘集中退役），机队撑不起发射台的上限，最后一年半被机队卡住。造船不单独花钱，
+ * 多备几艘只是早造。阶段一：复飞以前每次飞行耗一艘，多备的船让飞行不等造船，参考线阶段一个别种子快零点几分钟（仍在 45–55 内）。
+ */
+export const STARSHIP_SPARE_VEHICLES = 6;
 /** 发射压力：待发射的算力卫星按多少天发完折成年需求（kg/年）。 */
 export const LAUNCH_BACKLOG_CLEAR_DAYS = 182;
 /** 发射异常决策“加钱加快复飞”：停飞缩短到这个比例；要多付这么多次飞行的成本；之后几次飞行的失败概率乘这个数。 */
@@ -912,6 +924,8 @@ export const POLICY_FORECAST_P_RANGE: readonly [number, number] = [0.02, 0.98];
  *   100 万颗（设计 5.2 的自行决定）。设定值，待核：M4_DATA.json 第 15 项（MIT 的低轨拥挤研究没有给出可用的容量数）。
  * - debrisHalfLifeYears：碎片指数的半衰期，年。设定值：真实碎片在 550 km 附近约 5–25 年衰减、1,000 km 附近要几百年；这里为了
  *   让级联不做成不可逆（调度方 R-14）取几年量级，高的壳层慢一倍。
+ * M4-I 平衡后核对（A 包交接，没改）：参考线 20 个种子的阶段二用重型卫星，sso 的利用率最高 0.10–0.12，晨昏轨道没用上，到不了
+ * 级联警戒线 KESSLER_WARN_UTILIZATION；容量取的是 FCC 批准的颗数，不为了“有事件”改小。阶段三起月面套件让颗数涨得更快，I-b 再看。
  */
 export const SHELL_DEFS: Readonly<Record<'sso' | 'dawnDusk', {
   sunGain: number; doseMul: number; capacitySats: number; debrisHalfLifeYears: number;
@@ -1372,3 +1386,52 @@ export const RECTENNA_COST_PER_W = 0.5;
 export const SPS_WORLD_AI_SHARE_MAX = 0.25;
 /** 售电价相对 START 每瓦年电费（START.world.dataCenterEnergyCostPerWattYear）的倍数：长约要比电网便宜才有人买。设定值，待核。 */
 export const SPS_POWER_PRICE_FACTOR = 0.8;
+
+// ---- M4-I：阶段二的默认策略与节奏（policy.ts；tools/simulate.ts 的节奏闸门）----
+// 归二波包 I-a（阶段三的策略与节奏归 I-b）。放：阶段二默认策略的阈值、ROB「提前布局」的提前天数。为阶段二节奏调过的别处常数在原处
+// 注明改前改后和理由，这里只留索引：STARSHIP_BUILD_SLOTS 3 → 12、STARSHIP_SPARE_VEHICLES 1 → 6（都在 M2 的 S2 小节）。
+// 只核对、没改的：SHELL_DEFS 的壳层容量（A 包交接，理由写在原处）、OPTIMUS_RECALL_*（C 包交接：召回停产没有把阶段二推出区间）。
+
+/**
+ * ROB「提前布局」的真效果（设计 10.1 末行）：选“提前布局”月面机器人在 ROB 公开时马上完全自主；选“观望”要等到 ROB 公开满
+ * 这么多天（events.ts 开决策时推 'robPending'、到时推 'robAdopted'；lunar.lunarAutonomy 只读 announced）。设定值：半年。
+ */
+export const ROB_EARLY_LEAD_DAYS = 180;
+/** 阶段二默认策略的 Optimus 年产目标 = 门槛 PHASE2_OPTIMUS_PER_YEAR × 这个倍数（设计 10.1：留一成余量）。 */
+export const POLICY_OPTIMUS_TARGET_MARGIN = 1.1;
+/** 默认策略新立 Optimus 产线的规模粒度，台/年（差额按它向上取整）。 */
+export const POLICY_OPTIMUS_LINE_STEP = 1e5;
+/** 阶段二起默认策略造的卫星规格档（见 policy.playerSettings 的理由）。 */
+export const POLICY_P2_SIZE_CLASS: 'ai1' | 'heavy' = 'heavy';
+/**
+ * 阶段二卫星产线规划的芯片上限：产线年产要的芯片不超过“一年能给在轨的芯片”（外购能力 + Terafab 产出与在建模块 − Optimus）的这个倍数。
+ * 比芯片多建一点，芯片卡住时立 Terafab 模块；不按百吉瓦的缺口一次建满（产线会闲着、钱压在产线上）。设定值。
+ */
+export const POLICY_LINE_CHIP_HEADROOM = 1.2;
+/** Terafab 模块的规模 = 芯片缺口 × 这个倍数（设计 10.1）。 */
+export const POLICY_TERAFAB_GAP_MULT = 1.5;
+/** Terafab 规划的计划期，年：在轨算力离目标还差的按这么多年补齐，算一年要多少芯片（policy.plannedChipNeedWPerYear）。设定值。 */
+export const POLICY_TERAFAB_PLAN_YEARS = 3;
+/** Terafab 模块规模的粒度，片/月（1,000 片/月 ≈ 0.36 GW/年，造价约 77 亿美元）。 */
+export const POLICY_TERAFAB_MODULE_STEP = 1000;
+/** 单个 Terafab 模块的造价不超过这么多天的日预算（钱紧时不一次压上整个缺口）。设定值。 */
+export const POLICY_TERAFAB_MODULE_BUDGET_DAYS = 120;
+/** 默认策略同时在建的 Terafab 模块上限。设定值。 */
+export const POLICY_MAX_CONCURRENT_MODULES = 2;
+/** 岗位交给 Grok：默认策略每次调整的份额（设计 10.1：先交一半，再交全部）。 */
+export const POLICY_JOBS_TO_GROK_STEP = 0.5;
+/**
+ * 阶段二产线规划的在轨算力目标 = 门槛 × 这个倍数。产线按“缺口 ÷ 计划期”规划，越接近门槛年产目标越小，最后一段走得很慢
+ * （种子 1 最后两年线性爬、现金堆到上万亿）；留余量，也抵掉辐射老化。设定值。
+ */
+export const POLICY_P2_ORBITAL_TARGET_MARGIN = 1.25;
+/**
+ * 阶段二卫星年产跟着发射走：待发射的积压目标 = 这么多天的运力；多出来的按 POLICY_P2_BACKLOG_CLEAR_YEARS 消化（少造），
+ * 不够时多造（不超过产线能力）。发射卡住时不把芯片和平台的钱压在地面上等发射的卫星里。设定值。
+ */
+export const POLICY_P2_BACKLOG_DAYS = 30;
+export const POLICY_P2_BACKLOG_CLEAR_YEARS = 0.25;
+/** 阶段二卫星年产目标与现行值相差超过产线能力的这个比例才改（不每次询问都改）。 */
+export const POLICY_P2_PRODUCTION_HYSTERESIS = 0.05;
+/** 阶段二起新立地面机房要求芯片的利用率低于这个值（门槛按在轨算力算，芯片紧时机房会把芯片从卫星那边分走）。设定值。 */
+export const POLICY_P2_GROUND_DC_CHIP_UTIL = 0.8;

@@ -663,7 +663,11 @@ describe('岗位交给 Grok', () => {
 });
 
 describe('接到整局里', () => {
-  it('默认策略打进阶段二后把 Optimus 年产目标设到 100 万台：每天不变量成立（含 I-5、体力市场镜像、Robotaxi 只记一次），3.5–4 年到', () => {
+  // M4-I 把区间从 3.5–4 年放宽到 3.5–5 年（种子 1：3.56 → 4.36 年）。阶段二的默认策略现在会立项（V3、发射台、环评扩容、Terafab
+  // 模块、卫星产线、Optimus 产线），资本计划的预算常被分光；合并后 Optimus 超出开局产量的单位成本记在 projects 线上，每天排在项目
+  // 之后付，项目把 projects 的额度用光的日子只出开局的 2 万台（种子 1 第 1.5–3.5 年里三成多的日子；芯片当天都够）。参考线 20 个种子
+  // 3.57–5.45 年到（中位约 4.0；阶段二整段约 5.5–6.9 年，Optimus 不是最晚到的那一半）。
+  it('默认策略打进阶段二后把 Optimus 年产目标设到 100 万台：每天不变量成立（含 I-5、体力市场镜像、Robotaxi 只记一次），3.5–5 年到', () => {
     const s = createInitialState(1, { worldLine: 'reference' });
     advance(s, 12 * DAYS_PER_YEAR, { policy: defaultPolicy, stopAtPhase: 2 });
     expect(s.phase.current).toBe(2);
@@ -676,7 +680,7 @@ describe('接到整局里', () => {
     }
     const years = reached / DAYS_PER_YEAR;
     expect(years).toBeGreaterThanOrEqual(3.5);
-    expect(years).toBeLessThanOrEqual(4);
+    expect(years).toBeLessThanOrEqual(5);
     expect(findJsonHazard(s)).toBeNull();
   });
 

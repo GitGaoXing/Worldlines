@@ -3,7 +3,8 @@
 //
 // 集团层面的读数来自各模块每天更新的 Pressure（ids.ts）：
 //   资金 finance.pressure（美元/日：各投资线想花的 vs 预算能给的，定义见 economy.ts）   芯片 chips.pressure（W/年）   电力 ground.pressure（W）
-//   发射 launch.pressure（kg/年）                     人手 companies.labour（人年/年，M2 占位）
+//   发射 launch.pressure（kg/年）                     人手 optimus.labour（人年/年：在建项目要的人手 vs 人类 + 工厂 Optimus；
+//   阶段二起才算，阶段一停在 0/0，见 optimus.ts。M4-I 起改读它，原来读的 companies.labour 是 M2 的占位）
 // 利用率 = 需求 / 供给，最大的那个就是瓶颈；利用率 ≥ BOTTLENECK_BIND_UTILIZATION 才算“正在卡”。并列时按 GROUP_CONSTRAINTS 的顺序。
 //
 // 没有哪种资源在卡的时候，阶段门槛照样要时间：phaseWait 按公开信息估计门槛里每一项还差多久（项目的公开工期区间中点、
@@ -32,8 +33,13 @@ const UNITS: Readonly<Record<GroupConstraint, string>> = {
   cash: '美元/日', chips: 'W/年', power: 'W', launch: 'kg/年', labour: '人年/年',
 };
 
-/** 还没接入模拟的约束：人手在 M2 只有占位（companies.labour 的需求和供给恒为 0）。接入以后从这里删掉。 */
-const UNMODELED: readonly GroupConstraint[] = ['labour'];
+/**
+ * 这一环现在是否接入了模拟。人手（optimus.labour）阶段二起才算，阶段一的需求和供给恒为 0，读数标成没接入（界面不该显示成“很松”）；
+ * 其余四环一直接入。
+ */
+function modeledAt(s: GameState, k: GroupConstraint): boolean {
+  return k !== 'labour' || s.phase.current >= 2;
+}
 
 function pressureOf(s: GameState, k: GroupConstraint): Pressure {
   switch (k) {
@@ -41,7 +47,7 @@ function pressureOf(s: GameState, k: GroupConstraint): Pressure {
     case 'chips': return s.chips.pressure;
     case 'power': return s.ground.pressure;
     case 'launch': return s.launch.pressure;
-    case 'labour': return s.companies.labour;
+    case 'labour': return s.optimus.labour;
   }
 }
 
@@ -198,7 +204,7 @@ export interface BottleneckAnalysis {
 export function analyzeBottleneck(s: GameState): BottleneckAnalysis {
   const readings: ConstraintReading[] = GROUP_CONSTRAINTS.map((k) => {
     const p = pressureOf(s, k);
-    return { key: k, label: GROUP_CONSTRAINT_LABELS[k], demand: p.demand, supply: p.supply, unit: UNITS[k], utilization: utilization(p), modeled: !UNMODELED.includes(k) };
+    return { key: k, label: GROUP_CONSTRAINT_LABELS[k], demand: p.demand, supply: p.supply, unit: UNITS[k], utilization: utilization(p), modeled: modeledAt(s, k) };
   });
   const bi = groupBindingIndex(s);
   const binding = GROUP_CONSTRAINTS[bi];

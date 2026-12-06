@@ -4,7 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  BACKHAUL_BITS_PER_FLOP, BACKHAUL_NETWORK_SHARE, DAYS_PER_YEAR, POLICY_COMPUTE_SERVE_MIN_SHARE, TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR,
+  BACKHAUL_BITS_PER_FLOP, BACKHAUL_NETWORK_SHARE, DAYS_PER_YEAR, POLICY_COMPUTE_SERVE_MIN_SHARE, POLICY_P2_SIZE_CLASS,
+  TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR,
 } from '../src/data/balance';
 import { START } from '../src/data/start2027';
 import { deserializeState, serializeState } from '../src/save/codec';
@@ -350,6 +351,8 @@ describe('默认策略的 computeAlloc 规则（设计 5.8）', () => {
     p1.phase.current = 1;
     expect(ruleOf(p1)).toEqual([]);
     expect(defaultPolicy(p1).some((a) => a.type === 'setComputeAllocation')).toBe(false);
+    // M4-I：默认策略进阶段二的第一次询问只换卫星规格档（重型），不跑日常操作（日常操作按换之前的设计算）；先把规格档换好再问
+    expect(applyAction(s, { type: 'setSatelliteSizeClass', sizeClass: POLICY_P2_SIZE_CLASS }).ok).toBe(true);
     expect(defaultPolicy(s).filter((a) => a.type === 'setComputeAllocation')).toEqual([alloc(0, 0.6, 0.4)]);
   });
 

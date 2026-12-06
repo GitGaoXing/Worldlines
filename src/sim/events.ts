@@ -44,7 +44,7 @@ import {
   REG_AR_HEARING_DELAY_YEARS, REG_BASE_FACTOR, REG_BONUS_MAX, REG_BONUS_MIN, REG_COMPLY_COST_USD, REG_COMPLY_CREDIBILITY, REG_COMPLY_SHIFT_YEARS, REG_CRED_SPAN,
   REG_DEFY_BONUS, REG_DEFY_CREDIBILITY, REG_DEFY_FINE_USD, REG_FACTOR_MAX, REG_FACTOR_MIN, REG_FOLLOWUP_YEARS, REG_LOBBY_BONUS,
   REG_LOBBY_COST_USD, REG_LOBBY_FAIL_CREDIBILITY, REG_LOBBY_SUCCESS_P, WM_AGI_ANNOUNCE_CREDIBILITY, WM_AGI_SCRUTINY_BONUS,
-  WM_AR_SAFETY_USD_PER_YEAR, WM_AR_SURGE_MULT, WM_ROB_EARLY_COST_USD, WM_ROB_EARLY_CREDIBILITY,
+  WM_AR_SAFETY_USD_PER_YEAR, WM_AR_SURGE_MULT, WM_ROB_EARLY_COST_USD, WM_ROB_EARLY_CREDIBILITY, DAYS_PER_YEAR, ROB_EARLY_LEAD_DAYS,
 } from '../data/balance';
 import { formatUsdZh, makeBoardDecision, trySpend } from './economy';
 import { adjustCredibility } from './projects';
@@ -243,10 +243,10 @@ export function makeWorldMilestoneDecision(_s: GameState, key: MilestoneKey): De
   if (key === 'ROB') {
     return {
       kind: 'worldMilestone', title,
-      body: 'AI 能力跨过通用机器人门槛：Optimus 扩产的窗口打开了。现在提前布局，还是再观望一阵？',
+      body: 'AI 能力跨过通用机器人门槛：机器人可以不靠遥操作、自己干活了。现在提前布局，还是再观望一阵？',
       options: [
-        { id: 'wait', label: '观望', detail: '不动，等 Optimus 的实际产量再说。' },
-        { id: 'early', label: '提前布局', detail: `现在投入 ${formatUsdZh(WM_ROB_EARLY_COST_USD)} 预订产线和供应链：信誉 +${WM_ROB_EARLY_CREDIBILITY}，并记下“已提前布局”（Optimus 产线这部分玩法还没做完，眼下只有信誉加成）。` },
+        { id: 'wait', label: '观望', detail: `不花钱，等软件和供应链自己成熟：月面的机器人还要约 ${ROB_EARLY_LEAD_DAYS} 天才能完全自主，这之前靠地球遥操作。` },
+        { id: 'early', label: '提前布局', detail: `现在投入 ${formatUsdZh(WM_ROB_EARLY_COST_USD)} 预订产线和供应链：信誉 +${WM_ROB_EARLY_CREDIBILITY}，月面的机器人马上完全自主（比观望早约 ${ROB_EARLY_LEAD_DAYS} 天）。` },
       ],
       defaultOptionId: 'wait', ref: key,
     };
@@ -392,6 +392,7 @@ function checkWorldMilestones(s: GameState, silent: boolean): void {
     if (ms[k] === undefined || hasAnnounced(ev, 'ms:', k)) continue;
     ev.announced.push('ms:' + k);
     if (silent) continue;
+    if (k === 'ROB') ev.announced.push('robPending'); // M4-I：月面机器人要等 'robEarly' 或 'robAdopted' 才完全自主（见 checkWorldEvents）
     logEvent(s, 'world', `世界里程碑：${MILESTONE_LABELS[k]}`, 'info');
     if (MILESTONE_DECISION_KEYS.includes(k)) openDecision(s, makeWorldMilestoneDecision(s, k));
   }
@@ -427,6 +428,13 @@ function checkWorldEvents(s: GameState): void {
   if (arT !== undefined && !hasKey(ev, 'regAR') && t >= arT + REG_AR_HEARING_DELAY_YEARS) {
     ev.announced.push('regAR');
     openDecision(s, makeRegulatoryDecision(s, 'hearing'));
+  }
+  // M4-I：ROB 公开满 ROB_EARLY_LEAD_DAYS 天，月面机器人不靠遥操作也能完全自主（ROB 决策选“提前布局”的，'robEarly' 当时就到了）。
+  // lunar.lunarAutonomy 只读 announced：'robPending' 之后要等 'robEarly' 或 'robAdopted'。
+  const robT = s.world.state.ms.ROB;
+  if (robT !== undefined && hasKey(ev, 'robPending') && !hasKey(ev, 'robAdopted') && t >= robT + ROB_EARLY_LEAD_DAYS / DAYS_PER_YEAR) {
+    ev.announced.push('robAdopted');
+    if (!hasKey(ev, 'robEarly')) logEvent(s, 'world', '通用机器人的软件和供应链成熟了：月面作业不再靠地球遥操作', 'info');
   }
   // 范式撞墙不记日志（见文件头）。
 }

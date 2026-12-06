@@ -56,6 +56,12 @@ function phase3Game(seed: number): GameState {
   s.lunar.cargo.cumInKg += 1e7;
   // 合并 G 后：质量投射器、月面掩体要先研究对应节点才能立项（unlocksProject）；这里只测装配机制，直接记成已完成（同 m4-lunar.test.ts）
   for (const id of ['lunarMassDriver', 'lunarShelter']) if (!s.tech.done.includes(id)) s.tech.done.push(id);
+  // M4-I：① ROB「观望」要等 ROB_EARLY_LEAD_DAYS 天月面机器人才完全自主（默认策略在阶段三以前选观望，参考线 ROB 在阶段二开头公开，
+  // 摆到这里时还在等）；这条测试的“ROB 公开”指机器人已经落地，直接记 'robAdopted'。② 默认策略采用预研以后，阶段三开头几周里研究
+  // 完成会把卫星质量配比调一次（散热板占比变了），套件要的三类物料跟着变；先让默认策略接着玩 60 天，等配比定下来再按它配月面产线
+  // （按旧配比配的产线与新套件的配比、总量都对不上，参考线种子 1 多出约两成，到轨就丢，丢弃量超过下面的 25% 上限）。
+  s.events.announced.push('robAdopted');
+  expect(advance(s, 60, { policy: defaultPolicy, ctx: { checkInvariants: true } }).stoppedBy).toBe('days');
   const k = moonKitSpec(s.orbital.design, currentSatTech(s));
   const perYear = s.orbital.lineCapacityPerYear * moonKgOf(k);
   expect(perYear).toBeGreaterThan(0);

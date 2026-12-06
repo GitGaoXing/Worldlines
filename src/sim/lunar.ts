@@ -159,9 +159,13 @@ export function robMilestonePublic(s: GameState): boolean {
   return s.events.announced.includes(ROB_KEY);
 }
 
-/** 月面自主度（设计 6.4）：ROB 公开后为 1；之前是遥操作，乘地月中继的科技倍数 teleopProductivity，不超过 1。 */
+/** 月面自主度（设计 6.4）：ROB 公开、机器人落地之后为 1；之前是遥操作，乘地月中继的科技倍数 teleopProductivity，不超过 1。
+ *  M4-I（设计 10.1 末行，ROB「提前布局」）：events 开 ROB 决策时记 'robPending'，之后要等 'robEarly'（花钱提前布局，当时就到）
+ *  或 'robAdopted'（公开满 ROB_EARLY_LEAD_DAYS 天）。只有 'ms:ROB' 没有 'robPending'（开局前就已公开，或这条规则之前的存档）
+ *  按已经落地算。都只读 events.announced。 */
 export function lunarAutonomy(s: GameState): number {
-  if (robMilestonePublic(s)) return 1;
+  const a = s.events.announced;
+  if (robMilestonePublic(s) && (!a.includes('robPending') || a.includes('robEarly') || a.includes('robAdopted'))) return 1;
   return Math.min(1, LUNAR_TELEOP_AUTONOMY * techEffect(s, 'teleopProductivity'));
 }
 

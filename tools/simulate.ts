@@ -1,20 +1,23 @@
-// simulate.ts — 无头平衡模拟（自动玩家）：用 policy.ts 的默认策略把多个种子各跑到阶段门槛，打印阶段用时与节奏读数。
+// simulate.ts — 无头平衡模拟（自动玩家）：用 policy.ts 的默认策略把多个种子各跑到指定阶段，打印逐阶段的用时与节奏读数。
 //
-// 用法：npm run simulate -- [种子数=20] [起始种子=1] [--line reference|sampled] [--csv 文件] [--to-phase N=2]
-//                          [--years 上限年数=12] [--every 天数=28] [--yearly 种子] [--check]
+// 用法：npm run simulate -- [种子数=20] [起始种子=1] [--line reference|sampled] [--csv 文件] [--to-phase N=3]
+//                          [--years 上限年数=25] [--every 天数=28] [--yearly 种子] [--check]
 //   --line      世界线：reference（先验中位数，默认；种子只影响游戏层的随机）或 sampled（按种子抽一条世界线）。
-//   --to-phase  跑到进入这个阶段为止（2 = 阶段一完成）；到上限年数还没到就记“未到达”。
-//   --csv       每个种子每 --every 天一行：seed, date, day, phase, kardashev, compute_w, compute_flops, bottleneck, phase_days。
-//   --yearly    打印这个种子的逐年摘要（默认第一个种子）。--check 每天检查不变量（慢）。
-// 输出：每个种子一行（阶段一用时 = 游戏日与基础流速下的现实分钟、三项门槛各自达成的日期、各瓶颈类型占的时间比例、
-//       决策个数与平均间隔），汇总（中位数、±25% 内的比例、决策密度、瓶颈先后），以及一个种子的逐年摘要。
-// 结果是情景，不是预测。runPhase1 也给 tests/pacing.test.ts 用。
-// runPhases（M4 地基新增的骨架）：跑到指定阶段，逐阶段记用时（分钟按各阶段自己的流速折算，sim/pacing.ts）、瓶颈和决策；
-// 命令行暂时仍走 runPhase1，输出不变（M4 实现包 I 接到 --to-phase 上）。
+//   --to-phase  跑到进入这个阶段为止（3 = 走完阶段一、二）；到上限年数还没到就记“未到达”。M4 包 I-a 默认 3，I-b 改成 4。
+//   --csv       每个种子每 --every 天一行：seed, date, day, phase, kardashev, compute_w, compute_flops, bottleneck, phase_days
+//               （phase_days = 进入当前阶段以来的天数）。
+//   --yearly    打印这个种子的逐年摘要（默认第一个种子）。
+//   --check     节奏闸门（设计 10.2）：每天检查不变量（慢；出错直接抛出）；参考世界线上每个跑完的阶段、每个种子都要落在
+//               PACING_TARGET_MINUTES[阶段] × (1 ± PACING_TOLERANCE) 以内（没走完也算不合格），否则退出码 1。
+//               抽样世界线只报告用时 / 目标中点在 0.6–1.6 倍之间的比例（目标 80%），不进退出码（与 backtest 的“退出码只看观测检验”同精神）。
+// 输出：每个种子一行（各阶段用时 = 游戏日与该阶段基础流速下的现实分钟、决策密度、各阶段的瓶颈占时），每个阶段一段汇总
+//       （中位数、落在目标与 ±25% 内的比例、0.6–1.6 倍的比例、决策密度、瓶颈占时、门槛各项达成的时点、“卡住”诊断），以及一个种子的逐年摘要。
+// 结果是情景，不是预测。runPhase1（阶段一的读数，tests/pacing.test.ts 用）和 runPhases（逐阶段）也给测试用。
+// 分钟按各阶段自己的流速折算（sim/pacing.ts：minutes = days / daysPerMinute(阶段)）；阶段一、二的流速倍数是 1。
 
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS } from '../src/data/balance';
+import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { advance, type StepContext } from '../src/sim/tick';
 import { defaultPolicy, type Policy } from '../src/sim/policy';
@@ -24,24 +27,37 @@ import { playerComputeFlops, playerComputeW, playerKardashev, totalCash } from '
 import { ocfPerYear } from '../src/sim/economy';
 import { gapOOM } from '../src/sim/research';
 import { GROUP_CONSTRAINTS, type GroupConstraint } from '../src/sim/ids';
-import { minutesForDays } from '../src/sim/pacing';
-import { phaseDurationDays } from '../src/sim/phases';
+import { daysPerMinute, minutesForDays } from '../src/sim/pacing';
+import { phaseDurationDays, phaseName, phaseThresholds, type ThresholdItem } from '../src/sim/phases';
+import { starshipFlightsPerYearCap } from '../src/sim/launch';
+import { terafabOutputWPerYear } from '../src/sim/chips';
 
 export type BottleneckKey = GroupConstraint | 'none';
 export const BOTTLENECK_KEYS: readonly BottleneckKey[] = [...GROUP_CONSTRAINTS, 'none'];
 
 export interface YearRow {
   year: number;
+  /** 这一年年初所在的阶段。 */
+  phase: number;
   cashUsd: number;
   ocfPerYearUsd: number;
   groundW: number;
   orbitalW: number;
   flights: number;
+  /** 年初的年发射能力，次/年（发射台上限之和）。 */
+  flightCapPerYear: number;
+  /** 年初的单次运力，kg。 */
+  payloadKg: number;
   starlinkSubs: number;
+  /** 年初的 Optimus 实际年产，台/年。 */
+  optimusPerYear: number;
+  /** 年初的 Terafab 年产出（一期 + 模块，按当前良率），W/年。 */
+  terafabWPerYear: number;
   gapOOM: number;
   topBottleneck: BottleneckKey;
 }
 
+/** 阶段一的读数（M2 起的形状；runPhase1 返回，tests/pacing.test.ts 用）。 */
 export interface Phase1Run {
   seed: number;
   line: 'reference' | 'sampled';
@@ -86,89 +102,8 @@ export interface RunOptions {
 const emptyCounts = (): Record<BottleneckKey, number> => Object.fromEntries(BOTTLENECK_KEYS.map((k) => [k, 0])) as Record<BottleneckKey, number>;
 const emptyFirst = (): Record<BottleneckKey, number | null> => Object.fromEntries(BOTTLENECK_KEYS.map((k) => [k, null])) as Record<BottleneckKey, number | null>;
 
-/** 把一个种子跑到 toPhase（或上限年数）。每天推进一次，读瓶颈。 */
-export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
-  const line = opts.line ?? 'reference';
-  const toPhase = opts.toPhase ?? 2;
-  const maxDays = Math.round((opts.maxYears ?? 12) * DAYS_PER_YEAR);
-  const policy = opts.policy ?? defaultPolicy;
-  const ctx = opts.ctx ?? { checkInvariants: false };
-  const every = opts.csvEvery ?? 28;
-  const s = createInitialState(seed, { worldLine: line });
-  const bDays = emptyCounts(), bFirst = emptyFirst();
-  const th = { reflights: null as number | null, refuels: null as number | null, orbitalW: null as number | null };
-  const yearly: YearRow[] = [];
-  const csv: string[] = [];
-  let yearCounts = emptyCounts();
-  let flightsAtYearStart = 0;
-  let stoppedBy = 'days';
-  let decisionsAtPhaseEnd: number | null = null;
-  let cashOverDays = 0;
-  const waitDays: Record<string, number> = {};
-
-  const csvRow = (b: BottleneckKey): void => {
-    const pd = s.phase.enteredDay[2] >= 0 ? s.phase.enteredDay[2] - s.phase.enteredDay[1] : '';
-    csv.push([seed, isoGameDate(s.day), s.day, s.phase.current, playerKardashev(s).toFixed(4), playerComputeW(s).toExponential(4),
-      playerComputeFlops(s).toExponential(4), b, pd].join(','));
-  };
-
-  while (s.day < maxDays) {
-    const r = advance(s, 1, { policy, ctx });
-    if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError') { stoppedBy = r.stoppedBy; break; }
-    const st = s.launch.starship;
-    if (th.reflights === null && st.maxShipReflights >= PHASE1_SHIP_REFLIGHTS) th.reflights = s.day;
-    if (th.refuels === null && st.refuelsDone >= PHASE1_ORBITAL_REFUELS) th.refuels = s.day;
-    if (th.orbitalW === null && s.orbital.metrics.effectiveW >= PHASE1_ORBITAL_COMPUTE_W) th.orbitalW = s.day;
-    const a = analyzeBottleneck(s).group;
-    const b: BottleneckKey = a.isBinding ? a.binding : 'none';
-    if (s.phase.current < toPhase) {
-      bDays[b]++;
-      if (bFirst[b] === null) bFirst[b] = s.day;
-      const fp = s.finance.pressure;
-      if (fp.supply > 0 && fp.demand / fp.supply > 1) cashOverDays++;
-      if (!a.isBinding) { const k = a.waiting ? a.waiting.key : 'other'; waitDays[k] = (waitDays[k] ?? 0) + 1; }
-    }
-    if (!opts.lean) {
-      yearCounts[b]++;
-      if (s.day % every === 0) csvRow(b);
-      if (s.day % DAYS_PER_YEAR === 0) {
-        let top: BottleneckKey = 'none', n = -1;
-        for (const k of BOTTLENECK_KEYS) if (yearCounts[k] > n) { n = yearCounts[k]; top = k; }
-        yearly.push({
-          year: 2027 + s.day / DAYS_PER_YEAR, cashUsd: totalCash(s), ocfPerYearUsd: ocfPerYear(s, 'spacex') + (s.finance.merged ? ocfPerYear(s, 'tesla') : 0),
-          groundW: s.ground.metrics.effectiveW, orbitalW: s.orbital.metrics.effectiveW, flights: st.flightsGame - flightsAtYearStart,
-          starlinkSubs: s.companies.starlink.subscribers, gapOOM: gapOOM(s), topBottleneck: top,
-        });
-        yearCounts = emptyCounts();
-        flightsAtYearStart = st.flightsGame;
-      }
-    }
-    if (s.phase.current >= toPhase) {
-      if (decisionsAtPhaseEnd === null) decisionsAtPhaseEnd = s.stats.decisionsAnswered;
-      stoppedBy = 'phase';
-      break;
-    }
-  }
-  const reached = s.phase.current >= toPhase;
-  const phaseDays = reached ? s.phase.enteredDay[toPhase] - s.phase.enteredDay[1] : null;
-  const minutes = phaseDays === null ? null : phaseDays / BASE_DAYS_PER_MINUTE;
-  const decisions = decisionsAtPhaseEnd ?? s.stats.decisionsAnswered;
-  const spanDays = phaseDays ?? s.day;
-  return {
-    seed, line, reached, phaseDays, minutes, thresholdDay: th, bottleneckDays: bDays, bottleneckFirstDay: bFirst, cashOverDays, waitDays,
-    decisions, minutesPerDecision: decisions > 0 ? spanDays / BASE_DAYS_PER_MINUTE / decisions : null,
-    daysStepped: s.day, stoppedBy, yearly, csv, final: s,
-  };
-}
-
-/** 阶段一里出现过的瓶颈类型（去掉 'none'），按第一次出现的先后。 */
-export function bottleneckOrder(r: Phase1Run): GroupConstraint[] {
-  return GROUP_CONSTRAINTS.filter((k) => r.bottleneckFirstDay[k] !== null)
-    .sort((a, b) => (r.bottleneckFirstDay[a]! - r.bottleneckFirstDay[b]!));
-}
-
 // ============================================================================
-// 多阶段（M4 地基：骨架）
+// 多阶段
 // ============================================================================
 
 /** 一个阶段的读数。 */
@@ -180,8 +115,16 @@ export interface PhaseRun {
   days: number | null;
   /** 折合这个阶段自己的基础流速下的现实分钟（pacing.minutesForDays）；没走完为 null。 */
   minutes: number | null;
-  /** 这个阶段里各瓶颈类型占的天数（与 runPhase1 同一个记法：按推进后所在的阶段记，跨进 toPhase 的那天不记）。 */
+  /** 这个阶段里各瓶颈类型占的天数（按推进后所在的阶段记：跨进下一阶段的那天记在下一阶段；跨进 toPhase 的那天不记）。 */
   bottleneckDays: Record<BottleneckKey, number>;
+  /** 这个阶段里每种瓶颈第一次出现的游戏日。 */
+  bottleneckFirstDay: Record<BottleneckKey, number | null>;
+  /** 这个阶段里资金“超支”（资金利用率 > 1）的天数。 */
+  cashOverDays: number;
+  /** 这个阶段里没有资源在卡的日子，按门槛在等什么（bottleneck.phaseWait，没有说法的记 'other'）分的天数。 */
+  waitDays: Record<string, number>;
+  /** 这个阶段的门槛各项（phases.phaseThresholds 的 key）第一次达成的游戏日；没达成为 null。 */
+  thresholdDay: Record<string, number | null>;
   /** 这个阶段里回答的决策数。 */
   decisions: number;
   /** 决策平均间隔，现实分钟（没走完的阶段按已经走的天数算）。 */
@@ -197,12 +140,28 @@ export interface PhasesRun {
   phases: PhaseRun[];
   daysStepped: number;
   stoppedBy: string;
+  yearly: YearRow[];
+  csv: string[];
   final: GameState;
 }
 
+/** 阶段 phase 的门槛各项（照 phases.phaseThresholds 的式子，只是按给定的阶段读，不看 s.phase.current）。 */
+function thresholdsOf(s: GameState, phase: number): ThresholdItem[] {
+  if (s.phase.current === phase) return phaseThresholds(s);
+  return phaseThresholds({ ...s, phase: { current: phase, enteredDay: s.phase.enteredDay } });
+}
+
+interface PhaseAcc {
+  bDays: Record<BottleneckKey, number>;
+  bFirst: Record<BottleneckKey, number | null>;
+  cashOver: number;
+  wait: Record<string, number>;
+  th: Record<string, number | null>;
+}
+
 /**
- * 把一个种子跑到进入 toPhase（或上限年数），逐阶段记用时、瓶颈和决策。阶段一的用时、分钟、决策数与 runPhase1 相同
- * （阶段一的流速倍数是 1）。不记逐年摘要和 CSV（骨架；M4 实现包 I 按需要补）。
+ * 把一个种子跑到进入 toPhase（或上限年数），逐阶段记用时、瓶颈、门槛和决策。每天推进一次，读瓶颈。
+ * 阶段一的用时、分钟、决策数、瓶颈天数与 M2 起的 runPhase1 同一个记法（阶段一的流速倍数是 1）。
  */
 export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   const line = opts.line ?? 'reference';
@@ -210,20 +169,58 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   const maxDays = Math.round((opts.maxYears ?? 12) * DAYS_PER_YEAR);
   const policy = opts.policy ?? defaultPolicy;
   const ctx = opts.ctx ?? { checkInvariants: false };
+  const every = opts.csvEvery ?? 28;
   const s = createInitialState(seed, { worldLine: line });
-  const bDays: Record<number, Record<BottleneckKey, number>> = {};
+  const acc: Record<number, PhaseAcc> = {};
+  const accOf = (p: number): PhaseAcc => acc[p] ?? (acc[p] = { bDays: emptyCounts(), bFirst: emptyFirst(), cashOver: 0, wait: {}, th: {} });
   const decisionsAtEnd: Record<number, number> = {};
+  const yearly: YearRow[] = [];
+  const csv: string[] = [];
+  let yearCounts = emptyCounts();
+  let flightsAtYearStart = 0;
   let stoppedBy = 'days';
+  let yearStart = snapshotYear(s);
+
   while (s.day < maxDays && s.phase.current < toPhase) {
     const before = s.phase.current;
     const r = advance(s, 1, { policy, ctx });
     if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError') { stoppedBy = r.stoppedBy; break; }
+    // 门槛：按推进前所在的阶段读（跨阶段的那一天，触发的那一项记在旧阶段）
+    const th = accOf(before).th;
+    for (const it of thresholdsOf(s, before)) {
+      if (!(it.key in th)) th[it.key] = null;
+      if (th[it.key] === null && it.done) th[it.key] = s.day;
+    }
     if (s.phase.current !== before) decisionsAtEnd[before] = s.stats.decisionsAnswered;
-    if (s.phase.current >= toPhase) { stoppedBy = 'phase'; break; }
     const a = analyzeBottleneck(s).group;
-    const counts = bDays[s.phase.current] ?? (bDays[s.phase.current] = emptyCounts());
-    counts[a.isBinding ? a.binding : 'none']++;
+    const b: BottleneckKey = a.isBinding ? a.binding : 'none';
+    if (s.phase.current < toPhase) {
+      const ph = accOf(s.phase.current);
+      ph.bDays[b]++;
+      if (ph.bFirst[b] === null) ph.bFirst[b] = s.day;
+      const fp = s.finance.pressure;
+      if (fp.supply > 0 && fp.demand / fp.supply > 1) ph.cashOver++;
+      if (!a.isBinding) { const k = a.waiting ? a.waiting.key : 'other'; ph.wait[k] = (ph.wait[k] ?? 0) + 1; }
+    }
+    if (!opts.lean) {
+      yearCounts[b]++;
+      if (s.day % every === 0) {
+        csv.push([seed, isoGameDate(s.day), s.day, s.phase.current, playerKardashev(s).toFixed(4), playerComputeW(s).toExponential(4),
+          playerComputeFlops(s).toExponential(4), b, s.day - s.phase.enteredDay[s.phase.current]].join(','));
+      }
+      if (s.day % DAYS_PER_YEAR === 0) {
+        let top: BottleneckKey = 'none', n = -1;
+        for (const k of BOTTLENECK_KEYS) if (yearCounts[k] > n) { n = yearCounts[k]; top = k; }
+        const st = s.launch.starship;
+        yearly.push({ ...yearStart, flights: st.flightsGame - flightsAtYearStart, topBottleneck: top });
+        yearCounts = emptyCounts();
+        flightsAtYearStart = st.flightsGame;
+        yearStart = snapshotYear(s);
+      }
+    }
+    if (s.phase.current >= toPhase) { stoppedBy = 'phase'; break; }
   }
+
   const phases: PhaseRun[] = [];
   const last = Math.min(s.phase.current, toPhase - 1);
   let prevDecisions = 0;
@@ -234,12 +231,89 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
     const decisions = decEnd - prevDecisions;
     prevDecisions = decEnd;
     const span = days ?? s.day - enteredDay;
+    const a = accOf(p);
+    for (const it of thresholdsOf(s, p)) if (!(it.key in a.th)) a.th[it.key] = null;
     phases.push({
-      phase: p, enteredDay, days, minutes: days === null ? null : minutesForDays(days, p), bottleneckDays: bDays[p] ?? emptyCounts(),
+      phase: p, enteredDay, days, minutes: days === null ? null : minutesForDays(days, p),
+      bottleneckDays: a.bDays, bottleneckFirstDay: a.bFirst, cashOverDays: a.cashOver, waitDays: a.wait, thresholdDay: a.th,
       decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null,
     });
   }
-  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, final: s };
+  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s };
+}
+
+/** 逐年摘要里年初的读数（飞行次数与主瓶颈在年末补上）。 */
+function snapshotYear(s: GameState): YearRow {
+  return {
+    year: 2027 + s.day / DAYS_PER_YEAR, phase: s.phase.current, cashUsd: totalCash(s),
+    ocfPerYearUsd: ocfPerYear(s, 'spacex') + (s.finance.merged ? ocfPerYear(s, 'tesla') : 0),
+    groundW: s.ground.metrics.effectiveW, orbitalW: s.orbital.metrics.effectiveW, flights: 0,
+    flightCapPerYear: starshipFlightsPerYearCap(s), payloadKg: s.launch.starship.payloadKg, starlinkSubs: s.companies.starlink.subscribers,
+    optimusPerYear: s.optimus.perYear, terafabWPerYear: terafabOutputWPerYear(s.chips), gapOOM: gapOOM(s), topBottleneck: 'none',
+  };
+}
+
+// ============================================================================
+// 阶段一（M2 起的接口，内部调 runPhases）
+// ============================================================================
+
+/**
+ * 把一个种子跑到 toPhase（默认 2，即走完阶段一）或上限年数（默认 12 年），返回阶段一的读数。内部调 runPhases：
+ * toPhase = 2 时各项就是阶段一的读数；toPhase 更大时瓶颈、资金超支、等待天数、决策按进入 toPhase 之前的全部日子合计（与 M2 的记法相同）。
+ */
+export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
+  const toPhase = opts.toPhase ?? 2;
+  const r = runPhases(seed, { ...opts, toPhase, maxYears: opts.maxYears ?? 12 });
+  const s = r.final;
+  const reached = r.reachedPhase >= toPhase;
+  const phaseDays = reached ? s.phase.enteredDay[toPhase] - s.phase.enteredDay[1] : null;
+  const bDays = emptyCounts(), bFirst = emptyFirst(), waitDays: Record<string, number> = {};
+  let cashOverDays = 0, decisions = 0;
+  for (const p of r.phases) {
+    for (const k of BOTTLENECK_KEYS) {
+      bDays[k] += p.bottleneckDays[k];
+      const f = p.bottleneckFirstDay[k];
+      if (f !== null && (bFirst[k] === null || f < bFirst[k]!)) bFirst[k] = f;
+    }
+    cashOverDays += p.cashOverDays;
+    for (const [k, d] of Object.entries(p.waitDays)) waitDays[k] = (waitDays[k] ?? 0) + d;
+    decisions += p.decisions;
+  }
+  const th = r.phases[0]?.thresholdDay ?? {};
+  const spanDays = phaseDays ?? s.day;
+  return {
+    seed, line: r.line, reached, phaseDays, minutes: phaseDays === null ? null : phaseDays / BASE_DAYS_PER_MINUTE,
+    thresholdDay: { reflights: th.reflights ?? null, refuels: th.refuels ?? null, orbitalW: th.orbitalW ?? null },
+    bottleneckDays: bDays, bottleneckFirstDay: bFirst, cashOverDays, waitDays,
+    decisions, minutesPerDecision: decisions > 0 ? spanDays / BASE_DAYS_PER_MINUTE / decisions : null,
+    daysStepped: r.daysStepped, stoppedBy: r.stoppedBy, yearly: r.yearly, csv: r.csv, final: s,
+  };
+}
+
+/** 出现过的瓶颈类型（去掉 'none'），按第一次出现的先后。阶段一的读数或某个阶段的读数都可以。 */
+export function bottleneckOrder(r: { bottleneckFirstDay: Record<BottleneckKey, number | null> }): GroupConstraint[] {
+  return GROUP_CONSTRAINTS.filter((k) => r.bottleneckFirstDay[k] !== null)
+    .sort((a, b) => (r.bottleneckFirstDay[a]! - r.bottleneckFirstDay[b]!));
+}
+
+/** 某阶段的目标分钟与 ±PACING_TOLERANCE 的区间。 */
+export function pacingBand(phase: number): { lo: number; hi: number; mid: number; bandLo: number; bandHi: number } {
+  const [lo, hi] = PACING_TARGET_MINUTES[phase - 1];
+  return { lo, hi, mid: (lo + hi) / 2, bandLo: lo * (1 - PACING_TOLERANCE), bandHi: hi * (1 + PACING_TOLERANCE) };
+}
+
+/** 节奏闸门（--check，参考世界线）：每个种子、阶段一到 toPhase − 1 都要走完并落在 ±25% 区间内。返回不合格的说明（空 = 通过）。 */
+export function pacingGateFailures(runs: readonly PhasesRun[], toPhase: number): string[] {
+  const out: string[] = [];
+  for (const r of runs) {
+    for (let p = 1; p < toPhase; p++) {
+      const ph = r.phases.find((x) => x.phase === p);
+      const { bandLo, bandHi } = pacingBand(p);
+      if (!ph || ph.minutes === null) out.push(`种子 ${r.seed}：${phaseName(p)}没走完（停在${phaseName(r.reachedPhase)}，${r.stoppedBy}）`);
+      else if (ph.minutes < bandLo || ph.minutes > bandHi) out.push(`种子 ${r.seed}：${phaseName(p)} ${ph.minutes.toFixed(1)} 分钟，不在 ${bandLo.toFixed(2)}–${bandHi.toFixed(2)}`);
+    }
+  }
+  return out;
 }
 
 // ============================================================================
@@ -247,14 +321,23 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
 // ============================================================================
 
 const LABEL: Record<BottleneckKey, string> = { cash: '资金', chips: '芯片', power: '电力', launch: '发射', labour: '人手', none: '无' };
+const TH_LABEL: Record<string, string> = { reflights: '复飞≥10', refuels: '加注', orbitalW: '在轨算力', optimus: 'Optimus 百万台', moonShare: '月球质量过半', spaceW: '太空功率' };
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
-const dayText = (d: number | null): string => (d === null ? '—' : isoGameDate(d).slice(0, 7));
 const quantile = (xs: number[], q: number): number => {
   const a = xs.slice().sort((x, y) => x - y);
   if (a.length === 0) return NaN;
   const i = (a.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
   return a[lo] + (a[hi] - a[lo]) * (i - lo);
 };
+const sumDays = (c: Record<BottleneckKey, number>): number => BOTTLENECK_KEYS.reduce((a, k) => a + c[k], 0);
+
+/** 一个阶段的瓶颈占时（按第一次出现的先后），例如“资金12% → 发射60%；无 3%”。 */
+function sharesText(ph: PhaseRun): string {
+  const span = Math.max(1, sumDays(ph.bottleneckDays));
+  const order = bottleneckOrder(ph);
+  const none = ph.bottleneckDays.none > 0 ? `；无 ${pct(ph.bottleneckDays.none / span)}` : '';
+  return order.map((b) => `${LABEL[b]}${pct(ph.bottleneckDays[b] / span)}`).join('→') + none;
+}
 
 function main(): void {
   const args = process.argv.slice(2);
@@ -266,85 +349,135 @@ function main(): void {
   const lineArg = flagVal('--line') ?? 'reference';
   if (lineArg !== 'reference' && lineArg !== 'sampled') throw new Error('--line 只能是 reference 或 sampled');
   const line = lineArg;
-  const toPhase = +(flagVal('--to-phase') ?? 2);
-  const maxYears = +(flagVal('--years') ?? 12);
+  const toPhase = +(flagVal('--to-phase') ?? 3);
+  if (!(toPhase >= 2 && toPhase <= PACING_TARGET_MINUTES.length + 1)) throw new Error(`--to-phase 要在 2–${PACING_TARGET_MINUTES.length + 1} 之间`);
+  const maxYears = +(flagVal('--years') ?? 25);
   const every = +(flagVal('--every') ?? 28);
   const csvPath = flagVal('--csv');
   const yearlySeed = flagVal('--yearly') !== null ? +flagVal('--yearly')! : seed0;
-  const ctx: StepContext = { checkInvariants: args.includes('--check') };
-  const [tLo, tHi] = PACING_TARGET_MINUTES[toPhase - 2];
-  const tMid = (tLo + tHi) / 2, bandLo = tLo * (1 - PACING_TOLERANCE), bandHi = tHi * (1 + PACING_TOLERANCE);
+  const check = args.includes('--check');
+  const ctx: StepContext = { checkInvariants: check };
+  const phasesRun = Array.from({ length: toPhase - 1 }, (_, i) => i + 1);
 
-  console.log(`自动玩家：${line === 'reference' ? '参考' : '抽样'}世界线，种子 ${seed0}–${seed0 + n - 1}，跑到阶段${toPhase}（上限 ${maxYears} 年）`);
-  console.log(`目标 ${tLo}–${tHi} 分钟（±25%：${bandLo.toFixed(2)}–${bandHi.toFixed(2)}）；1 分钟 = ${BASE_DAYS_PER_MINUTE.toFixed(2)} 游戏日\n`);
-  console.log('种子      用时(日)  分钟   复飞≥10  加注    在轨1GW   决策  分钟/个  瓶颈占时（先后）');
-  const runs: Phase1Run[] = [];
+  console.log(`自动玩家：${line === 'reference' ? '参考' : '抽样'}世界线，种子 ${seed0}–${seed0 + n - 1}，跑到进入${phaseName(toPhase)}（上限 ${maxYears} 年）${check ? '；每天检查不变量' : ''}`);
+  for (const p of phasesRun) {
+    const b = pacingBand(p);
+    console.log(`  ${phaseName(p)}目标 ${b.lo}–${b.hi} 分钟（±25%：${b.bandLo.toFixed(2)}–${b.bandHi.toFixed(2)}）；1 分钟 = ${daysPerMinute(p).toFixed(2)} 游戏日`);
+  }
+  console.log(`\n种子   ${phasesRun.map((p) => `${phaseName(p)}分钟(日)`.padEnd(15)).join('')}决策 分钟/个        瓶颈占时（先后，逐阶段）`);
+  const runs: PhasesRun[] = [];
   const csv: string[] = ['seed,date,day,phase,kardashev,compute_w,compute_flops,bottleneck,phase_days'];
   const t0 = performance.now();
   for (let k = 0; k < n; k++) {
-    const r = runPhase1(seed0 + k, { line, toPhase, maxYears, ctx, csvEvery: every });
+    const r = runPhases(seed0 + k, { line, toPhase, maxYears, ctx, csvEvery: every });
     runs.push(r);
     csv.push(...r.csv);
-    const span = Math.max(1, BOTTLENECK_KEYS.reduce((a, b) => a + r.bottleneckDays[b], 0));
-    const order = bottleneckOrder(r);
-    const shares = order.map((b) => `${LABEL[b]}${pct(r.bottleneckDays[b] / span)}`).join(' → ');
-    const none = r.bottleneckDays.none > 0 ? `；无 ${pct(r.bottleneckDays.none / span)}` : '';
-    console.log(
-      String(r.seed).padEnd(9), String(r.phaseDays ?? '未到达').padStart(7), (r.minutes === null ? '—' : r.minutes.toFixed(1)).padStart(6),
-      dayText(r.thresholdDay.reflights).padStart(9), dayText(r.thresholdDay.refuels).padStart(8), dayText(r.thresholdDay.orbitalW).padStart(9),
-      String(r.decisions).padStart(5), (r.minutesPerDecision === null ? '—' : r.minutesPerDecision.toFixed(2)).padStart(7), ' ', shares + none,
-      r.stoppedBy === 'decision' || r.stoppedBy === 'policyError' ? `（停在 ${r.stoppedBy}）` : '',
-    );
+    const cols = phasesRun.map((p) => {
+      const ph = r.phases.find((x) => x.phase === p);
+      if (!ph) return '—'.padEnd(15);
+      if (ph.minutes === null) return '未走完'.padEnd(15);
+      const b = pacingBand(p);
+      const mark = ph.minutes >= b.lo && ph.minutes <= b.hi ? ' ' : ph.minutes >= b.bandLo && ph.minutes <= b.bandHi ? '~' : '!';
+      return `${ph.minutes.toFixed(1)}(${ph.days})${mark}`.padEnd(15);
+    }).join('');
+    const dens = r.phases.map((ph) => (ph.minutesPerDecision === null ? '—' : ph.minutesPerDecision.toFixed(2))).join('/');
+    const shares = r.phases.map((ph) => sharesText(ph)).join(' | ');
+    const stop = r.stoppedBy === 'decision' || r.stoppedBy === 'policyError' ? `（停在 ${r.stoppedBy}）` : '';
+    console.log(`${String(r.seed).padEnd(7)}${cols}${dens.padEnd(16)}${shares}${stop}`);
   }
   const ms = (performance.now() - t0) / n;
-
-  const mins = runs.filter((r) => r.minutes !== null).map((r) => r.minutes!);
-  const inBand = runs.filter((r) => r.minutes !== null && r.minutes >= bandLo && r.minutes <= bandHi).length;
-  const inTarget = runs.filter((r) => r.minutes !== null && r.minutes >= tLo && r.minutes <= tHi).length;
-  const dens = runs.filter((r) => r.minutesPerDecision !== null).map((r) => r.minutesPerDecision!);
-  const types = runs.map((r) => bottleneckOrder(r).length);
-  const cashFirst = runs.filter((r) => {
-    const c = r.bottleneckFirstDay.cash, p = r.bottleneckFirstDay.power;
-    return c !== null && (p === null || c <= p);
-  }).length;
-  const cashThenPower = runs.filter((r) => {
-    const c = r.bottleneckFirstDay.cash, p = r.bottleneckFirstDay.power;
-    return c !== null && p !== null && c < p;
-  }).length;
-  const totalDays = emptyCounts();
-  for (const r of runs) for (const k of BOTTLENECK_KEYS) totalDays[k] += r.bottleneckDays[k];
-  const allDays = Math.max(1, BOTTLENECK_KEYS.reduce((a, b) => a + totalDays[b], 0));
+  console.log('（分钟后的标记：空格 = 落在目标内；~ = 在 ±25% 内；! = 超出 ±25%）');
 
   console.log(`\n汇总（${runs.length} 个种子，每个种子 ${ms.toFixed(0)} 毫秒）`);
-  console.log(`  到达阶段${toPhase}：${mins.length}/${runs.length}`);
-  if (mins.length > 0) {
-    console.log(`  用时（分钟）：中位 ${quantile(mins, 0.5).toFixed(1)}，P10 ${quantile(mins, 0.1).toFixed(1)}，P90 ${quantile(mins, 0.9).toFixed(1)}，最短 ${Math.min(...mins).toFixed(1)}，最长 ${Math.max(...mins).toFixed(1)}；目标中点 ${tMid}`);
-    console.log(`  落在目标 ${tLo}–${tHi} 内：${inTarget}/${runs.length}；落在 ±25% 内：${inBand}/${runs.length}（${pct(inBand / runs.length)}）`);
-    console.log(`  用时 / 目标中点：0.6–1.6 倍之间 ${runs.filter((r) => r.minutes !== null && r.minutes / tMid >= 0.6 && r.minutes / tMid <= 1.6).length}/${runs.length}`);
+  for (const p of phasesRun) {
+    const b = pacingBand(p);
+    const phs = runs.map((r) => r.phases.find((x) => x.phase === p)).filter((x): x is PhaseRun => x !== undefined);
+    const done = phs.filter((x) => x.minutes !== null);
+    const mins = done.map((x) => x.minutes!);
+    console.log(`\n  【${phaseName(p)}】走完：${done.length}/${runs.length}`);
+    if (mins.length > 0) {
+      const inT = mins.filter((m) => m >= b.lo && m <= b.hi).length;
+      const inB = mins.filter((m) => m >= b.bandLo && m <= b.bandHi).length;
+      const ratio = mins.filter((m) => m / b.mid >= 0.6 && m / b.mid <= 1.6).length;
+      console.log(`    用时（分钟）：中位 ${quantile(mins, 0.5).toFixed(1)}，P10 ${quantile(mins, 0.1).toFixed(1)}，P90 ${quantile(mins, 0.9).toFixed(1)}，最短 ${Math.min(...mins).toFixed(1)}，最长 ${Math.max(...mins).toFixed(1)}；目标中点 ${b.mid}`);
+      console.log(`    落在目标 ${b.lo}–${b.hi} 内：${inT}/${runs.length}；±25% 内：${inB}/${runs.length}（${pct(inB / runs.length)}）；用时 / 目标中点在 0.6–1.6 倍之间：${ratio}/${runs.length}（${pct(ratio / runs.length)}）`);
+    }
+    const dens = phs.filter((x) => x.minutesPerDecision !== null).map((x) => x.minutesPerDecision!);
+    if (dens.length > 0) console.log(`    决策密度：平均每 ${(dens.reduce((x, y) => x + y, 0) / dens.length).toFixed(2)} 分钟一个（范围 ${Math.min(...dens).toFixed(2)}–${Math.max(...dens).toFixed(2)}）`);
+    const tot = emptyCounts();
+    let over = 0;
+    const wd: Record<string, number> = {};
+    for (const ph of phs) {
+      for (const k of BOTTLENECK_KEYS) tot[k] += ph.bottleneckDays[k];
+      over += ph.cashOverDays;
+      for (const [k, d] of Object.entries(ph.waitDays)) wd[k] = (wd[k] ?? 0) + d;
+    }
+    const all = Math.max(1, sumDays(tot));
+    const types = phs.map((ph) => bottleneckOrder(ph).length);
+    console.log(`    瓶颈占时合计：${BOTTLENECK_KEYS.filter((k) => tot[k] > 0).map((k) => `${LABEL[k]} ${pct(tot[k] / all)}`).join('，')}；每个种子出现过的类型数 ${Math.min(...types)}–${Math.max(...types)}`);
+    // 瓶颈轮换：每个种子按占时最多的三种的先后（第一次出现）
+    const rot: Record<string, number> = {};
+    for (const ph of phs) {
+      const order = bottleneckOrder(ph).filter((k) => ph.bottleneckDays[k] / Math.max(1, sumDays(ph.bottleneckDays)) >= 0.05);
+      const key = order.map((k) => LABEL[k]).join('→') || '—';
+      rot[key] = (rot[key] ?? 0) + 1;
+    }
+    console.log(`    瓶颈轮换（占时 ≥ 5% 的类型按第一次出现排）：${Object.entries(rot).sort((x, y) => y[1] - x[1]).map(([k, c]) => `${k} ×${c}`).join('；')}`);
+    console.log(`    资金超支（想花的 > 预算能给的）占阶段内时间：${pct(over / all)}`);
+    // 门槛各项达成的时点（相对进入本阶段，年）
+    const keys = [...new Set(phs.flatMap((ph) => Object.keys(ph.thresholdDay)))];
+    const thText = keys.map((key) => {
+      const ys = phs.filter((ph) => ph.thresholdDay[key] !== null && ph.thresholdDay[key] !== undefined).map((ph) => (ph.thresholdDay[key]! - ph.enteredDay) / DAYS_PER_YEAR);
+      return `${TH_LABEL[key] ?? key} ${ys.length}/${phs.length}${ys.length > 0 ? `，中位第 ${quantile(ys, 0.5).toFixed(2)} 年` : ''}`;
+    }).join('；');
+    if (thText) console.log(`    门槛各项第一次达成（进入本阶段后）：${thText}`);
+    // “卡住”诊断：没有资源在卡的日子里门槛最常在等什么；没走完的种子停在哪一项
+    const WL: Record<string, string> = { ...PHASE_WAIT_LABELS, other: '其他（没有门槛估计）' };
+    const waits = Object.entries(wd).sort((x, y) => y[1] - x[1]);
+    const stuck = phs.filter((x) => x.minutes === null);
+    const top = waits.length > 0 ? `没有资源在卡的日子占 ${pct(waits.reduce((x, y) => x + y[1], 0) / all)}，门槛最常在等「${WL[waits[0][0]] ?? waits[0][0]}」（${pct(waits[0][1] / all)}）` : '每天都有资源在卡';
+    const stuckText = stuck.length > 0 ? `；没走完 ${stuck.length} 个：` + stuck.map((ph) => {
+      const r = runs.find((x) => x.phases.includes(ph))!;
+      const items = thresholdsOf(r.final, p).map((it) => `${TH_LABEL[it.key] ?? it.key} ${pct(Math.min(1, it.value / it.target))}`).join('、');
+      return `种子 ${r.seed}（${items}）`;
+    }).join('，') : '';
+    console.log(`    卡住诊断：${top}${stuckText}`);
   }
-  if (dens.length > 0) console.log(`  决策密度：平均每 ${(dens.reduce((a, b) => a + b, 0) / dens.length).toFixed(2)} 分钟一个（范围 ${Math.min(...dens).toFixed(2)}–${Math.max(...dens).toFixed(2)}）`);
-  console.log(`  瓶颈类型数（阶段内出现过的）：最少 ${Math.min(...types)}，最多 ${Math.max(...types)}；资金先于电力出现：${cashFirst}/${runs.length}，资金之后出现电力：${cashThenPower}/${runs.length}`);
-  const overDays = runs.reduce((a, r) => a + r.cashOverDays, 0);
-  console.log(`  资金超支（想花的 > 预算能给的）占阶段内时间：${pct(overDays / allDays)}`);
-  const wd: Record<string, number> = {};
-  for (const r of runs) for (const [k, d] of Object.entries(r.waitDays)) wd[k] = (wd[k] ?? 0) + d;
-  const WL: Record<string, string> = { ...PHASE_WAIT_LABELS, other: '其他' };
-  console.log(`  没有资源在卡时门槛在等：${Object.entries(wd).sort((x, y) => y[1] - x[1]).map(([k, d]) => `${WL[k] ?? k} ${pct(d / allDays)}`).join('，') || '—'}`);
-  console.log(`  瓶颈占时合计：${BOTTLENECK_KEYS.filter((k) => totalDays[k] > 0).map((k) => `${LABEL[k]} ${pct(totalDays[k] / allDays)}`).join('，')}`);
+
+  if (check) {
+    if (line === 'reference') {
+      const fails = pacingGateFailures(runs, toPhase);
+      if (fails.length === 0) console.log(`\n节奏闸门（参考世界线）：通过——${phasesRun.map((p) => phaseName(p)).join('、')}每个种子都落在目标 ±25% 内；不变量全程成立`);
+      else {
+        console.log(`\n节奏闸门（参考世界线）：不通过（${fails.length} 处）`);
+        for (const f of fails) console.log(`  ${f}`);
+        process.exitCode = 1;
+      }
+    } else {
+      const parts = phasesRun.map((p) => {
+        const b = pacingBand(p);
+        const ok = runs.filter((r) => { const ph = r.phases.find((x) => x.phase === p); return ph && ph.minutes !== null && ph.minutes / b.mid >= 0.6 && ph.minutes / b.mid <= 1.6; }).length;
+        return `${phaseName(p)} ${ok}/${runs.length}（${pct(ok / runs.length)}，目标 80%）`;
+      });
+      console.log(`\n节奏读数（抽样世界线，不进退出码）：用时 / 目标中点在 0.6–1.6 倍之间 —— ${parts.join('；')}；不变量全程成立`);
+    }
+  }
 
   const yr = runs.find((r) => r.seed === yearlySeed) ?? runs[0];
   if (yr && yr.yearly.length > 0) {
-    console.log(`\n逐年摘要（种子 ${yr.seed}；年初读数，飞行与瓶颈是上一年的）`);
-    console.log('年份   现金(亿)  经营现金流(亿/年)  地面GW  在轨GW  飞行  Starlink(万户)  Grok差距  主瓶颈');
+    console.log(`\n逐年摘要（种子 ${yr.seed}；年初读数，飞行与主瓶颈是当年的）`);
+    console.log('年份  阶段  现金(亿)  经营现金流(亿/年)  地面GW  在轨GW  飞行  能力(次/年)  运力t  Optimus(万/年)  Terafab GW/年  Grok差距  主瓶颈');
     for (const y of yr.yearly) {
       console.log(
-        String(Math.round(y.year)).padEnd(6), (y.cashUsd / 1e8).toFixed(0).padStart(8), (y.ocfPerYearUsd / 1e8).toFixed(0).padStart(14),
-        (y.groundW / 1e9).toFixed(2).padStart(9), (y.orbitalW / 1e9).toFixed(3).padStart(7), String(y.flights).padStart(5),
-        (y.starlinkSubs / 1e4).toFixed(0).padStart(12), y.gapOOM.toFixed(2).padStart(10), '  ' + LABEL[y.topBottleneck],
+        String(Math.round(y.year)).padEnd(6), String(y.phase).padStart(3), (y.cashUsd / 1e8).toFixed(0).padStart(9), (y.ocfPerYearUsd / 1e8).toFixed(0).padStart(14),
+        (y.groundW / 1e9).toFixed(2).padStart(9), (y.orbitalW / 1e9).toFixed(2).padStart(7), String(y.flights).padStart(5), y.flightCapPerYear.toFixed(0).padStart(9),
+        (y.payloadKg / 1000).toFixed(0).padStart(6), (y.optimusPerYear / 1e4).toFixed(1).padStart(10), (y.terafabWPerYear / 1e9).toFixed(2).padStart(12),
+        y.gapOOM.toFixed(2).padStart(10), '  ' + LABEL[y.topBottleneck],
       );
     }
     const f = yr.final;
-    console.log(`  结束：${isoGameDate(f.day)}，现金 ${(totalCash(f) / 1e8).toFixed(0)} 亿，地面 ${(f.ground.metrics.effectiveW / 1e9).toFixed(2)} GW，在轨 ${(f.orbital.metrics.effectiveW / 1e9).toFixed(3)} GW，发射台 ${f.launch.starship.pads}，产线 ${Math.round(f.orbital.lineCapacityPerYear)} 颗/年`);
+    console.log(`  结束：${isoGameDate(f.day)}，${phaseName(f.phase.current)}，现金 ${(totalCash(f) / 1e8).toFixed(0)} 亿，地面 ${(f.ground.metrics.effectiveW / 1e9).toFixed(2)} GW，在轨 ${(f.orbital.metrics.effectiveW / 1e9).toFixed(2)} GW，`
+      + `发射台 ${f.launch.starship.pads}，产线 ${Math.round(f.orbital.lineCapacityPerYear)} 颗/年，Optimus ${(f.optimus.perYear / 1e4).toFixed(1)} 万台/年`);
   }
   if (csvPath) { writeFileSync(csvPath, csv.join('\n') + '\n'); console.log(`\nCSV 写到 ${csvPath}（${csv.length - 1} 行）`); }
   console.log('\n（推演结果是情景分布，不是预测。）');

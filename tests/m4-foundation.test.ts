@@ -73,6 +73,36 @@ function shapeDiff(a: unknown, b: unknown, path = '', out: string[] = []): strin
   return out;
 }
 
+const isPlainObject = (x: unknown): x is J => x !== null && typeof x === 'object' && !Array.isArray(x);
+
+/**
+ * 旧状态的每个叶子在新状态里是否原样不变：对象逐键、等长数组逐个元素比；元素是对象时只比旧键（迁移给每颗卫星的规格补了新键）。
+ * 返回变了（或没了）的路径。M4-I 起和 addedDiff 一起替代“与当前代码同一局整状态逐键相同”（见用处）。
+ */
+function carriedOverDiff(old: unknown, now: unknown, path = '', out: string[] = []): string[] {
+  if (isPlainObject(old) && isPlainObject(now)) {
+    for (const k of Object.keys(old)) carriedOverDiff(old[k], now[k], path ? `${path}.${k}` : k, out);
+  } else if (Array.isArray(old) && Array.isArray(now) && old.length === now.length) {
+    old.forEach((x, i) => carriedOverDiff(x, now[i], `${path}[${i}]`, out));
+  } else if (json(old) !== json(now)) out.push(path);
+  return out;
+}
+
+/** 新状态里旧状态没有的键（含数组元素里新加的键）：值与参照状态同一处不同的，返回路径。 */
+function addedDiff(old: unknown, now: unknown, ref: unknown, path = '', out: string[] = []): string[] {
+  if (isPlainObject(now)) {
+    for (const k of Object.keys(now)) {
+      const p = path ? `${path}.${k}` : k;
+      const r = isPlainObject(ref) ? ref[k] : undefined;
+      if (isPlainObject(old) && k in old) addedDiff(old[k], now[k], r, p, out);
+      else if (json(now[k]) !== json(r)) out.push(p);
+    }
+  } else if (Array.isArray(now) && Array.isArray(old)) {
+    now.forEach((x, i) => addedDiff(old[i], x, Array.isArray(ref) ? ref[i] : undefined, `${path}[${i}]`, out));
+  }
+  return out;
+}
+
 let fresh800: GameState | null = null;
 /** 当前代码里从头玩 fixture 那一局（种子 42、抽样世界线、默认策略）到第 800 天。 */
 function freshAt800(): GameState {
@@ -218,7 +248,7 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
   const v4 = JSON.parse(v4Text) as { schema: number; state: J };
   const cont = JSON.parse(fixture('save-v4.cont364.json')) as J;
 
-  it('第 4 版存档读成第 5 版：与当前代码里没存过档的同一局逐键相同（桩字段除外），桩字段按存档时的现值补', () => {
+  it('第 4 版存档读成第 5 版：存档里的字段原样不变，新字段与当前代码同一局的值相同（桩字段除外），桩字段按存档时的现值补', () => {
     expect(v4.schema).toBe(4);
     const r = deserializeState(v4Text);
     expect(r.ok).toBe(true);
@@ -228,7 +258,18 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(m.schema).toBe(5);
     expect(findJsonHazard(m)).toBeNull();
     checkInvariants(m);
-    expect(withoutDerivedStubs(m)).toEqual(withoutDerivedStubs(freshAt800()));
+    // M4-I 改了默认策略在阶段一的行为（采用预研：阶段一的树做完不再把研究支出降到维持水平，下一阶段的节点接着排；阶段一给
+    // Terafab 一期开加急档；balance 多备飞船），当前代码从头玩到第 800 天已经不是存档里那一局（M3 代码按 M3 的默认策略玩的：
+    // 钱、科技、世界读数都差开了），原来的“与没存过档的同一局整状态逐键相同”不再成立。拆成两半比：
+    // ① 存档里有的字段迁移后原样不变——变了的只有版本号和搬进 optimus 切片的两处（下面另比）；
+    // ② 第 5 版新加的字段（含每颗卫星规格里新加的键）与当前代码同一局第 800 天的值相同（桩字段另比；在轨比功率是按机队算的读数，
+    //    两条历史累加的顺序不同，末位会差，比到 1e-9）。形状与当前代码相同。
+    const fresh = freshAt800();
+    expect(shapeDiff(m, fresh)).toEqual([]);
+    expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual(['companies.optimus', 'companies.targets.optimusPerYear', 'schema']);
+    const sp = 'orbital.metrics.specificPowerWPerKg';
+    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp)).toEqual([]);
+    expect(m.orbital.metrics.specificPowerWPerKg).toBeCloseTo(fresh.orbital.metrics.specificPowerWPerKg, 9);
     const old = v4.state;
     expect(m.optimus.perYear).toBe(old.companies.optimus.perYear);
     // M4-C：ol0 的形状同新开局（满产 = M3 的产能上限，当前年产单独记）；搬完删掉 companies.optimus 与 targets.optimusPerYear，
@@ -246,7 +287,7 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(m.lunar).toEqual(createInitialState(1).lunar);
   });
 
-  it('迁移后接着跑 364 天：旧字段与同一存档在 M3 代码里接着跑的结果逐位相同，不变量全程成立', () => {
+  it('迁移后接着跑 364 天：旧字段与同一存档在 M3 代码里接着跑的结果逐位相同（钱、Grok 与行动数除外），不变量全程成立', () => {
     const r = deserializeState(v4Text);
     if (!r.ok) throw new Error(r.error);
     const s = r.state;
@@ -255,22 +296,23 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(s.day).toBe(cont.day);
     expect(s.phase.current).toBe(cont.phase);
     expect(s.phase.enteredDay).toEqual(cont.enteredDay);
-    expect(s.finance.pools).toEqual(cont.pools);
-    expect(Object.fromEntries(Object.entries(s.finance.entities).map(([k, v]) => [k, v.debtUsd]))).toEqual(cont.debtUsd);
+    // M4-I：这一年里（第 913 天）阶段一的科技树做完了，M3 的默认策略随即把研究支出降到维持水平；现在接着预研阶段二的节点、支出
+    // 不降，还给 Terafab 一期开了加急档：花钱的节奏与 M3 不同，现金池、债务、Grok 能力（研究支出喂它）、行动数都和 M3 差开（种子 42：
+    // 集团现金 993 亿 vs M3 527 亿，SpaceX 债务 917 亿 vs 388 亿，G 2.025 vs 1.961，行动 148 vs 114），不再比。预研的节点到
+    // 阶段二才生效，下面的实物量、科技、信誉、随机流仍与 M3 逐位相同。
     expect(s.orbital.metrics.effectiveW).toBe(cont.orbitalEffectiveW);
     expect(s.orbital.metrics.massKg).toBe(cont.orbitalMassKg);
     expect(s.orbital.metrics.satellites).toBe(cont.orbitalSatellites);
     expect(s.ground.metrics.effectiveW).toBe(cont.groundEffectiveW);
     expect(s.chips.inventoryW).toBe(cont.chipsInventoryW);
     expect(s.launch.starship.flightsGame).toBe(cont.flightsGame);
-    expect(s.grok.G).toBe(cont.grokG);
     expect(s.projects.credibility).toBe(cont.credibility);
     // M4-C：Optimus 搬进了 optimus 切片：年产读 optimus.perYear；M3 的存量（累计造出）= optimus.cumBuilt，阶段一没有退役，也 = 工厂存量
     expect(s.optimus.perYear).toBe(cont.optimusPerYear);
     expect(s.optimus.cumBuilt).toBe(cont.optimusStock);
     expect(s.optimus.stock.factory).toBe(cont.optimusStock);
     expect(s.tech.done).toEqual(cont.techDone);
-    expect(s.stats).toEqual(cont.stats);
+    expect([s.stats.daysStepped, s.stats.decisionsAnswered]).toEqual([cont.stats.daysStepped, cont.stats.decisionsAnswered]);
     const oldRng = cont.rng as Record<string, number>;
     expect(Object.keys(oldRng).length).toBe(14);
     for (const id of Object.keys(oldRng)) expect(s.rng[id as keyof typeof s.rng], id).toBe(oldRng[id]);
@@ -382,7 +424,9 @@ describe('M4 地基：satComputeWPerKg 的漏读已修正', () => {
 });
 
 describe('M4 地基：runPhases 骨架', () => {
-  it('阶段一的读数与 runPhase1 逐位相同；跑到阶段三时停在阶段二（Optimus 年产是桩），阶段二记成没走完', () => {
+  // 合并 I-a 时改标题（调度方）：Optimus 早已不是桩，runPhase1 也改成调 runPhases。下面跑到阶段三、上限 8 年，停在阶段二是因为
+  // 年限不够（参考线种子 1：阶段一约 4.3 年，阶段二约 5.6 年），测的是“没走完的阶段”怎么记。
+  it('阶段一的读数与 runPhase1 逐位相同；跑到阶段三、上限 8 年时停在阶段二，阶段二记成没走完', () => {
     const p1 = runPhase1(1, { line: 'reference', maxYears: 10, lean: true });
     expect(p1.reached).toBe(true);
     const r2 = runPhases(1, { line: 'reference', maxYears: 10 });
