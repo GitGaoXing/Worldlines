@@ -46,7 +46,7 @@ import {
 } from '../data/balance';
 import { START } from '../data/start2027';
 import { UNIT_ENTITY, type EntityId, type UnitId } from './ids';
-import { logEvent, openDecision } from './events';
+import { logEvent, openDecision, regulatorySlowdownFactor } from './events';
 import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
 import { teslaCostRate } from './companies';
 import { drawSeed, hashUnit, lognormalRange } from './random';
@@ -542,6 +542,7 @@ export function stepProjects(s: GameState): void {
   const st = s.projects;
   if (st.completedToday.length > 0) st.completedToday.length = 0;
   const list = st.list;
+  const reg = regulatorySlowdownFactor(s); // 监管减速：项目推进速度的倍数（钱照花，进度变慢）
   for (let i = 0; i < list.length; i++) {
     const p = list[i];
     if (p.status !== 'active') continue;
@@ -551,7 +552,7 @@ export function stepProjects(s: GameState): void {
       const got = want > 0 ? payProject(s, p, want) : 0;
       if (got > 0) {
         p.spentUsd += got;
-        p.workDays += FUNDING_SPEED[p.funding] * (got / want);
+        p.workDays += FUNDING_SPEED[p.funding] * (got / want) * reg;
         const sh = storageShareOfCost(p);
         if (sh > 0) creditRelatedSupply(s, 'tesla', got * sh, 'storage', teslaCostRate());
       }

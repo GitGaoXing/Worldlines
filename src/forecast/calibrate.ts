@@ -99,6 +99,25 @@ export { startCogShare };
 /** 收入代理：每单位认知工作已替代份额对应的头部实验室年化收入，美元/年。 */
 export const LAB_REVENUE_PER_COG_SHARE = LAB_REVENUE_START_USD / startCogShare();
 
+// 下面三个换算是“可观测量的定义”，predict、游戏的信号读数（sim/signals.ts 生成真值）和信号面板（forecast/signalPanel.ts 算候选
+// 世界线的读数）共用，保证三处对同一个量用的是同一个式子。
+
+/** 时间跨度在窗口上的翻倍时间，天：窗口两端的 log10(时间跨度/小时) 与窗口长度（年）。没涨（或倒退）时为 +∞。 */
+export function doublingDaysFromLog10(log10Start: number, log10End: number, years: number): number {
+  const dl = log10End - log10Start;
+  return dl > 0 ? (DAYS_PER_YEAR * Math.log10(2) * years) / dl : Infinity;
+}
+
+/** 窗口内的平均年产量：两端年产量的对数平均（指数增长时精确）。 */
+export function windowMeanRate(start: number, end: number): number {
+  return start === end ? start : (end - start) / Math.log(end / start);
+}
+
+/** 收入代理：认知工作已替代份额 → 头部实验室年化收入，美元/年。 */
+export function labRevenueFromCogShare(aCog: number): number {
+  return aCog * LAB_REVENUE_PER_COG_SHARE;
+}
+
 /** 网格插值位置：t 落在 [t_g, t_{g+1}]，权重 frac。超出网格抛错。 */
 function gridPos(e: Ensemble, t: number): { g: number; frac: number } {
   const gt = e.grid.t, nG = gt.length;
@@ -133,10 +152,7 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
       const t0 = obs.tStart as number;
       const a = interpStored(e, 'log10HorizonH', t0), b = interpStored(e, 'log10HorizonH', obs.t);
       const out = new Float64Array(e.n);
-      for (let i = 0; i < e.n; i++) {
-        const dl = b[i] - a[i];
-        out[i] = dl > 0 ? (DAYS_PER_YEAR * Math.log10(2) * (obs.t - t0)) / dl : Infinity;
-      }
+      for (let i = 0; i < e.n; i++) out[i] = doublingDaysFromLog10(a[i], b[i], obs.t - t0);
       return out;
     }
     case 'eciFrontier': {
@@ -153,9 +169,9 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
       if (obs.tStart === undefined) return b;
       const a = pow10(interpStored(e, 'log10RobotProdPerYr', obs.tStart));
       // 窗口内平均年产量：对数平均（指数增长时精确）。
-      return b.map((pb, i) => { const pa = a[i]; return pa === pb ? pa : (pb - pa) / Math.log(pb / pa); });
+      return b.map((pb, i) => windowMeanRate(a[i], pb));
     }
-    case 'labRevenueUSDPerYear': return interpStored(e, 'aCog', obs.t).map((a) => a * LAB_REVENUE_PER_COG_SHARE);
+    case 'labRevenueUSDPerYear': return interpStored(e, 'aCog', obs.t).map(labRevenueFromCogShare);
   }
 }
 
@@ -177,19 +193,41 @@ export function observationSds(obs: Observation): [number, number] | null {
   return null;
 }
 
-/** 单个观测在每条世界线上的对数似然（省略常数）。 */
-export function observationLogLik(pred: ArrayLike<number>, obs: Observation): Float64Array {
+/**
+ * 一个观测的误差分布，预先算好（共用似然的核心：observationLogLik 和信号面板 forecast/signalPanel.ts 都走 kernelLogLik，
+ * 保证两处对同一个读数用的是同一条似然式子）。
+ */
+export interface ObservationKernel {
+  /** 是否对数正态（误差在自然对数空间）。 */
+  log: boolean;
+  /** 中心：lognormal 为 ln(读数)，normal 为读数。 */
+  center: number;
+  /** 读数本身（模型读数低于它用下侧标准差，否则用上侧）。 */
+  value: number;
+  sdLo: number;
+  sdHi: number;
+}
+
+/** 观测 → 误差分布。没有可用的不确定度时抛错。 */
+export function observationKernel(obs: Observation): ObservationKernel {
   const sds = observationSds(obs);
   if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
   const log = obs.distribution === 'lognormal';
-  const c = log ? Math.log(obs.value) : obs.value;
+  return { log, center: log ? Math.log(obs.value) : obs.value, value: obs.value, sdLo: sds[0], sdHi: sds[1] };
+}
+
+/** 一个模型读数 x 在这个误差分布下的对数似然（省略常数）；x 不合法（NaN、±∞、对数却 ≤ 0）时为 −∞。 */
+export function kernelLogLik(k: ObservationKernel, x: number): number {
+  if (!Number.isFinite(x) || (k.log && !(x > 0))) return -Infinity;
+  const z = ((k.log ? Math.log(x) : x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
+  return -0.5 * z * z;
+}
+
+/** 单个观测在每条世界线上的对数似然（省略常数）。 */
+export function observationLogLik(pred: ArrayLike<number>, obs: Observation): Float64Array {
+  const k = observationKernel(obs);
   const out = new Float64Array(pred.length);
-  for (let i = 0; i < pred.length; i++) {
-    const x = pred[i];
-    if (!Number.isFinite(x) || (log && !(x > 0))) { out[i] = -Infinity; continue; }
-    const z = ((log ? Math.log(x) : x) - c) / (x < (log ? obs.value : c) ? sds[0] : sds[1]);
-    out[i] = -0.5 * z * z;
-  }
+  for (let i = 0; i < pred.length; i++) out[i] = kernelLogLik(k, pred[i]);
   return out;
 }
 

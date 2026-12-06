@@ -11,6 +11,7 @@
     "forecast": "tsx tools/forecast.ts",
     "check:forecast": "tsx tools/check-forecast.ts",
     "check:calibrate": "tsx tools/check-calibrate.ts",
+    "check:signals": "tsx tools/check-signals.ts",
     "backtest": "tsx tools/backtest.ts",
     "simulate": "tsx tools/simulate.ts"
   },

@@ -58,14 +58,27 @@ describe('M3 地基：新切片与桩', () => {
     expect(s.world.reading.robotProductionPerYear).toBeGreaterThan(0);
   });
 
-  it('桩是空操作：跑一年半（默认策略）后四个新切片仍等于初值，不变量全程成立', () => {
+  it('桩是空操作：跑一年半（默认策略）后新切片仍等于初值（科技树只比较队列、进度与效果缓存），不变量全程成立', () => {
     const s = started();
     advance(s, 550, { policy: defaultPolicy, ctx: { checkInvariants: true } });
     const ctx = initCtx(s);
-    expect(s.markets).toEqual(initMarkets(ctx));
-    expect(s.tech).toEqual(initTech(ctx));
-    expect(s.oversight).toEqual(initOversight(ctx));
-    expect(s.signals).toEqual(initSignals(ctx));
+    // 六个市场已由实现包 A 实现：每天整体重算；认知四类有收入，体力两类 M3 为 0，compute.serve 是它的镜像
+    expect(s.markets.cats.map((m) => m.key)).toEqual(initMarkets(ctx).cats.map((m) => m.key));
+    expect(s.markets.cats.map((m) => m.revenuePerYear > 0)).toEqual([true, true, true, true, false, false]);
+    expect(s.compute.serve.revenuePerYear).toBe(s.markets.totalRevenuePerYear);
+    // 科技树已由实现包 C 实现：没有研究队列时，进度、队列、效果、加成、标志仍是初值（研究速度与项目承载的节点会动）
+    const t0 = initTech(ctx);
+    expect(s.tech.queue).toEqual(t0.queue);
+    expect(s.tech.progress).toEqual(t0.progress);
+    expect(s.tech.effects).toEqual(t0.effects);
+    expect(s.tech.bonuses).toEqual(t0.bonuses);
+    expect(s.tech.flags).toEqual(t0.flags);
+    // 监督已由实现包 D 实现：没有委托、没有预算时只每天写一次容量读数，其余仍是初值（风险不动、不开决策、不花钱）
+    expect(s.oversight).toEqual({ ...initOversight(ctx), capacitySlots: oversightCapacity(s) });
+    // 信号已由实现包 B 实现：每个季度边界一组读数（第 91、182、…、546 天）；年末开一道预测题，默认策略选“不作答”
+    expect(s.signals.readings.map((r) => r.day)).toEqual([91, 182, 273, 364, 455, 546]);
+    expect(s.signals.questions.map((q) => [q.askedDay, q.p, q.resolved])).toEqual([[363, null, false]]);
+    expect(initSignals(ctx).readings).toEqual([]);
     checkInvariants(s);
   });
 
@@ -105,7 +118,8 @@ describe('M3 地基：数据表', () => {
 
   it('调度员的业务域只允许日常操作，决策和融资不在其中', () => {
     for (const d of DELEGATION_DOMAINS) {
-      expect(DOMAIN_POLICIES[d](createInitialState(1))).toEqual([]);
+      // 域函数已由实现包 D 从默认策略拆出：只发本域允许的行动类型
+      for (const a of DOMAIN_POLICIES[d](createInitialState(1))) expect(DOMAIN_ACTION_TYPES[d], `${d}：${a.type}`).toContain(a.type);
       for (const t of ['answerDecision', 'answerForecast', 'raiseEquity', 'issueDebt', 'repayDebt', 'relatedPartyTransfer', 'setCapitalAllocation']) {
         expect(DOMAIN_ACTION_TYPES[d]).not.toContain(t);
       }
@@ -158,7 +172,14 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     advance(a, 120, { policy: defaultPolicy });
     advance(b, 120, { policy: defaultPolicy });
     expect(a.day).toBe(b.day);
-    expect(JSON.parse(json(a))).toEqual(JSON.parse(json(b)));
+    // 信号切片（实现包 B）第 3 版存档里没有：迁移后从空开始，迁移后的第一个季度边界只记真值、不出读数（也就不抽 'signals' 流），
+    // 所以这两样不比；其余逐位相同。
+    const noSignals = (x: GameState): unknown => {
+      const o = JSON.parse(json(x)) as Record<string, any>;
+      delete o.signals; delete o.rng.signals;
+      return o;
+    };
+    expect(noSignals(a)).toEqual(noSignals(b));
   });
 });
 

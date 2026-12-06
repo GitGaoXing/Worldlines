@@ -23,14 +23,19 @@
 // 【不做的事】不做公开承诺（项目节点只在关键项目上选“加急”）；不调算力三分（开局的服务 / 训练各半）；
 // 不设经营单元目标；不做关联交易（合并前两家各花各的）。
 //
-// 【M3：按业务域拆分（留给后面的实现包）】调度员（dispatcher.ts，每日步进的第 0 步）替玩家委托出去的业务域做日常操作，
-// 用的是 DOMAIN_POLICIES[域](s)：一个只管这个域的纯函数，返回的行动类型必须在 oversight.DOMAIN_ACTION_TYPES[域] 里
-// （dispatcher 会丢掉其余的）。对应关系：
-//   launchOps → 上面第 2 项的发射计划；production → 第 3 项的质量配比与年产目标、第 5 项的芯片订单；
-//   computeAlloc → 算力三分（默认策略现在不调，拆分时补一个按服务边际收入 vs 训练的规则）；buildout → 第 4 项的立项与资金档；
-//   autoResearch → 选研究节点（setResearchQueue，M3 新增）。融资（第 6 项）和决策回答（第 1 项）永远归玩家，不是业务域。
-// 拆分的做法：把 launchAndSatellites / projects / chipOrders 等改写成各域的函数，defaultPolicy 依次调用它们再加上决策与融资，
-// 这样自动玩家的行为不变（tests/pacing.test.ts 守着），调度员和自动玩家用的是同一套规则。地基里各域函数都返回空数组。
+// 【M3：按业务域拆分】日常操作（上面第 2–5 项）拆成几段，每段属于一个业务域（oversight.DELEGATION_DOMAINS）：
+//   launchOps    发射排程     launchPlan   第 2 项的发射计划
+//   production   生产配置     satellites   第 3 项的质量配比与年产目标；chipOrders 第 5 项的芯片订单与份额
+//   buildout     扩建立项     buildout     第 4 项的立项与资金档
+//   computeAlloc 算力分配     computeAlloc M3 第一波返回空（M2 的策略不调算力三分）；第二波按六个市场的服务边际收入 vs 训练补规则
+//   autoResearch 自动研究     autoResearch M3 第一波返回空；第二波接科技树选题（至多发一个 setResearchQueue）
+// ROUTINE 按 M2 默认策略原来的顺序列出这几段（发射计划 → 卫星 → 立项 → 芯片 → 算力分配 → 自动研究）。
+// - defaultPolicy = 决策回答 + 按 ROUTINE 顺序拼接各段的结果 + 融资。没有任何委托时与拆分前的 M2 策略逐项相同
+//   （拆分时在一整段阶段一的每个询问点上逐项比对过；tests/dispatcher.test.ts 守着拼接关系，tests/pacing.test.ts 守着节奏）。
+//   已委托的域由调度员在每日步进的第 0 步代做，defaultPolicy 跳过这些域，不重复做。
+// - DOMAIN_POLICIES[域](s) = 这个域的各段按 ROUTINE 里的相对顺序拼接（在同一个状态上算）。调度员（dispatcher.ts）用它，
+//   只放行 oversight.DOMAIN_ACTION_TYPES[域] 里的行动类型。调度员和自动玩家用的是同一套规则。
+// 融资（第 6 项）和决策回答（第 1 项）永远归玩家，不是业务域。
 
 import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
@@ -54,7 +59,7 @@ import { padFaaCap, padTurnaroundDays, starshipFlightsPerYearCap } from './launc
 import { currentSatTech, satSpec, specEffectiveW, type SatDesign } from './orbital';
 import type { Project } from './projects';
 import type { GameState } from './state';
-import type { DelegationDomain } from './oversight';
+import { isDelegated, type DelegationDomain } from './oversight';
 
 export type Policy = (s: Readonly<GameState>) => Action[];
 
@@ -219,15 +224,21 @@ function padCap(s: GameState, i: number): number {
   return Math.min(perPad, padFaaCap(i));
 }
 
-function launchAndSatellites(v: View, out: Action[]): void {
+/** 发射排程（launchOps）：年飞行目标拉到发射台能力；有卫星产线以后运力给算力卫星。 */
+function launchPlan(v: View, out: Action[]): void {
   const s = v.s;
   const o = s.orbital, L = s.launch;
-  // 发射计划
   const cap = starshipFlightsPerYearCap(s);
   const wantCompute = o.lineCapacityPerYear > 0 || o.manifest.length > 0 ? 1 : 0;
   if (Math.abs(L.starship.targetFlightsPerYear - cap) > 0.5 || L.manifest.orbitalCompute !== wantCompute) {
     out.push({ type: 'setLaunchPlan', starshipFlightsPerYear: cap, manifest: { orbitalCompute: wantCompute, starlink: 1 - wantCompute } });
   }
+}
+
+/** 生产配置（production）之一：卫星质量配比调到配平点；年产目标跟到产线能力。 */
+function satellites(v: View, out: Action[]): void {
+  const s = v.s;
+  const o = s.orbital;
   // 质量配比
   const best = optimalDesign(s);
   if (satEffW(s, best) > satEffW(s) * (1 + POLICY_DESIGN_MIN_GAIN)) out.push({ type: 'setSatelliteDesign', ...best });
@@ -248,7 +259,8 @@ function satTargetPerYear(s: GameState, rich: boolean): number {
   return needSats / (rich ? POLICY_SAT_PLAN_YEARS_RICH : POLICY_SAT_PLAN_YEARS);
 }
 
-function projects(v: View, out: Action[]): void {
+/** 扩建立项（buildout）：关键路径项目的资金档、卫星产线、发射台、地面机房、Terafab。 */
+function buildout(v: View, out: Action[]): void {
   const s = v.s;
   const o = s.orbital;
   // 关键路径：复飞、加注（开局就在建；被砍过就重立）
@@ -290,6 +302,7 @@ function projects(v: View, out: Action[]): void {
   }
 }
 
+/** 生产配置（production）之二：芯片订单与地面 / 在轨份额。 */
 function chipOrders(v: View, out: Action[]): void {
   const s = v.s, c = s.chips;
   // 订单：配额；芯片卡而钱不紧时加到超配额上限（加价）
@@ -312,6 +325,22 @@ function chipOrders(v: View, out: Action[]): void {
     const sp = changeSplit ? { ground: 1 - orbital, orbital } : { ...c.split };
     out.push({ type: 'setChipOrders', wattsPerYear: changeOrder ? order : c.orderWPerYear, split: sp });
   }
+}
+
+/**
+ * 算力分配（computeAlloc）：发 setComputeAllocation。M3 第一波什么都不发（M2 的默认策略不调算力三分，开局的服务 / 训练各半），
+ * 所以委托这个域眼下只占监督容量。第二波在六个市场接管服务收入之后，按“服务的边际收入 vs 训练”补规则。
+ */
+function computeAlloc(_v: View, _out: Action[]): void {
+  // 第二波实现。
+}
+
+/**
+ * 自动研究（autoResearch）：选研究节点，发至多一个 setResearchQueue（队列与目标一致时不发）。M3 第一波什么都不发；
+ * 第二波接科技树的选题规则（读 tech 的公开状态：可研究的节点、当前队列、瓶颈）。
+ */
+function autoResearch(_v: View, _out: Action[]): void {
+  // 第二波实现。
 }
 
 function finance(v: View, out: Action[]): void {
@@ -349,16 +378,33 @@ function finance(v: View, out: Action[]): void {
   }
 }
 
-/** 默认策略（“合理的普通玩家”）。 */
+/** 日常操作的一段：属于哪个业务域，以及怎么算（读 View，往 out 里追加行动）。 */
+interface RoutinePart {
+  domain: DelegationDomain;
+  run: (v: View, out: Action[]) => void;
+}
+
+/** 日常操作的各段，按 M2 默认策略原来的顺序（见文件头）。每个业务域至少一段。 */
+const ROUTINE: readonly RoutinePart[] = [
+  { domain: 'launchOps', run: launchPlan },
+  { domain: 'production', run: satellites },
+  { domain: 'buildout', run: buildout },
+  { domain: 'production', run: chipOrders },
+  { domain: 'computeAlloc', run: computeAlloc },
+  { domain: 'autoResearch', run: autoResearch },
+];
+
+/** 默认策略（“合理的普通玩家”）：决策回答 + 没委托出去的各段日常操作（ROUTINE 顺序）+ 融资。 */
 export const defaultPolicy: Policy = (s0) => {
   const s = s0 as GameState;
   const v = makeView(s);
   const out: Action[] = [];
   const d = s.events.pending;
   if (d !== null) out.push({ type: 'answerDecision', decisionId: d.id, optionId: answerFor(v, d) });
-  launchAndSatellites(v, out);
-  projects(v, out);
-  chipOrders(v, out);
+  for (let i = 0; i < ROUTINE.length; i++) {
+    const r = ROUTINE[i];
+    if (!isDelegated(s, r.domain)) r.run(v, out);
+  }
   finance(v, out);
   return out;
 };
@@ -375,14 +421,22 @@ export function policyCashTight(s: GameState): boolean {
 /** 一个业务域的日常操作：纯函数，只读状态，只返回这个域允许的行动类型。 */
 export type DomainPolicy = (s: Readonly<GameState>) => Action[];
 
-/** 不做任何事的域函数（地基里各域的占位）。 */
-const noDomainActions: DomainPolicy = () => [];
+/** 由 ROUTINE 里属于域 d 的各段拼成域函数（各段在同一个状态上算，按 ROUTINE 里的相对顺序拼接）。 */
+function domainPolicy(d: DelegationDomain): DomainPolicy {
+  const parts = ROUTINE.filter((r) => r.domain === d).map((r) => r.run);
+  return (s0) => {
+    const v = makeView(s0 as GameState);
+    const out: Action[] = [];
+    for (let i = 0; i < parts.length; i++) parts[i](v, out);
+    return out;
+  };
+}
 
-/** 各业务域的日常操作。【桩】地基里全部返回空数组；拆分 policy 的实现包把上面的日常操作搬进来。 */
+/** 各业务域的日常操作（调度员 dispatcher.ts 在每日步进的第 0 步调用）。 */
 export const DOMAIN_POLICIES: Readonly<Record<DelegationDomain, DomainPolicy>> = {
-  launchOps: noDomainActions,
-  production: noDomainActions,
-  computeAlloc: noDomainActions,
-  buildout: noDomainActions,
-  autoResearch: noDomainActions,
+  launchOps: domainPolicy('launchOps'),
+  production: domainPolicy('production'),
+  computeAlloc: domainPolicy('computeAlloc'),
+  buildout: domainPolicy('buildout'),
+  autoResearch: domainPolicy('autoResearch'),
 };

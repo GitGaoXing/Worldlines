@@ -1020,6 +1020,80 @@ const engineering = {
     value: 8, unit: 'ratio', label: '“Elon 时间”：自动驾驶（下限）', asOf: '2026',
     source: 'https://en.wikipedia.org/wiki/List_of_predictions_for_autonomous_Tesla_vehicles_by_Elon_Musk', real: '自动驾驶 8 倍以上', note: '下限，原文“8 倍以上”；推算值',
   },
+  // ---- M3-C 科技树的现实锚点（调研日期 2026-12-05；verified 标明有没有打开过原文）----
+  researcherCostPerYear: {
+    value: 1.5e6, unit: 'USD/yr', label: '研发人均年成本参考值：OpenAI 人均股权薪酬（2025）', asOf: '2025',
+    source: 'https://finance.yahoo.com/news/openai-paying-workers-1-5-154647420.html', verified: false,
+    note: '出处：Yahoo 转载 Fortune 对 WSJ 分析的转述（2026-02-18），打开过转载页，WSJ 原文没有打开。口径差异：这是股权薪酬，不是全口径研发人均成本（没有现金薪酬、算力、办公、管理摊销，也不限于研究员）；调研没有找到专门的研究员口径数字。'
+      + '游戏里只用它把研究线的钱折算成研发人年，量级对即可；之前地基里是 100 万美元的设定值。',
+  },
+  solarArrayLiteratureMax: {
+    value: 165, unit: 'W/kg', label: '航天器太阳翼阵列比功率：文献调研范围上限（含结构）', asOf: '2026',
+    source: 'https://arxiv.org/abs/2604.27197', range: [30, 165], verified: true,
+    note: 'Turyshev，Table 5；打开过，但只读了前一半，预印本',
+  },
+  solarArrayRosaArchitectureForecast: {
+    value: 218, unit: 'W/kg', label: '太阳翼比功率：ROSA 架构预测值（非实测）', asOf: '2026',
+    source: 'https://arxiv.org/pdf/2608.11113', verified: false,
+    note: '只读到搜索摘要的综述转述；预测值，不是实测。综述称可展开阵列阵列级 > 100 W/kg',
+  },
+  solarArrayMegaFlexForecast: {
+    value: 250, unit: 'W/kg', label: '太阳翼比功率：MegaFlex 预测值（非实测）', asOf: '2026',
+    source: 'https://arxiv.org/pdf/2608.11113', verified: false, note: '同上，搜索摘要转述的预测值',
+  },
+  solarArrayDoe2035Target: {
+    value: 200, unit: 'W/kg', label: '太阳翼比功率：DOE 空间光伏研讨会 2035 年阵列级目标（下限）', asOf: '2026',
+    source: 'https://www.energy.gov/documents/2026-ieso-space-photovoltaics-workshop', verified: false,
+    note: '二手摘要，PDF 无法解析；同一来源的钙钛矿超薄电池裸电池 2–3 万 W/kg 是裸电池，不能与阵列比',
+  },
+  radiatorArealDensityHiPeR: {
+    value: 3.5, unit: 'kg/m2', label: '散热板面密度：Airbus HiPeR 柔性薄膜热管板（上限，不含支撑结构）', asOf: '2021',
+    source: 'https://www.airbus.com/sites/default/files/2021-09/datasheet-hiper.pdf', verified: false,
+    note: '只读到搜索摘要（PDF 解析失败）：质量小于 3.5 kg/m²，+50 °C 蒸汽温度下单面 370 W/m²',
+  },
+  radiatorArealDensityUnm: {
+    value: 3.19, unit: 'kg/m2', label: '散热板面密度：UNM 热管板（区间中点）', asOf: '2020',
+    source: 'https://isnps.unm.edu/reports/ISNPS_Tech_Report_99.pdf', range: [3.08, 3.3], verified: false,
+    note: '只读到搜索摘要；板温 500–600 K（核电用途），远高于计算芯片所需，仅作量级对照',
+  },
+  radiatorDropletEstimate: {
+    value: 10, unit: 'kg/kW', label: '液滴散热器比质量（1987 年分析的估计，非实测）', asOf: '1987',
+    source: 'https://ntrs.nasa.gov/api/citations/19870010920/downloads/19870010920.pdf', range: [0.1, 10], verified: false,
+    note: '只读到搜索摘要；没有找到在轨实测，所以树上这个节点按 D 级、阶段四以后',
+  },
+  chipJunctionNeededForSmallRadiator: {
+    value: 175, unit: 'degC', label: '缩小散热板所需的芯片工作温度（评论文章）', asOf: '2026-03',
+    source: 'https://satnews.com/2026/03/17/the-physics-wall-orbiting-data-centers-face-a-massive-cooling-challenge/', verified: false,
+    note: '只读到搜索摘要：辐射面积正比于 1/T⁴。H100 的 nvidia-smi 最大运行温度 85 °C（二手博客）。车规与宇航级结温上限没有找到来源',
+  },
+  trilliumTidTolerance: {
+    value: 15e3, unit: 'rad(Si)', label: 'Trillium TPU 质子束试验：总电离剂量无硬失效', asOf: '2025-11',
+    source: 'https://research.google/blog/exploring-a-space-based-scalable-ai-infrastructure-system-design/', verified: true,
+    note: '67 MeV 质子；5 年任务要求约 750 rad(Si)，HBM 在 2 krad 起出现异常（约 3 倍余量）',
+  },
+  leoDosePerYearSso: {
+    value: 150, unit: 'rad(Si)/yr', label: '太阳同步轨道年剂量（约 10 mm 铝等效屏蔽）', asOf: '2025-11',
+    source: SUNCATCHER, verified: true, note: '与 750 rad / 5 年一致',
+  },
+  falcon9PadTurnaroundSlc40: {
+    value: 45, unit: 'h', label: 'Falcon 9 同一发射台最短间隔（SLC-40）', asOf: '2026-01',
+    source: 'https://spaceflightnow.com/2026/01/14/live-coverage-spacex-to-launch-midweek-starlink-mission-on-falcon-9-rocket-from-cape-canaveral/',
+    verified: true, note: '打开过原文。同年 11 月 SLC-4E 的纪录是 32 小时（另一页，打开过）；摘要称 SLC-40 纪录可能已更低，没核',
+  },
+  falcon9BoosterTurnaround: {
+    value: 9, unit: 'day', label: 'Falcon 9 同一助推器最短周转', asOf: '2025-03',
+    source: 'https://www.yahoo.com/news/spacex-sets-rocket-record-friday-125613104.html', verified: false, note: '只读到搜索摘要',
+  },
+  starshipPadTurnaroundTarget: {
+    value: 18, unit: 'day', label: 'Starship 发射台所需周转（NASA 监察报告引用，区间中点）', asOf: '2026-09',
+    source: 'https://www.ecoticias.com/en/starship-flew-for-the-13th-time-with-a-clean-splashdown-but-the-mars-test-that-matters-most-still-has-not-happened/36794/',
+    range: [12, 24], verified: false, note: '二手转述 2026-03 的 NASA 监察报告；已实现的最短间隔没有官方数字（Flight 12 → 13 含推迟约 63 天，低权威二手）',
+  },
+  learningRatePvItrpv2026: {
+    value: 0.26, unit: 'ratio/doubling', label: '学习率：光伏组件（ITRPV 2026，1976–2025）', asOf: '2026-06',
+    source: 'https://www.pv-tech.org/itrpv-2026-solar-industry-maintains-historic-learning-curve-despite-market-turbulence/', verified: true,
+    note: '打开过原文；上一版 24.9%。与 learningRatePv 的区间 0.20–0.27 一致',
+  },
 } satisfies Group;
 
 export const START = { tesla, spacex, neuralink, boring, world, engineering } as const;

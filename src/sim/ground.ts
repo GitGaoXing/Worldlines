@@ -30,7 +30,7 @@ import {
   DAYS_PER_YEAR, GRID_QUEUE_POWERCAP_FACTOR, GRID_QUEUE_SPREAD, SELF_POWER_CAP_GROWTH_PER_YEAR, SELF_POWER_MAX_W_PER_YEAR_START,
 } from '../data/balance';
 import { START } from '../data/start2027';
-import { logEvent } from './events';
+import { logEvent, regulatorySlowdownFactor } from './events';
 import { trySpend } from './economy';
 import { lognormal90 } from './random';
 import { takeChips } from './chips';
@@ -191,6 +191,7 @@ function buildSite(s: GameState, projectId: string, sizeW: number, source: 'grid
     const med = START.world.gridQueueMedianYears.value;
     let years = lognormal90(s.rng, 'grid', med, med * GRID_QUEUE_SPREAD[0], med * GRID_QUEUE_SPREAD[1]) * techEffect(s, 'gridQueue');
     if (s.world.reading.powerCapBinds) years *= GRID_QUEUE_POWERCAP_FACTOR;
+    years /= regulatorySlowdownFactor(s); // 监管减速：并网审批排队更久
     site.queuedGridW = sizeW;
     site.gridReadyDay = s.day + Math.max(1, Math.round(years * DAYS_PER_YEAR));
     g.sites.push(site);

@@ -1,0 +1,163 @@
+// M3 实现包 C：科技树。节点表的约束、研究速度公式、队列推进、效果生效、确定性、阶段三以后的锁定。
+
+import { describe, expect, it } from 'vitest';
+import { createInitialState, cloneState, type GameState } from '../src/sim/state';
+import { advance } from '../src/sim/tick';
+import { applyAction } from '../src/sim/actions';
+import { answerDefaultsPolicy } from '../src/sim/policy';
+import { padTurnaroundDays } from '../src/sim/launch';
+import { researchLaborFromSpend, techEffect, techNode, techResearchSpeed, techBonus, techUnlocked, recomputeTechEffects } from '../src/sim/tech';
+import { TECH_BRANCHES, TECH_NODES, type TechNodeDef } from '../src/data/tech';
+import { GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX } from '../src/data/balance';
+import { START } from '../src/data/start2027';
+import { playerResearchMultiplier } from '../src/sim/research';
+
+function started(seed = 3): GameState {
+  const s = createInitialState(seed);
+  applyAction(s, { type: 'answerDecision', decisionId: s.events.pending!.id, optionId: s.events.pending!.defaultOptionId });
+  return s;
+}
+const run = (s: GameState, days: number): void => { advance(s, days, { policy: answerDefaultsPolicy }); };
+const node = (id: string): TechNodeDef => techNode(id)!;
+
+describe('节点表', () => {
+  it('每个分支 6–10 个节点，id 唯一，前置存在且不成环', () => {
+    const ids = new Set(TECH_NODES.map((n) => n.id));
+    expect(ids.size).toBe(TECH_NODES.length);
+    for (const b of TECH_BRANCHES) {
+      const c = TECH_NODES.filter((n) => n.branch === b).length;
+      expect(c, b).toBeGreaterThanOrEqual(6);
+      expect(c, b).toBeLessThanOrEqual(10);
+    }
+    const state = new Map<string, number>();   // 1 = 访问中，2 = 完成
+    const visit = (id: string): void => {
+      const st = state.get(id);
+      if (st === 2) return;
+      expect(st, `环：${id}`).toBeUndefined();
+      state.set(id, 1);
+      for (const p of node(id).prereqs) { expect(ids.has(p), `${id} 的前置 ${p}`).toBe(true); visit(p); }
+      state.set(id, 2);
+    };
+    for (const id of ids) visit(id);
+  });
+
+  it('前置不晚于自己的阶段；D 级只在阶段四以后；阶段三以后一律锁定；研究承载的节点有正工作量', () => {
+    for (const n of TECH_NODES) {
+      for (const p of n.prereqs) expect(node(p).phase, `${n.id} ← ${p}`).toBeLessThanOrEqual(n.phase);
+      if (n.evidence === 'D') expect(n.phase, n.id).toBeGreaterThanOrEqual(4);
+      expect(n.locked, n.id).toBe(n.phase >= 3);
+      if (n.carrier.kind === 'research') expect(n.workPersonYears, n.id).toBeGreaterThan(0);
+      else expect(n.workPersonYears).toBe(0);
+    }
+  });
+
+  it('效果倍数都是有限正数，“越小越好”的锚点节点方向正确', () => {
+    for (const n of TECH_NODES) for (const e of n.effects) {
+      if (e.mul !== undefined) expect(e.mul > 0 && Number.isFinite(e.mul), n.id).toBe(true);
+    }
+    expect(node('heatPipePanel').effects[0].mul).toBeCloseTo(3.5 / 5, 9);
+    expect(node('pvManufacturing').effects[0].mul).toBeCloseTo(1 - 0.26, 9);
+    expect(node('catchRefurb').effects[0].mul).toBeCloseTo(0.79, 9);
+    expect(node('rosaFlex').effects[0].mul).toBeGreaterThan(1);
+  });
+});
+
+describe('研究速度', () => {
+  it('研发人力 = 研究线的钱 ÷ 人均成本；起点约 3,300 人年/年', () => {
+    expect(researchLaborFromSpend(GROK_RESEARCH_USD_PER_YEAR_START)).toBeCloseTo(GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value, 9);
+  });
+
+  it('速度 = L0 (L/L0)^αL X^αX m：人力翻倍按 αL 次方缩放，算力翻倍按 αX', () => {
+    const s = started();
+    run(s, 10);
+    const L0 = GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value;
+    const p = s.world.params;
+    const m = playerResearchMultiplier(s, s.grok.G);
+    const x = s.grok.trainFlopsSmooth / s.grok.Cp0Flops;
+    expect(techResearchSpeed(s, L0)).toBeCloseTo(L0 * Math.pow(x, p.aX) * m, 6);
+    expect(techResearchSpeed(s, 2 * L0) / techResearchSpeed(s, L0)).toBeCloseTo(Math.pow(2, p.aL), 9);
+    expect(techResearchSpeed(s, 0)).toBe(0);
+  });
+});
+
+describe('队列与效果', () => {
+  it('没有队列：什么都不推进，效果全是中性值', () => {
+    const s = started();
+    run(s, 200);
+    expect(s.tech.done).toEqual([]);
+    expect(s.tech.progress).toEqual({});
+    expect(s.tech.speedPerYear).toBeGreaterThan(0);
+    expect(techEffect(s, 'padTurnaround')).toBe(1);
+  });
+
+  it('前置没完成的节点不推进；队列按顺序投入；完成后记日志、效果生效', () => {
+    const s = started();
+    // thinFilmArray 的前置 rosaFlex 没做：排在前面也不会被研究
+    expect(applyAction(s, { type: 'setResearchQueue', queue: ['thinFilmArray', 'rosaFlex'] }).ok).toBe(true);
+    run(s, 20);
+    expect(s.tech.progress.thinFilmArray).toBeUndefined();
+    expect(s.tech.progress.rosaFlex).toBeGreaterThan(0);
+    const before = techEffect(s, 'satPanelWPerKg');
+    expect(before).toBe(1);
+    for (let i = 0; i < 40 && !s.tech.done.includes('rosaFlex'); i++) run(s, 90);
+    expect(s.tech.done).toContain('rosaFlex');
+    expect(techEffect(s, 'satPanelWPerKg')).toBeCloseTo(node('rosaFlex').effects[0].mul!, 12);
+    expect(s.events.log.some((e) => e.kind === 'tech' && e.text.includes('柔性卷展太阳翼'))).toBe(true);
+    expect(s.tech.queue).not.toContain('rosaFlex');
+  });
+
+  it('效果读取点：padRapid 需要前置的飞船复飞项目，完成后周转缩短；加成与标志也生效', () => {
+    const s = started();
+    const base = padTurnaroundDays(s);
+    s.tech.done.push('shipReflight'); s.tech.doneDay.shipReflight = s.day;
+    s.tech.done.push('padRapid'); s.tech.doneDay.padRapid = s.day;
+    s.tech.done.push('evals'); s.tech.done.push('grokDispatcher');
+    recomputeTechEffects(s);
+    expect(padTurnaroundDays(s)).toBeCloseTo(base * node('padRapid').effects[0].mul!, 9);
+    expect(techBonus(s, 'oversightSlots')).toBe(1);
+    expect(techUnlocked(s, 'dispatcher')).toBe(true);
+    expect(techUnlocked(s, 'autoResearch')).toBe(false);
+  });
+
+  it('由项目承载的节点：项目完工时完成', () => {
+    const s = started();
+    const p = s.projects.list.find((x) => x.template === 'starshipReflight')!;
+    p.status = 'done'; p.doneDay = s.day;
+    run(s, 1);
+    expect(s.tech.done).toContain('shipReflight');
+  });
+
+  it('阶段三以后的节点不能排进队列；队列有上限', () => {
+    const s = started();
+    for (const n of TECH_NODES.filter((x) => x.phase >= 3 && x.carrier.kind === 'research')) {
+      expect(applyAction(s, { type: 'setResearchQueue', queue: [n.id] }), n.id).toMatchObject({ ok: false, code: 'blocked' });
+    }
+    const many = TECH_NODES.filter((x) => !x.locked && x.carrier.kind === 'research').slice(0, TECH_QUEUE_MAX + 1).map((x) => x.id);
+    expect(applyAction(s, { type: 'setResearchQueue', queue: many }).ok).toBe(false);
+  });
+
+  it('阶段不够的节点（phase 2）在阶段一不被研究，进度为 0', () => {
+    const s = started();
+    applyAction(s, { type: 'setResearchQueue', queue: ['autoResearch'] });
+    s.tech.done.push('grokDispatcher'); recomputeTechEffects(s);
+    run(s, 30);
+    expect(s.phase.current).toBe(1);
+    expect(s.tech.progress.autoResearch).toBeUndefined();
+  });
+});
+
+describe('确定性', () => {
+  it('同一个种子、同一个队列，两次运行逐位相同；克隆后继续也相同', () => {
+    const go = (): GameState => {
+      const s = started(7);
+      applyAction(s, { type: 'setResearchQueue', queue: ['rosaFlex', 'heatPipePanel', 'pvManufacturing'] });
+      run(s, 600);
+      return s;
+    };
+    const a = go(), b = go();
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    const c = cloneState(a);
+    run(a, 50); run(c, 50);
+    expect(JSON.stringify(a)).toBe(JSON.stringify(c));
+  });
+});

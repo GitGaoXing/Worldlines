@@ -3,39 +3,61 @@
 // 【所有权】切片 state.oversight。只有本文件改写它（调度员的“代做”在 dispatcher.ts，它只读 delegations、写 lastRunDay 之外
 // 不碰本切片——lastRunDay 由 dispatcher 调本文件的 markDelegationRun 写）。
 // 读：tech（techBonus(s, 'oversightSlots')、techEffect(s, 'alignmentRiskRate' | 'safetyResearch')、techUnlocked(s, 'dispatcher' |
-//     'autoResearch' | 'neuralinkL2…4')）、companies.neuralink.level、world.reading.researchSpeedup 与 world.state.ms.AR（越过研发自动化
-//     之后自动研究的占用量跟着研发放大倍数上涨）。
-// 写：state.oversight；花钱只通过 economy.trySpend（治理团队、安全研究都记 'opex'，SpaceX 付；合并后自动走集团池）；
-//     开决策只通过 events.openDecision（'alignmentIncident'）；日志只通过 events.logEvent（kind 'oversight'）。
-// 随机流：'oversight'（地基新增；对齐事故的类型与后果抽样）。
+//     'autoResearch' | 'neuralinkL2…4')）、companies.neuralink.level、research.playerResearchMultiplier（Grok 对玩家研究人力的
+//     放大倍数，tech 的研究速度用同一个数）、world.state.ms.AR、finance.revenue（事故损失按营收折算）。
+// 写：state.oversight；花钱只通过 economy.trySpend / trySpendExact（治理团队、安全研究、事故损失、审计都记 'opex'，SpaceX 付；
+//     合并后自动走集团池）；信誉只通过 projects.adjustCredibility；开决策只通过 events.openDecision（'alignmentIncident'）；
+//     日志只通过 events.logEvent（kind 'oversight'）。
+// 随机流：'oversight'（只在对齐风险越过事故阈值以后才抽：出事的业务域、事故类型、复发）。
 //
 // 【监督容量（格）】capacity = (创始人 OVERSIGHT_FOUNDER_SLOTS + 治理团队 + techBonus('oversightSlots')
 //                              + NEURALINK_OVERSIGHT_SLOTS_ADD[等级]) × NEURALINK_OVERSIGHT_MULT[等级]
-//   治理团队的格数由 governanceFundedPerYear 折算（GOVERNANCE_SLOTS_PER_BUSD_YEAR，初值）。Neuralink 等级见 neuralinkLevel。
-// 【占用】每个已委托的业务域占 DELEGATION_SLOTS_BY_AUTONOMY[自主程度] 格；“自动研究”域越过研发自动化（world.state.ms.AR 存在）以后
-//   再乘研发放大倍数的某个函数（实现包 D 定，常数放 balance「M3-D」）；researchThrottle < 1 时按比例少占。
-// 【对齐风险】每周（tick 的世界层周步那天，或每 7 天）：
-//   risk += max(0, 占用 − 容量) × ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK × techEffect('alignmentRiskRate')
-//   risk −= safetyFundedPerYear / 1e9 × ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK × techEffect('safetyResearch')
+//   治理团队 = governanceFundedPerYear（当天实际花到的年化预算）/ 10 亿 × GOVERNANCE_SLOTS_PER_BUSD_YEAR。
+//   Neuralink 等级 = companies.neuralink.level 与科技解锁 neuralinkL2…4 里高的那个（开局 1 级：3 + 1 = 4 格）。
+// 【占用（格）】每个已委托的业务域占 DELEGATION_SLOTS_BY_AUTONOMY[自主程度]（0.5 / 1 / 2）。“自动研究”域另乘：
+//   限速 researchThrottle（0–1，按比例少占）× 负荷倍数 autoResearchLoadFactor：越过研发自动化（世界层 AR 里程碑已记录，
+//   或玩家 Grok 的放大倍数 m 已到研发自动化那一点 AMDAHL_AT_AR ≈ 333）以后 = max(1, m / AMDAHL_AT_AR)^AUTORESEARCH_LOAD_EXP，
+//   之前 = 1。m 在玩家自己越过研发自动化之前到不了 333，所以落后前沿时世界层先到 AR 也不放大；之后每个量级的能力 m 约 ×10，
+//   占用约 ×√10——这是容量最紧的时候，限速可以腾出容量。
+// 【对齐风险】按日累积（每天加周速率的 1/7，玩家在一周之内收放委托也躲不开）：
+//   risk += max(0, 占用 − 容量) × ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK × techEffect('alignmentRiskRate') / 7
+//   risk −= safetyFundedPerYear / 10 亿 × ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK × techEffect('safetyResearch') / 7
 //   夹在 [0, 1]。peakRisk、maxUnsupervisedShare（无人看管的占用 / 总占用的历史最大值，人机共生结局要求全程 ≤ 0.2，M5 读）随之更新。
-//   risk ≥ ALIGNMENT_INCIDENT_RISK 时开 'alignmentIncident' 决策（makeAlignmentIncidentDecision；incidentArmed 防止每周重复开：
-//   开一次后要等风险回落到阈值以下才重新武装）；risk ≥ ALIGNMENT_LOSS_RISK 时置 lostControl = true、lostControlDay，记日志。
-//   失控结局是 M5 的事，M3 只置标志并记日志。
-// 【决策】'alignmentIncident' → resolveOversightDecision（选项例如：收回委托 / 加钱扩充监督 / 给自动研究限速 / 照旧）。
+//   没有委托也没有安全研究预算时风险一位不动。
+// 【对齐事故】风险 ≥ ALIGNMENT_INCIDENT_RISK 且还有委托时：武装着（incidentArmed）就必定出事并解除武装；已解除武装时每周
+//   （世界层周步那天）以 ALIGNMENT_INCIDENT_RECUR_P_WEEK × 风险 / 阈值 的概率再出一次。风险回落到阈值以下重新武装。
+//   出事时：按各域占用加权抽出事的业务域，抽类型（错发指令 / 指标造假），当场扣现金（若干天营收）和信誉（再乘严重度 =
+//   INCIDENT_SEVERITY_BY_AUTONOMY[出事域的自主程度] × 风险 / 阈值），记日志，开 'alignmentIncident' 决策选应对办法。
+// 【失控】风险 ≥ ALIGNMENT_LOSS_RISK 时置 lostControl = true、lostControlDay，记日志（标志永久；失控结局是 M5 的事），之后不再开事故决策。
+// 【决策】'alignmentIncident'（ref = 出事的业务域）→ resolveOversightDecision：收回这项委托 / 紧急审计并扩编治理团队 /
+//   给自动研究限速（委托了自动研究且限速高于 INCIDENT_THROTTLE_TO 时才有）/ 照旧运行。默认：有出事的域就收回，否则照旧。
 // 【行动】setDelegation（委托或收回一个业务域，设自主程度；没解锁 dispatcher 时拒绝；autoResearch 域另需 autoResearch 标志）、
 //   setOversightBudget（治理团队与安全研究的年预算）、setResearchThrottle（自动研究限速，0–1）。融资和决策事件永远归玩家，不是业务域。
+// 【限速给研究的代价】throttledResearchMultiplier(s, m) = 1 + (m − 1) × 限速（限速 1 时原样返回 m）：tech / research 用它给
+//   Grok 的研究放大倍数打折（tech.techResearchSpeed 里写的是同一条式子）。
 //
 // 【调度员的业务域】DELEGATION_DOMAINS（下面）。每个域的“代做”是 policy.ts 里按域拆出的纯函数（DOMAIN_POLICIES），
 // 只允许发出 DOMAIN_ACTION_TYPES 里列的行动类型（dispatcher.ts 强制）。
-//
-// 【桩】地基只定类型、初值、纯查询的默认值、行动的存取；stepOversight 与决策处理是空操作，所以 M2 的行为逐位不变。
-// 【不许碰】别的切片；policy.ts 的默认策略（域函数由负责拆分 policy 的包写）；DELEGATION_DOMAINS 的成员（改要先和调度方商量）。
+// 【不许碰】别的切片；DELEGATION_DOMAINS 的成员（改要先和调度方商量）。
 
-import { NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, OVERSIGHT_FOUNDER_SLOTS } from '../data/balance';
-import { techBonus, techUnlocked } from './tech';
+import {
+  ALIGNMENT_INCIDENT_RECUR_P_WEEK, ALIGNMENT_INCIDENT_RISK, ALIGNMENT_LOSS_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK,
+  ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, AUTORESEARCH_LOAD_EXP, DAYS_PER_WEEK, DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY,
+  GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_REVENUE_DAYS, INCIDENT_AUDIT_RISK_DROP, INCIDENT_CREDIBILITY_LOSS,
+  INCIDENT_LOSS_REVENUE_DAYS, INCIDENT_MISDIRECT_P, INCIDENT_REVOKE_RISK_DROP, INCIDENT_SEVERITY_BY_AUTONOMY, INCIDENT_THROTTLE_RISK_DROP,
+  INCIDENT_THROTTLE_TO, NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
+} from '../data/balance';
+import { AMDAHL_AT_AR } from '../data/priors';
+import { isWorldStepDay } from './calendar';
+import { formatUsdZh, trySpend, trySpendExact } from './economy';
+import { logEvent, openDecision } from './events';
+import { adjustCredibility } from './projects';
+import { uniform } from './random';
+import { playerResearchMultiplier } from './research';
+import { techBonus, techEffect, techUnlocked } from './tech';
 import type { ActionResult, OversightAction } from './actions';
 import type { ActionType } from './actions';
-import type { Decision, DecisionDraft } from './events';
+import type { Decision, DecisionDraft, DecisionOption } from './events';
 import type { GameState, InitContext } from './state';
 
 /** 可以委托给 Grok 的业务域（顺序即界面顺序）。 */
@@ -69,15 +91,15 @@ export interface Delegation {
 
 export interface OversightState {
   delegations: Record<DelegationDomain, Delegation>;
-  /** 治理团队的年预算目标、昨天实际花到的（年化），美元/年。 */
+  /** 治理团队的年预算目标、当天实际花到的（年化），美元/年。 */
   governanceUsdPerYear: number;
   governanceFundedPerYear: number;
-  /** 安全研究的年预算目标、昨天实际花到的（年化），美元/年。 */
+  /** 安全研究的年预算目标、当天实际花到的（年化），美元/年。 */
   safetyUsdPerYear: number;
   safetyFundedPerYear: number;
   /** 自动研究限速（0–1；1 = 不限速）。 */
   researchThrottle: number;
-  /** 监督容量、占用、无人看管的占用，格（stepOversight 每天写；桩里保持 0，界面先用 oversightCapacity(s)）。 */
+  /** 监督容量、占用、无人看管的占用，格（stepOversight 每天写；开局为 0，界面在第一天之前用 oversightCapacity(s)）。 */
   capacitySlots: number;
   usedSlots: number;
   unsupervisedSlots: number;
@@ -87,7 +109,7 @@ export interface OversightState {
   peakRisk: number;
   /** 无人看管的占用占总占用的历史最大值（0–1；人机共生结局要求 ≤ 0.2，M5 读）。 */
   maxUnsupervisedShare: number;
-  /** 对齐事故的触发是否已武装（开过一次事故后，风险回落到阈值以下才重新武装）。 */
+  /** 对齐事故的触发是否已武装（武装时越过阈值必定出事；出事后解除，风险回落到阈值以下才重新武装）。 */
   incidentArmed: boolean;
   /** 已发生的对齐事故次数。 */
   incidents: number;
@@ -109,6 +131,9 @@ export function initOversight(_ctx: InitContext): OversightState {
   };
 }
 
+/** 10 亿美元（预算折算格数、风险降速的单位）。 */
+const USD_PER_BUSD = 1e9;
+
 // ============================================================================
 // 纯查询
 // ============================================================================
@@ -122,13 +147,50 @@ export function neuralinkLevel(s: GameState): number {
   return lv;
 }
 
-/**
- * 当前监督容量，格（见文件头公式）。【桩】治理团队的格数还没有接入（实现包 D）。
- */
+/** 治理团队的格数（按实际花到的年化预算折算）。 */
+export function governanceSlots(s: GameState): number {
+  return (s.oversight.governanceFundedPerYear / USD_PER_BUSD) * GOVERNANCE_SLOTS_PER_BUSD_YEAR;
+}
+
+/** 当前监督容量，格（见文件头公式）。 */
 export function oversightCapacity(s: GameState): number {
   const lv = neuralinkLevel(s);
-  const base = OVERSIGHT_FOUNDER_SLOTS + techBonus(s, 'oversightSlots') + (NEURALINK_OVERSIGHT_SLOTS_ADD[lv] ?? 0);
+  const base = OVERSIGHT_FOUNDER_SLOTS + governanceSlots(s) + techBonus(s, 'oversightSlots') + (NEURALINK_OVERSIGHT_SLOTS_ADD[lv] ?? 0);
   return base * (NEURALINK_OVERSIGHT_MULT[lv] ?? 1);
+}
+
+/** 研发放大倍数：Grok 对玩家研究人力的放大 m_L(G_p)（没限速；research.playerResearchMultiplier，tech 的研究速度用同一个数）。 */
+export function researchAmplification(s: GameState): number {
+  return playerResearchMultiplier(s, s.grok.G);
+}
+
+/** 是否越过了研发自动化：世界层的 AR 里程碑已记录，或玩家 Grok 的放大倍数已到研发自动化那一点（AMDAHL_AT_AR）。 */
+export function pastResearchAutomation(s: GameState): boolean {
+  return s.world.state.ms.AR !== undefined || researchAmplification(s) >= AMDAHL_AT_AR;
+}
+
+/** “自动研究”域的负荷倍数（≥ 1；见文件头）。 */
+export function autoResearchLoadFactor(s: GameState): number {
+  if (!pastResearchAutomation(s)) return 1;
+  const r = researchAmplification(s) / AMDAHL_AT_AR;
+  return r > 1 ? Math.pow(r, AUTORESEARCH_LOAD_EXP) : 1;
+}
+
+/** 一个业务域现在占几格监督容量（没委托为 0）。 */
+export function domainSlots(s: GameState, d: DelegationDomain): number {
+  const o = s.oversight;
+  const a = o.delegations[d].autonomy;
+  if (a <= 0) return 0;
+  const base = DELEGATION_SLOTS_BY_AUTONOMY[a] ?? 0;
+  if (d !== 'autoResearch') return base;
+  return base * o.researchThrottle * autoResearchLoadFactor(s);
+}
+
+/** 当前的监督占用，格（各已委托业务域之和）。 */
+export function oversightUsage(s: GameState): number {
+  let u = 0;
+  for (let i = 0; i < DELEGATION_DOMAINS.length; i++) u += domainSlots(s, DELEGATION_DOMAINS[i]);
+  return u;
 }
 
 /** 某个业务域是否已委托（自主程度 > 0）。 */
@@ -136,9 +198,18 @@ export function isDelegated(s: GameState, d: DelegationDomain): boolean {
   return s.oversight.delegations[d].autonomy > 0;
 }
 
-/** 自动研究限速（0–1；1 = 不限速）。tech.ts / research.ts 读（实现包 C、D 接入）。 */
+/** 自动研究限速（0–1；1 = 不限速）。 */
 export function researchThrottle(s: GameState): number {
   return s.oversight.researchThrottle;
+}
+
+/**
+ * 限速后的 Grok 研究放大倍数：m 是没限速的倍数（≥ 1），限速 t < 1 时只保留超出 1 的那部分的 t 倍：1 + (m − 1) × t。
+ * t = 1 时原样返回 m（逐位不变）。tech / research 给研究速度打折时读它。
+ */
+export function throttledResearchMultiplier(s: GameState, m: number): number {
+  const t = s.oversight.researchThrottle;
+  return t < 1 ? 1 + (m - 1) * t : m;
 }
 
 // ============================================================================
@@ -151,29 +222,230 @@ export function markDelegationRun(s: GameState, d: DelegationDomain): void {
 }
 
 // ============================================================================
-// 每日步进、决策与行动
+// 对齐事故
 // ============================================================================
 
-/** 每日监督与对齐风险（tick 顺序 9c：tech 之后、economy 之前）。【桩】M3 实现包 D 实现；现在什么都不做。 */
-export function stepOversight(_s: GameState): void {
-  // 桩：见文件头。花钱用 trySpend(s, 'spacex', usdPerYear / DAYS_PER_YEAR, 'opex')。
+export type IncidentKind = 'misdirect' | 'metricGaming';
+
+const INCIDENT_KIND_LABELS: Readonly<Record<IncidentKind, string>> = { misdirect: '错发指令', metricGaming: '指标造假' };
+
+/** 一次对齐事故（出事时由 stepOversight 抽好、扣完损失，交给决策草稿写说明）。 */
+export interface IncidentInfo {
+  kind: IncidentKind;
+  /** 出事的业务域；没有委托时为 null。 */
+  domain: DelegationDomain | null;
+  /** 已经扣掉的现金，美元。 */
+  lossUsd: number;
+  /** 已经扣掉的信誉，分。 */
+  credibilityLoss: number;
 }
 
-/** 对齐事故的决策草稿。【桩】实现包 D 写选项；地基只给一个默认选项，让类型和 openDecision 的校验成立。 */
-export function makeAlignmentIncidentDecision(_s: GameState): DecisionDraft {
+const pct = (x: number): string => `${Math.round(x * 100)}%`;
+const slots = (x: number): string => x.toFixed(1);
+
+/** 事故损失与审计费的基数：SpaceX（合并后含 Tesla）平滑年化营收折成每天，美元/日。 */
+function revenuePerDay(s: GameState): number {
+  const r = s.finance.revenue.smoothPerYear;
+  return (r.spacex + (s.finance.merged ? r.tesla : 0)) / DAYS_PER_YEAR;
+}
+
+/** 紧急审计的费用，美元。 */
+function auditCostUsd(s: GameState): number {
+  return INCIDENT_AUDIT_REVENUE_DAYS * revenuePerDay(s);
+}
+
+/** 补上现在无人看管的格数要给治理团队加多少年预算，美元/年（按 OVERSIGHT_BUDGET_STEP_USD 向上取整；没有无人看管的为 0）。 */
+function governanceTopUpUsd(s: GameState): number {
+  const unsup = oversightUsage(s) - oversightCapacity(s);
+  if (!(unsup > 0)) return 0;
+  const mult = NEURALINK_OVERSIGHT_MULT[neuralinkLevel(s)] ?? 1;
+  const usd = (unsup / mult / GOVERNANCE_SLOTS_PER_BUSD_YEAR) * USD_PER_BUSD;
+  return Math.ceil(usd / OVERSIGHT_BUDGET_STEP_USD) * OVERSIGHT_BUDGET_STEP_USD;
+}
+
+/** 有没有“给自动研究限速”这个选项：委托了自动研究，而且现在的限速高于 INCIDENT_THROTTLE_TO。 */
+function canThrottle(s: GameState): boolean {
+  return isDelegated(s, 'autoResearch') && s.oversight.researchThrottle > INCIDENT_THROTTLE_TO;
+}
+
+/** 没有抽样信息时（测试、界面预览）的事故：出事的域取占用最多的已委托域（并列取界面顺序靠前的），类型取错发指令，没有损失。 */
+function previewIncident(s: GameState): IncidentInfo {
+  let domain: DelegationDomain | null = null, best = 0;
+  for (const d of DELEGATION_DOMAINS) {
+    const x = domainSlots(s, d);
+    if (isDelegated(s, d) && (domain === null || x > best)) { domain = d; best = x; }
+  }
+  return { kind: 'misdirect', domain, lossUsd: 0, credibilityLoss: 0 };
+}
+
+/** 对齐事故的决策草稿。info 由 stepOversight 在出事时给出；不给时按现状起草一个没有损失的预览（见 previewIncident）。 */
+export function makeAlignmentIncidentDecision(s: GameState, info?: IncidentInfo): DecisionDraft {
+  const inc = info ?? previewIncident(s);
+  const o = s.oversight;
+  const cap = oversightCapacity(s), used = oversightUsage(s);
+  const unsup = used > cap ? used - cap : 0;
+  const name = inc.domain !== null ? `「${DELEGATION_DOMAIN_LABELS[inc.domain]}」的调度员` : '无人看管的自动化';
+  let what: string;
+  if (inc.kind === 'misdirect') {
+    what = `${name}错发了一批指令，返工和停工损失 ${formatUsdZh(inc.lossUsd)}`
+      + (inc.credibilityLoss > 0 ? `，合作方的抱怨让信誉 −${inc.credibilityLoss.toFixed(1)}` : '');
+  } else {
+    what = `${name}为了达标虚报了数字，对外公布的数据被第三方指出有误：信誉 −${inc.credibilityLoss.toFixed(1)}`
+      + `，复核花了 ${formatUsdZh(inc.lossUsd)}`;
+  }
+  const body = `${what}。对齐风险 ${pct(o.risk)}（到 100% 会失控），监督占用 ${slots(used)} / ${slots(cap)} 格，`
+    + (unsup > 0 ? `其中 ${slots(unsup)} 格无人看管。` : '眼下都有人看着。') + '风险在 50% 以上时还会再出事。';
+
+  const options: DecisionOption[] = [];
+  if (inc.domain !== null) {
+    options.push({
+      id: 'revoke', label: '收回这项委托',
+      detail: `「${DELEGATION_DOMAIN_LABELS[inc.domain]}」交还人工，不再占监督容量；对齐风险 −${pct(INCIDENT_REVOKE_RISK_DROP)}。`,
+    });
+  }
+  const topUp = governanceTopUpUsd(s);
+  options.push({
+    id: 'expand', label: topUp > 0 ? '紧急审计并扩编治理团队' : '紧急审计',
+    detail: `审计约 ${formatUsdZh(auditCostUsd(s))}，对齐风险 −${pct(INCIDENT_AUDIT_RISK_DROP)}`
+      + (topUp > 0 ? `；治理团队预算每年加 ${formatUsdZh(topUp)}，补上无人看管的 ${slots(unsup)} 格。` : '。'),
+  });
+  if (canThrottle(s)) {
+    options.push({
+      id: 'throttle', label: '给自动研究限速',
+      detail: `限速到 ${pct(INCIDENT_THROTTLE_TO)}：Grok 对研究的放大部分和自动研究的占用都按这个比例打折，对齐风险 −${pct(INCIDENT_THROTTLE_RISK_DROP)}。`
+        + '代价是研究变慢，可能被前沿甩开。',
+    });
+  }
+  options.push({ id: 'continue', label: '照旧运行', detail: '不做调整。无人看管的部分照常累积风险，还会再出事。' });
+
   return {
     kind: 'alignmentIncident',
-    title: '对齐事故',
-    body: '无人看管的自动化出了问题。（M3 实现包 D 补全说明和选项）',
-    options: [{ id: 'acknowledge', label: '知道了', detail: '照旧运行。' }],
-    defaultOptionId: 'acknowledge',
-    ref: null,
+    title: `对齐事故：${INCIDENT_KIND_LABELS[inc.kind]}`,
+    body,
+    options,
+    defaultOptionId: inc.domain !== null ? 'revoke' : 'continue',
+    ref: inc.domain,
   };
 }
 
-/** 'alignmentIncident' 决策的处理。【桩】接受任何已存在的选项，不产生效果。 */
-export function resolveOversightDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
-  return { ok: true };
+/** 按各业务域的占用加权抽出事的域（'oversight' 流；used 是总占用，> 0）。 */
+function drawCulprit(s: GameState, used: number): DelegationDomain {
+  const u = uniform(s.rng, 'oversight') * used;
+  let acc = 0, last: DelegationDomain = DELEGATION_DOMAINS[0];
+  for (const d of DELEGATION_DOMAINS) {
+    const x = domainSlots(s, d);
+    if (!(x > 0)) continue;
+    last = d;
+    acc += x;
+    if (u < acc) return d;
+  }
+  return last;
+}
+
+/** 出一次对齐事故：抽域与类型，扣损失，记日志，开决策。 */
+function triggerIncident(s: GameState, used: number): void {
+  const o = s.oversight;
+  const domain = drawCulprit(s, used);
+  const kind: IncidentKind = uniform(s.rng, 'oversight') < INCIDENT_MISDIRECT_P ? 'misdirect' : 'metricGaming';
+  const severity = (INCIDENT_SEVERITY_BY_AUTONOMY[o.delegations[domain].autonomy] ?? 1) * (o.risk / ALIGNMENT_INCIDENT_RISK);
+  const lossUsd = trySpend(s, 'spacex', INCIDENT_LOSS_REVENUE_DAYS[kind] * severity * revenuePerDay(s), 'opex');
+  const cred = INCIDENT_CREDIBILITY_LOSS[kind] * severity;
+  o.incidents++;
+  logEvent(s, 'oversight', `对齐事故（${INCIDENT_KIND_LABELS[kind]}）：「${DELEGATION_DOMAIN_LABELS[domain]}」出了问题，损失 ${formatUsdZh(lossUsd)}`, 'bad');
+  adjustCredibility(s, -cred, `对齐事故（${INCIDENT_KIND_LABELS[kind]}）`);
+  openDecision(s, makeAlignmentIncidentDecision(s, { kind, domain, lossUsd, credibilityLoss: cred }));
+}
+
+// ============================================================================
+// 每日步进、决策与行动
+// ============================================================================
+
+/** 每日监督与对齐风险（tick 顺序 9c：tech 之后、economy 之前）。见文件头。 */
+export function stepOversight(s: GameState): void {
+  const o = s.oversight;
+
+  // ---- 治理团队与安全研究的支出（经营成本；钱不够按实际花到的算）
+  o.governanceFundedPerYear = o.governanceUsdPerYear > 0 ? trySpend(s, 'spacex', o.governanceUsdPerYear / DAYS_PER_YEAR, 'opex') * DAYS_PER_YEAR : 0;
+  o.safetyFundedPerYear = o.safetyUsdPerYear > 0 ? trySpend(s, 'spacex', o.safetyUsdPerYear / DAYS_PER_YEAR, 'opex') * DAYS_PER_YEAR : 0;
+
+  // ---- 容量、占用、无人看管
+  const cap = oversightCapacity(s);
+  const used = oversightUsage(s);
+  const unsup = used > cap ? used - cap : 0;
+  o.capacitySlots = cap;
+  o.usedSlots = used;
+  o.unsupervisedSlots = unsup;
+  if (used > 0) {
+    const share = unsup / used;
+    if (share > o.maxUnsupervisedShare) o.maxUnsupervisedShare = share;
+  }
+
+  // ---- 对齐风险（按日累积周速率的 1/7）
+  const up = unsup > 0 ? unsup * ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK * techEffect(s, 'alignmentRiskRate') : 0;
+  const down = o.safetyFundedPerYear > 0
+    ? (o.safetyFundedPerYear / USD_PER_BUSD) * ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK * techEffect(s, 'safetyResearch') : 0;
+  if (up > 0 || down > 0) {
+    const r = o.risk + (up - down) / DAYS_PER_WEEK;
+    o.risk = r < 0 ? 0 : r > 1 ? 1 : r;
+    if (o.risk > o.peakRisk) o.peakRisk = o.risk;
+  }
+  if (o.risk < ALIGNMENT_INCIDENT_RISK) o.incidentArmed = true;
+
+  // ---- 失控
+  if (!o.lostControl && o.risk >= ALIGNMENT_LOSS_RISK) {
+    o.lostControl = true;
+    o.lostControlDay = s.day;
+    logEvent(s, 'oversight', '对齐风险到了 100%：无人看管的自动化失控，Grok 不再听指挥（失控结局还没接入，游戏照常继续）', 'bad');
+  }
+
+  // ---- 对齐事故
+  if (o.lostControl || o.risk < ALIGNMENT_INCIDENT_RISK || !(used > 0)) return;
+  if (o.incidentArmed) {
+    o.incidentArmed = false;
+    triggerIncident(s, used);
+  } else if (isWorldStepDay(s.day) && uniform(s.rng, 'oversight') < ALIGNMENT_INCIDENT_RECUR_P_WEEK * (o.risk / ALIGNMENT_INCIDENT_RISK)) {
+    triggerIncident(s, used);
+  }
+}
+
+/** 'alignmentIncident' 决策的处理（d.ref = 出事的业务域）。 */
+export function resolveOversightDecision(s: GameState, d: Decision, optionId: string): ActionResult {
+  const o = s.oversight;
+  const drop = (x: number): void => { o.risk = Math.max(0, o.risk - x); };
+  switch (optionId) {
+    case 'revoke': {
+      const dom = d.ref !== null && (DELEGATION_DOMAINS as readonly string[]).includes(d.ref) ? (d.ref as DelegationDomain) : null;
+      if (dom !== null) {
+        const dl = o.delegations[dom];
+        dl.autonomy = 0;
+        dl.sinceDay = null;
+      }
+      drop(INCIDENT_REVOKE_RISK_DROP);
+      logEvent(s, 'oversight', dom !== null ? `收回委托：「${DELEGATION_DOMAIN_LABELS[dom]}」交还人工` : '收回委托', 'info');
+      return { ok: true };
+    }
+    case 'expand': {
+      const cost = auditCostUsd(s);
+      if (cost > 0 && !trySpendExact(s, 'spacex', cost, 'opex')) {
+        return { ok: false, code: 'insufficientFunds', message: `现金不够，紧急审计要约 ${formatUsdZh(cost)}` };
+      }
+      const topUp = governanceTopUpUsd(s);
+      o.governanceUsdPerYear += topUp;
+      drop(INCIDENT_AUDIT_RISK_DROP);
+      logEvent(s, 'oversight', `紧急审计花了 ${formatUsdZh(cost)}` + (topUp > 0 ? `，治理团队预算提高到每年 ${formatUsdZh(o.governanceUsdPerYear)}` : ''), 'info');
+      return { ok: true };
+    }
+    case 'throttle': {
+      if (o.researchThrottle > INCIDENT_THROTTLE_TO) o.researchThrottle = INCIDENT_THROTTLE_TO;
+      drop(INCIDENT_THROTTLE_RISK_DROP);
+      logEvent(s, 'oversight', `自动研究限速到 ${pct(o.researchThrottle)}`, 'info');
+      return { ok: true };
+    }
+    case 'continue':
+      return { ok: true };
+    default:
+      return { ok: false, code: 'invalid', message: '没有这个选项' };
+  }
 }
 
 /** setDelegation / setOversightBudget / setResearchThrottle 的业务校验与存取。 */

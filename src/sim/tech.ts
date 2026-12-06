@@ -30,12 +30,17 @@
 // 【行动】setResearchQueue（actions.ts 形状校验；本文件 handleTechAction 做业务校验：节点存在、没锁定、没完成、不重复、不超过 TECH_QUEUE_MAX）。
 // 【不许碰】别的切片；花钱（研究支出归 research.ts）；data/tech.ts 的类型（可以加节点，改类型要先和调度方商量）。
 
-import { TECH_USD_PER_RESEARCHER_YEAR } from '../data/balance';
+import { DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX } from '../data/balance';
+import { START } from '../data/start2027';
 import {
-  TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES,
+  TECH_BONUS_KEYS, TECH_BRANCH_LABELS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES,
   type TechBonusKey, type TechEffectKey, type TechFlag, type TechNodeDef,
 } from '../data/tech';
 import type { ActionResult, TechAction } from './actions';
+import { logEvent, regulatorySlowdownFactor } from './events';
+import { researchThrottle } from './oversight';
+import { hasCompleted } from './projects';
+import { playerResearchMultiplier } from './research';
 import type { GameState, InitContext } from './state';
 
 export interface TechState {
@@ -111,7 +116,7 @@ export function techNode(id: string): TechNodeDef | undefined {
 
 /** 研发人力（人年/年）由研究支出（美元/年）折算。 */
 export function researchLaborFromSpend(usdPerYear: number): number {
-  return usdPerYear / TECH_USD_PER_RESEARCHER_YEAR;
+  return usdPerYear / START.engineering.researcherCostPerYear.value;
 }
 
 // ============================================================================
@@ -138,9 +143,73 @@ export function recomputeTechEffects(s: GameState): void {
 // 每日步进与行动
 // ============================================================================
 
-/** 每日科技树（tick 顺序 9b）。【桩】M3 实现包 C 实现；现在什么都不做。 */
-export function stepTech(_s: GameState): void {
-  // 桩：见文件头「要实现的」。
+/** 起点研发人力，人年/年（起点研究支出 ÷ 人均成本）。研究速度按它归一：起点、没有 AI 放大时速度 ≈ 起点研发人力。 */
+function startLabor(): number {
+  return GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value;
+}
+
+/**
+ * 研究速度，有效人年/年 = L0 × (L/L0)^α_L × X^α_X × m。L 是研发人力，L0 起点研发人力，X = 平滑训练算力 ÷ 起点训练算力
+ * （实验算力），m 是 Grok 对研究的放大倍数（与 research.ts 同一条式子，按玩家自己的 G 取值）。
+ * 自动研究限速（oversight.researchThrottle < 1）时放大部分按比例封顶：m' = 1 + (m − 1) × 限速。
+ */
+export function techResearchSpeed(s: GameState, laborPerYear: number): number {
+  if (!(laborPerYear > 0)) return 0;
+  const g = s.grok, p = s.world.params;
+  const L0 = startLabor();
+  const x = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? g.trainFlopsSmooth / g.Cp0Flops : 1;
+  let m = playerResearchMultiplier(s, g.G);
+  const th = researchThrottle(s);
+  if (th < 1) m = 1 + (m - 1) * th;
+  return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * m * regulatorySlowdownFactor(s);
+}
+
+/** 节点现在能不能研究（前置都完成、没锁定、研究承载、阶段够、没做完）。 */
+export function techResearchable(s: GameState, n: TechNodeDef): boolean {
+  if (n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current) return false;
+  if (s.tech.done.includes(n.id)) return false;
+  return n.prereqs.every((p) => s.tech.done.includes(p));
+}
+
+function completeNode(s: GameState, n: TechNodeDef, silent: boolean): void {
+  const t = s.tech;
+  t.done.push(n.id);
+  t.doneDay[n.id] = s.day;
+  delete t.progress[n.id];
+  const q = t.queue.indexOf(n.id);
+  if (q >= 0) t.queue.splice(q, 1);
+  recomputeTechEffects(s);
+  if (!silent) logEvent(s, 'tech', `科技完成：${TECH_BRANCH_LABELS[n.branch]}“${n.label}”`, 'good');
+}
+
+/** 每日科技树（tick 顺序 9b）。 */
+export function stepTech(s: GameState): void {
+  const t = s.tech;
+  // 由项目承载的节点：项目完工即完成（开局第一天已完成的静默登记）
+  for (const n of TECH_NODES) {
+    if (n.carrier.kind !== 'project' || t.done.includes(n.id)) continue;
+    if (!n.prereqs.every((p) => t.done.includes(p))) continue;
+    if (hasCompleted(s, n.carrier.template)) completeNode(s, n, s.day <= 0);
+  }
+
+  t.laborPersonYearsPerYear = researchLaborFromSpend(s.grok.researchFundedPerYear);
+  t.speedPerYear = techResearchSpeed(s, t.laborPersonYearsPerYear);
+
+  // 把今天的研究量分给队列里第一个可研究的节点；做完有余量就接着给下一个
+  let budget = t.speedPerYear / DAYS_PER_YEAR;
+  if (!(budget > 0)) return;
+  for (let guard = 0; guard < TECH_QUEUE_MAX + 1 && budget > 0; guard++) {
+    let target: TechNodeDef | undefined;
+    for (const id of t.queue) {
+      const n = techNode(id);
+      if (n && techResearchable(s, n)) { target = n; break; }
+    }
+    if (!target) return;
+    const have = t.progress[target.id] ?? 0;
+    const need = target.workPersonYears - have;
+    if (budget >= need) { budget -= need; completeNode(s, target, false); }
+    else { t.progress[target.id] = have + budget; return; }
+  }
 }
 
 /** setResearchQueue：业务校验后替换队列。 */

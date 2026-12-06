@@ -25,6 +25,7 @@ import {
 import { gapMonths, gapOOM } from './research';
 import { LAST_JUDGED_PHASE, MAX_PHASE, PHASE_LABELS, phaseThresholds, type ThresholdItem } from './phases';
 import { currentSatTech, manifestKg, satSpec, specBinding, specEffectiveW } from './orbital';
+import { techEffect } from './tech';
 import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
 import {
   padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
@@ -723,8 +724,9 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
   const satKg = starlinkSatelliteMassKg();
   const satsPerFlight = satKg > 0 ? st.payloadKg / satKg : 0;
   const sl = s.companies.starlink;
-  const capNow = starlinkCapacityBps(sl);
-  const capAfter = starlinkCapacityBps({ v3Satellites: sl.v3Satellites + satsPerFlight });
+  const capEff = techEffect(s, 'starlinkCapacity');   // 科技（激光链路等）对网络容量的倍数，与 companies.stepCompanies 一致
+  const capNow = starlinkCapacityBps(sl) * capEff;
+  const capAfter = starlinkCapacityBps({ v3Satellites: sl.v3Satellites + satsPerFlight }) * capEff;
   const subsCapPerFlight = (capAfter - capNow) * starlinkGrowthParams().k;
   const waitingCount = s.orbital.manifest.reduce((a, m) => a + m.count, 0);
   return {

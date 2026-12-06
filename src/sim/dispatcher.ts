@@ -2,19 +2,21 @@
 // M3 实现包 D。
 //
 // 【它做什么】stepDayInPlace 在 stepEvents 之前调用 stepDispatcher(s)：对每个已委托（oversight.delegations[d].autonomy > 0）、
-// 而且今天到了询问日（s.day % DISPATCHER_INTERVAL_DAYS === 0）的业务域 d，调 policy.ts 的 DOMAIN_POLICIES[d](s) 拿到行动，
-// 只保留 oversight.DOMAIN_ACTION_TYPES[d] 里列的行动类型，逐个 applyAction；被拒绝的行动忽略（和 tick.advance 对日常操作的处理一样），
-// 然后 oversight.markDelegationRun(s, d)。域按 DELEGATION_DOMAINS 的顺序处理。
+// 而且今天到了询问日（s.day % DISPATCHER_INTERVAL_DAYS === 0，与默认策略的询问日相同）的业务域 d，调 policy.ts 的
+// DOMAIN_POLICIES[d](s) 拿到行动，只保留 oversight.DOMAIN_ACTION_TYPES[d] 里列的行动类型，逐个 applyAction；被拒绝的行动忽略
+// （和 tick.advance 对日常操作的处理一样），然后 oversight.markDelegationRun(s, d)。域按 DELEGATION_DOMAINS 的顺序处理，
+// 每个域在前一个域的行动生效之后的状态上计算——等价于玩家在这一天开始时按同样的顺序手动执行这些域的日常操作。
+// 默认策略（自动玩家）跳过已委托的域，所以同一件事不会做两遍。
 //
 // 【为什么放在步进里】这一步是确定性的（策略是纯函数、行动的结果只取决于状态），所以：
 // - 离线推进、在线游戏、重放走的是同一个 stepDayInPlace，结果逐位相同；
 // - 调度员发出的行动不进回放日志（ActionLogEntry）：重放时第 0 步会再算一遍、得到同样的行动。界面和自动玩家的日志只记玩家自己的行动。
-// - 自主程度（1–3）只影响监督容量的占用和事故后果（oversight.ts），不影响这里做不做；“建议后执行”在 M3 也直接执行（设计决定，见报告）。
+// - 自主程度（1–3）只影响监督容量的占用和事故后果（oversight.ts），不影响这里做不做；“建议后执行”在 M3 也直接执行（设计决定）。
 //
 // 【所有权】不拥有切片。读 oversight.delegations；写只通过 applyAction（各模块的行动处理）和 oversight.markDelegationRun。
 // 决策事件和融资永远归玩家：DOMAIN_ACTION_TYPES 里没有 answerDecision、answerForecast、融资与关联交易，这里会把它们丢掉。
-// 【桩】没有任何域被委托时（开局、M2 存档）什么都不做——对每个域只读一次 autonomy，不分配内存。
-// 【不许碰】policy.ts 的域函数（由拆分 policy 的包写）；tick.ts 的顺序表。
+// 没有任何域被委托时（开局、M2 存档）什么都不做——对每个域只读一次 autonomy，不分配内存。
+// 【不许碰】tick.ts 的顺序表。
 
 import { DISPATCHER_INTERVAL_DAYS } from '../data/balance';
 import { applyAction } from './actions';

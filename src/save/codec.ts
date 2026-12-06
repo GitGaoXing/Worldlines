@@ -109,11 +109,14 @@ function migrate3to4(o: Json): Json {
   };
   const ctx: InitContext = { rng: rng as unknown as RngStreams, params, reading };
   const { tree: _tree, ...grok } = o.grok as Json;
+  // 事件切片在第 4 版加了监管裁决的三个量（实现包 E）
+  const events = { ...(o.events as Json), regShiftYears: 0, regBonus: 0, govSeenT: null };
   return {
     ...o,
     rng,
     world: { ...world, reading },
     grok,
+    events,
     markets: initMarkets(ctx),
     tech: initTech(ctx),
     oversight: initOversight(ctx),

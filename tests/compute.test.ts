@@ -6,6 +6,7 @@ import {
   activeLeasedW, leaseRaiseTerms, leaseRevenueStartPerYear, makeLeaseExpiryDecision, resolveComputeDecision,
   serveRevenueStartPerYear, spotBaseUsdPerWYear, stepCompute, summarizeCompute,
 } from '../src/sim/compute';
+import { stepMarkets } from '../src/sim/markets';
 import { applyAction } from '../src/sim/actions';
 import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
@@ -21,7 +22,7 @@ function asDecision(s: GameState, id: string): Decision {
 }
 
 describe('第 0 天的收入对上 START', () => {
-  it('租金年化 260.4 亿、Grok 服务年化 130.9 亿（都由 START 推出）', () => {
+  it('租金年化 260.4 亿、Grok 服务年化 130.9 亿（都由 START 推出；服务收入 M3 起由 markets 记账）', () => {
     const s = fresh();
     const X = START.spacex;
     expect(leaseRevenueStartPerYear()).toBeCloseTo((X.leaseAnthropicPerMonth.value + X.leaseGooglePerMonth.value) * 12, 0);
@@ -30,6 +31,8 @@ describe('第 0 天的收入对上 START', () => {
     const l0 = s.finance.books.today.lease, g0 = s.finance.books.today.grokServe;
     stepCompute(s);
     expect((s.finance.books.today.lease - l0) * DAYS_PER_YEAR / leaseRevenueStartPerYear()).toBeCloseTo(1, 9);
+    expect(s.finance.books.today.grokServe).toBe(g0); // compute 不再记服务收入
+    stepMarkets(s);
     expect((s.finance.books.today.grokServe - g0) * DAYS_PER_YEAR / serveRevenueStartPerYear()).toBeCloseTo(1, 9);
     expect(s.compute.serve.revenuePerYear).toBeLessThan(s.compute.serve.marketCapPerYear);
   });
@@ -55,27 +58,27 @@ describe('分配与现货', () => {
     expect(m.trainW).toBeGreaterThan(0);
   });
 
-  it('服务算力越多收入越高，但不超过市场上限', () => {
+  it('服务算力越多收入越高，但不超过市场上限（服务收入由 markets 算）', () => {
     const s = fresh();
     applyAction(s, { type: 'setComputeAllocation', lease: 0, serve: 1, train: 0 });
-    stepCompute(s);
+    stepCompute(s); stepMarkets(s);
     const r1 = s.compute.serve.revenuePerYear;
     expect(r1).toBeGreaterThan(serveRevenueStartPerYear());
     expect(r1).toBeLessThanOrEqual(s.compute.serve.marketCapPerYear);
     // 地面算力翻十倍：撞上市场上限
     s.ground.sites[0].chipW *= 10; s.ground.sites[0].gridW *= 10; s.ground.sites[0].capacityW *= 10;
     s.ground.metrics.effectiveW *= 10; s.ground.metrics.flops *= 10;
-    stepCompute(s);
+    stepCompute(s); stepMarkets(s);
     expect(s.compute.serve.revenuePerYear).toBe(s.compute.serve.marketCapPerYear);
   });
 
-  it('落后越多价格越低：已发布版本再落后 1 个量级，服务收入乘价格系数', () => {
+  it('落后越多价格越低：已发布版本再落后 1 个量级，服务能力（每 FLOP 的价格）乘价格系数；收入的变化见 markets.test', () => {
     const s = fresh();
-    stepCompute(s);
-    const r0 = s.compute.serve.revenuePerYear;
+    stepCompute(s); stepMarkets(s);
+    const c0 = s.compute.serve.capacityPerYear;
     s.grok.Grel -= 1;
-    stepCompute(s);
-    expect(s.compute.serve.revenuePerYear / r0).toBeCloseTo(PRICE_FACTOR_PER_OOM_BEHIND, 9);
+    stepCompute(s); stepMarkets(s);
+    expect(s.compute.serve.capacityPerYear / c0).toBeCloseTo(PRICE_FACTOR_PER_OOM_BEHIND, 9);
   });
 
   it('算力掉到合同功率以下：按比例少交付、少收租金，并记日志', () => {

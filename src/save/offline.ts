@@ -16,13 +16,64 @@
 // （读档时用存档里的保存时刻和现在的时刻算 elapsedMs——墙钟只在界面层读，不进 src/sim、不进本文件）。
 // 【不许碰】tick.ts 的步进顺序；不要为离线写第二套方程（硬规则 3）。
 
-import { BASE_DAYS_PER_MINUTE, OFFLINE_MAX_DAYS, OFFLINE_MIN_MS, OFFLINE_SPEED_MULTIPLIER } from '../data/balance';
+import { BASE_DAYS_PER_MINUTE, OFFLINE_MAX_DAYS, OFFLINE_MIN_MS, OFFLINE_REPORT_LOG_CAP, OFFLINE_SPEED_MULTIPLIER } from '../data/balance';
 import { advance, type StepContext, type StopReason } from '../sim/tick';
 import { totalCash } from '../sim/economy';
 import type { LogEntry } from '../sim/events';
 import type { GameState } from '../sim/state';
 
 const MS_PER_MINUTE = 60_000;
+
+/**
+ * 离线推进的上限，游戏日。现在所有阶段都是日历 3 个月（OFFLINE_MAX_DAYS）；阶段四以后放宽的接口留在这里（M5 定放宽到多少，
+ * 改这个函数，调用方不用动）。
+ */
+export function offlineMaxDays(_s: Readonly<GameState>): number {
+  return OFFLINE_MAX_DAYS;
+}
+
+/** 日志里“值得在报告里单独列出”的来源：世界线事件、监管、里程碑、阶段、信誉。 */
+const HIGHLIGHT_KINDS: readonly string[] = ['world', 'regulatory', 'worldMilestone', 'phase', 'credibility'];
+
+/** 状态里几个关键数的快照（离线前后各取一次，报告里放前后差）。 */
+interface Snapshot {
+  cash: number; credibility: number; groundPowerW: number; orbitalEffectiveW: number; flights: number; projectsDone: number; grokG: number;
+}
+
+function snapshot(s: Readonly<GameState>): Snapshot {
+  let done = 0, flights = 0;
+  const vs = s.launch.starship.vehicles;
+  for (let i = 0; i < vs.length; i++) if (vs[i].kind === 'ship') flights += vs[i].flights;
+  const list = s.projects.list;
+  for (let i = 0; i < list.length; i++) if (list[i].status === 'done') done++;
+  return {
+    cash: totalCash(s), credibility: s.projects.credibility, groundPowerW: s.ground.metrics.powerW,
+    orbitalEffectiveW: s.orbital.metrics.effectiveW, flights, projectsDone: done, grokG: s.grok.G,
+  };
+}
+
+/** 报告里的“停在哪个决策”：只放界面要显示的（标题与种类），不放选项。 */
+export interface OfflineStop {
+  id: string;
+  kind: string;
+  title: string;
+}
+
+/** 离线期间关键数的变化（后 − 前）。 */
+export interface OfflineDeltas {
+  cashUsd: number;
+  credibility: number;
+  /** 地面机房实际供电功率的变化，W。 */
+  groundPowerW: number;
+  /** 在轨有效算力功率的变化，W。 */
+  orbitalEffectiveW: number;
+  /** 期间新增的星舰飞行次数（飞船的累计已飞次数之差）。 */
+  flights: number;
+  /** 期间完工的项目数。 */
+  projectsCompleted: number;
+  /** 玩家 Grok 能力指数 G 的变化（量级）。 */
+  grokG: number;
+}
 
 export interface OfflineOptions {
   /** 上限，游戏日（默认 OFFLINE_MAX_DAYS）。 */
@@ -54,6 +105,16 @@ export interface OfflineReport {
   log: LogEntry[];
   /** 回来时待决的决策 id；没有为 null。 */
   pendingDecisionId: string | null;
+  /** 回来时待决的决策摘要；没有为 null。 */
+  stoppedDecision: OfflineStop | null;
+  /** 本次用的日历上限，游戏日。 */
+  maxDays: number;
+  /** 关键数的变化。 */
+  deltas: OfflineDeltas;
+  /** 日志摘要：世界线事件、监管、里程碑、阶段、信誉和好坏消息优先，最多 OFFLINE_REPORT_LOG_CAP 条，按时间排。 */
+  highlights: LogEntry[];
+  /** 离线期间各来源的日志条数。 */
+  logCounts: Record<string, number>;
 }
 
 /** 现实毫秒 → 游戏日（小数，未取整、未封顶）。 */
@@ -62,38 +123,64 @@ export function offlineDaysFor(elapsedMs: number): number {
   return (elapsedMs / MS_PER_MINUTE) * BASE_DAYS_PER_MINUTE * OFFLINE_SPEED_MULTIPLIER;
 }
 
+function summarizeLog(entries: readonly LogEntry[]): { highlights: LogEntry[]; counts: Record<string, number> } {
+  const counts: Record<string, number> = {};
+  for (const e of entries) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
+  if (entries.length <= OFFLINE_REPORT_LOG_CAP) return { highlights: entries.slice(), counts };
+  const important = (e: LogEntry): boolean => HIGHLIGHT_KINDS.includes(e.kind) || e.tone !== 'info';
+  const picked = new Set<number>();
+  for (let i = entries.length - 1; i >= 0 && picked.size < OFFLINE_REPORT_LOG_CAP; i--) if (important(entries[i])) picked.add(entries[i].seq);
+  for (let i = entries.length - 1; i >= 0 && picked.size < OFFLINE_REPORT_LOG_CAP; i--) picked.add(entries[i].seq);
+  return { highlights: entries.filter((e) => picked.has(e.seq)), counts };
+}
+
 /**
  * 原地离线推进（见文件头）。有待决决策时不推进（stoppedBy = 'decision'，daysStepped = 0）。
- * 【地基】已经是可用的最小实现；离线报告的更多内容由实现包 E 补。
+ * 不给策略：走的就是在线的 tick.advance，所以到下一个决策事件为止的结果与在线逐日跑到同一时刻逐位相同。
  */
 export function advanceOffline(s: GameState, elapsedMs: number, opts: OfflineOptions = {}): OfflineReport {
-  const maxDays = opts.maxDays ?? OFFLINE_MAX_DAYS;
+  const maxDays = opts.maxDays ?? offlineMaxDays(s);
   const owed = offlineDaysFor(elapsedMs);
   const whole = Math.floor(owed);
   const capped = whole > maxDays;
   const requested = capped ? maxDays : whole;
-  const fromDay = s.day, cash0 = totalCash(s), cred0 = s.projects.credibility;
+  const fromDay = s.day, before = snapshot(s);
   const lastSeq = s.events.nextLogSeq - 1;
-  const base = {
-    elapsedMs, daysOwed: owed, daysRequested: requested, capped, fromDay,
+  const base = { elapsedMs, daysOwed: owed, daysRequested: requested, capped, fromDay, maxDays };
+  const pend = (): OfflineStop | null => {
+    const d = s.events.pending;
+    return d === null ? null : { id: d.id, kind: d.kind, title: d.title };
   };
   if (!(elapsedMs >= OFFLINE_MIN_MS) || requested <= 0) {
     return {
       ...base, daysStepped: 0, stoppedBy: 'none', leftoverMs: elapsedMs > 0 ? elapsedMs : 0, toDay: s.day,
-      cashDeltaUsd: 0, credibilityDelta: 0, log: [], pendingDecisionId: s.events.pending?.id ?? null,
+      cashDeltaUsd: 0, credibilityDelta: 0, log: [], pendingDecisionId: s.events.pending?.id ?? null, stoppedDecision: pend(),
+      deltas: { cashUsd: 0, credibility: 0, groundPowerW: 0, orbitalEffectiveW: 0, flights: 0, projectsCompleted: 0, grokG: 0 },
+      highlights: [], logCounts: {},
     };
   }
   const r = advance(s, requested, { ctx: opts.ctx });
+  const after = snapshot(s);
   const leftoverDays = r.stoppedBy === 'days' && !capped ? owed - whole : 0;
+  const log = s.events.log.filter((e) => e.seq > lastSeq);
+  const sum = summarizeLog(log);
   return {
     ...base,
     daysStepped: r.daysStepped,
     stoppedBy: r.stoppedBy,
     leftoverMs: leftoverDays > 0 ? (leftoverDays / (BASE_DAYS_PER_MINUTE * OFFLINE_SPEED_MULTIPLIER)) * MS_PER_MINUTE : 0,
     toDay: s.day,
-    cashDeltaUsd: totalCash(s) - cash0,
-    credibilityDelta: s.projects.credibility - cred0,
-    log: s.events.log.filter((e) => e.seq > lastSeq),
+    cashDeltaUsd: after.cash - before.cash,
+    credibilityDelta: after.credibility - before.credibility,
+    log,
     pendingDecisionId: s.events.pending?.id ?? null,
+    stoppedDecision: pend(),
+    deltas: {
+      cashUsd: after.cash - before.cash, credibility: after.credibility - before.credibility,
+      groundPowerW: after.groundPowerW - before.groundPowerW, orbitalEffectiveW: after.orbitalEffectiveW - before.orbitalEffectiveW,
+      flights: after.flights - before.flights, projectsCompleted: after.projectsDone - before.projectsDone, grokG: after.grokG - before.grokG,
+    },
+    highlights: sum.highlights,
+    logCounts: sum.counts,
   };
 }

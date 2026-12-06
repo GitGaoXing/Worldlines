@@ -584,12 +584,13 @@ export const POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS = 100;
 // ---- M3-A：六个市场（markets.ts）----
 
 /**
- * 认知四类的“可卖份额”：玩家在第 j 类能卖的份额 = c_j(G_p)（世界层同一条 c_j 式子按玩家的 G 取值）
- * 超过这个门槛的部分才算数（低于门槛时质量不够，客户不买）。初值，实现包 A 校准。
+ * 认知四类的“可卖份额”门槛：玩家在第 j 类的可卖份额 c_p（≈ c_j(G_p)，见 markets.ts）超过这个门槛的部分才算数
+ * （触达比例 = (c_p − 门槛) / (c_j(G) − 门槛)；低于门槛时质量不够，客户不买）。
+ * 校准为 0：c_p 本身已按落后量级在 logit 上衰减（开局落后 1.3 个量级时只有世界的 13–17%），再加一道门槛只多出一个没有数据支撑的悬崖。
  */
 export const MARKET_SALEABLE_FLOOR = 0;
-/** 服务价格相对被替代的人工工资的比例（市场上限 = 工资总额 × 已实现替代率 × 这个比例）。初值，实现包 A 用起点服务收入校准。 */
-export const MARKET_PRICE_SHARE_OF_WAGE = 0.1;
+// 服务价格占被替代工资的比例 P 不写死：markets.ts 用起点数据校准（开局认知四类的需求合计 = SERVE_DEMAND_HEADROOM_START × 起点服务收入，
+// 沿用 M2 的需求余量），得 P ≈ 0.31（前沿价；玩家再按落后量级打折）。要调开局的需求余量，改 SERVE_DEMAND_HEADROOM_START。
 /** 市场列表在 UI 和日志里的顺序同 priors.CATS；体力两类的销售渠道（M4 才接产量）。 */
 export const MARKET_PHYS_CHANNELS = { physStructured: 'optimus', physUnstructured: 'cybercab' } as const;
 
@@ -598,25 +599,76 @@ export const MARKET_PHYS_CHANNELS = { physStructured: 'optimus', physUnstructure
 
 /** 读数间隔，游戏日（每季度一组）。 */
 export const SIGNAL_INTERVAL_DAYS = DAYS_PER_QUARTER;
-/** 状态里最多保留多少组读数（最旧的丢掉）。64 组 = 16 年。 */
-export const SIGNAL_LOG_CAP = 64;
+/**
+ * 状态里最多保留多少组读数（最旧的丢掉）。400 组 = 100 年，覆盖一整局：信号面板的后验要用全部读数，
+ * 丢掉最旧的会让增量缓存失效、之后每季度从头算（要几分钟）。每组只有几个数，存档增加不到 100 KB。
+ */
+export const SIGNAL_LOG_CAP = 400;
 /** 状态里最多保留多少道预测题（已结算的最旧的先丢）。 */
 export const FORECAST_QUESTION_CAP = 64;
 /** 信号面板的候选世界线条数（forecast/signalPanel.ts）。 */
 export const SIGNAL_PANEL_CANDIDATES = 400;
 /** 信号面板显示的可信区间（下、上分位数）。 */
 export const SIGNAL_PANEL_INTERVAL: readonly [number, number] = [0.1, 0.9];
+/**
+ * 翻倍天数读数的上限，天（十年）：时间跨度一个季度里没涨、或照这个速度十年都翻不了一倍时记这个数。
+ * 读数和信号面板对候选世界线的读数用同一个上限，似然才对得上；存档里也就不会出现 Infinity。
+ */
+export const SIGNAL_DOUBLING_DAYS_CAP = 3650;
+/** 年终预测题问的是出题那年之后第几年的年底（例如 2027 年底出题，问“2030 年底前”）。 */
+export const FORECAST_HORIZON_YEARS = 3;
+// 信号面板的推断算法（forecast/signalPanel.ts 的序贯蒙特卡洛：自适应回火 + 系统重采样 + 潜变量空间的 MH 移动）。
+// 这些只影响后验算得准不准、快不快，不是现实参数；改了要重跑 npm run check:signals。
+/** 回火时保持的有效样本量比例：新一组读数让有效样本量跌破 这个比例 × 粒子数 时，分几步加进来，每步之后重采样并移动。 */
+export const SIGNAL_PANEL_ESS_FRACTION = 0.5;
+/** 每次重采样后 MH 移动的轮数：至少 MIN 轮；之后动过的粒子比例到 SIGNAL_PANEL_MOVED_TARGET 就停，最多 MAX 轮。 */
+export const SIGNAL_PANEL_MOVES_MIN = 2;
+export const SIGNAL_PANEL_MOVES_MAX = 12;
+export const SIGNAL_PANEL_MOVED_TARGET = 0.9;
+/**
+ * 回火的中间步（这组读数还没全加进来）每步最多几轮 MH；最后一步仍用 SIGNAL_PANEL_MOVES_MAX。等于 MOVES_MAX 即不另设上限。
+ * 计算量大半花在中间步：实测改成 4 轮，check:signals 耗时降到约 40%，但合计覆盖率 76.7% → 74.7% 且逐年下滑，所以默认不限。
+ */
+export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 12;
+/** 独立提议：以粒子云的均值和协方差为中心的正态混合，协方差放大倍数（标准差的倍数）；以 WIDE_PROB 的概率用宽的那一支。 */
+export const SIGNAL_PANEL_PROPOSAL_SCALE = 1.2;
+export const SIGNAL_PANEL_WIDE_SCALE = 2.5;
+export const SIGNAL_PANEL_WIDE_PROB = 0.15;
+/** 各轮 MH 提议的自相关 ρ，轮流使用：0 = 独立提议；大于 0 = 围着粒子云高斯的自回归提议（步子小、接受率高）。 */
+export const SIGNAL_PANEL_RHOS: readonly number[] = [0];
+/** 一组读数最多分几步回火（到了就一步加完，防止极端读数让步长无限变小）。 */
+export const SIGNAL_PANEL_MAX_TEMPER_STEPS = 50;
+/** 里程碑可信区间推算到这一年为止；之后才发生的显示为“之后”。 */
+export const SIGNAL_PANEL_HORIZON_T = 2060;
 
 // ---- M3-C：科技树（tech.ts、data/tech.ts）----
 
-/**
- * 研发人力的折算：花在研究线上的钱 ÷ 这个数 = 研发人力（人年/年）。设定值：前沿实验室一名研究员的全口径年成本
- * （薪酬、股权、办公与差旅），START 里没有人均成本，取 100 万美元/人年（与公开报道的顶级 AI 研究员薪酬量级一致，未核实）。
- * 起点研究支出 GROK_RESEARCH_USD_PER_YEAR_START = 50 亿美元/年 → 5,000 人年/年。
- */
-export const TECH_USD_PER_RESEARCHER_YEAR = 1e6;
+// 研发人均成本已挪到 START.engineering.researcherCostPerYear（现实参数，verified: false）。
 /** 研究队列最多几个节点。 */
 export const TECH_QUEUE_MAX = 8;
+/**
+ * 节点工作量的分档，人年（设定值：没有公开数字）。起点研发人力约 3,300 人年/年（50 亿 ÷ 150 万），
+ * 所以 XS 约 3 个月、M 约 1.4 年、L 约 2.7 年；Grok 放大倍数和研发算力上去之后会快得多。
+ */
+export const TECH_WORK_PY = { XS: 800, S: 2000, M: 4500, L: 9000, XL: 20000, XXL: 60000 } as const;
+/**
+ * 效果的分档（设定值：没有现实数字可取的节点；有现实锚点的节点由 data/tech.ts 用 START 的数字推出，不在这里）。
+ * mul：乘到效果键上；越小越好的键用小于 1 的数。add：加到加成键上。
+ */
+export const TECH_SET = {
+  launchFailureMul: 0.5,         // 可靠度研究：Starship 失败概率减半
+  padMultiDailyMul: 0.44,        // 一天多次发射：周转再缩到约 0.44 倍（与快速周转累计约 0.25 倍）
+  starlinkLaserMul: 1.15, starlinkMeshMul: 1.1, starlinkPhasedArrayMul: 1.3,
+  chipVolumeMul: 1.1, chipYieldMul: 1.15, chipLeadingMul: 1.25,
+  spaceChipTempGainK: 25,        // 耐温更高的芯片：散热板工作温度提高多少 K（面积 ∝ 1/T⁴，由 data/tech.ts 换算）
+  radHardComputeMul: 1.1,        // 抗辐射：省下的屏蔽质量折成计算载荷比功率
+  catchupDiffusionMul: 1.5, synthDataDiffusionMul: 1.2, fleetDataDiffusionMul: 1.2,
+  evalsSignalNoiseMul: 0.8, interpretabilityRiskMul: 0.8, auditSafetyMul: 1.3, redTeamSafetyMul: 1.2,
+  evalsSlots: 1, interpretabilitySlots: 1, auditSlots: 2,
+  tunnelQueueMul: 0.9, utilityTunnelQueueMul: 0.85, storageQueueMul: 0.8, gridStorageQueueMul: 0.85,
+  millionLineBusCostMul: 0.85,
+  lockedPlaceholderMul: 0.8,     // 阶段三以后的占位节点：先给一个温和的数，M4 起按阶段再定
+} as const;
 
 // ---- M3-D：监督容量、对齐风险与调度员（oversight.ts、dispatcher.ts）----
 
@@ -640,6 +692,36 @@ export const ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK = 0.002;
 export const ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK = 0.001;
 /** 治理团队：每 10 亿美元/年加几格监督容量。初值，实现包 D 校准。 */
 export const GOVERNANCE_SLOTS_PER_BUSD_YEAR = 0.5;
+/**
+ * “自动研究”域的负荷：越过研发自动化以后，占用再乘 (m / m_AR)^这个指数（m 是 Grok 对玩家研究人力的放大倍数，
+ * m_AR 是研发自动化那一点的倍数 priors.AMDAHL_AT_AR ≈ 333；之后 m 大约每个量级的能力 ×10，占用每个量级 ×√10）。设定值。
+ */
+export const AUTORESEARCH_LOAD_EXP = 0.5;
+/**
+ * 对齐事故的复发：风险在事故阈值以上、这一轮已经出过事之后，每周再出一次事的概率（风险正好在阈值时；按 风险 / 阈值 放大，
+ * 风险 100% 时翻倍）。设定值：阈值处约一个季度一次。风险回落到阈值以下再越过时，必定再出一次。
+ */
+export const ALIGNMENT_INCIDENT_RECUR_P_WEEK = 1 / 13;
+/** 对齐事故是“错发指令”的概率（其余是“指标造假”）。设定值。 */
+export const INCIDENT_MISDIRECT_P = 0.5;
+/** 出事业务域的自主程度（下标 0–3）→ 后果倍数：“建议后执行”有人复核，损失减半；“完全自主”加五成。设定值。 */
+export const INCIDENT_SEVERITY_BY_AUTONOMY: readonly number[] = [0, 0.5, 1, 1.5];
+/**
+ * 对齐事故的后果（再乘严重度 = 自主程度倍数 × 风险 / 阈值，即 1–3 倍）：现金损失 = 这么多天的营收（SpaceX；合并后含 Tesla），
+ * 记经营成本；信誉损失（分）。错发指令主要是返工停工，指标造假主要是对外数字被打脸。设定值。
+ */
+export const INCIDENT_LOSS_REVENUE_DAYS = { misdirect: 14, metricGaming: 3 } as const;
+export const INCIDENT_CREDIBILITY_LOSS = { misdirect: 2, metricGaming: 6 } as const;
+/** 对齐事故决策“收回这项委托”：对齐风险一次降多少。设定值。 */
+export const INCIDENT_REVOKE_RISK_DROP = 0.1;
+/** 对齐事故决策“紧急审计并扩编治理团队”：审计费 = 这么多天的营收；对齐风险一次降多少。设定值。 */
+export const INCIDENT_AUDIT_REVENUE_DAYS = 7;
+export const INCIDENT_AUDIT_RISK_DROP = 0.1;
+/** 对齐事故决策“给自动研究限速”：限速到这个比例；对齐风险一次降多少。设定值。 */
+export const INCIDENT_THROTTLE_TO = 0.5;
+export const INCIDENT_THROTTLE_RISK_DROP = 0.05;
+/** 事故决策里自动加的治理预算向上取整到这个粒度，美元/年（界面上的整数）。 */
+export const OVERSIGHT_BUDGET_STEP_USD = 1e8;
 
 // ---- M3-E：事件与离线推进（events.ts、save/offline.ts）----
 
@@ -649,3 +731,35 @@ export const OFFLINE_MAX_DAYS = 91;
 export const OFFLINE_SPEED_MULTIPLIER = 1;
 /** 离线少于这么多现实毫秒不推进（切个标签页回来不弹离线报告）。初值，实现包 E 定。 */
 export const OFFLINE_MIN_MS = 60_000;
+
+// 监管减速在游戏层的倍数（研发与扩建速度；PLAN：减半）。信誉高审批快：倍数 += CRED_SPAN × (信誉 − 50) / 50。
+export const REG_BASE_FACTOR = 0.5;
+export const REG_CRED_SPAN = 0.1;
+export const REG_FACTOR_MIN = 0.25;
+export const REG_FACTOR_MAX = 0.9;
+/** 监管减速开始后多久出一次复审（年）；AR 之后多久出一次审计听证（年）。 */
+export const REG_FOLLOWUP_YEARS = 1;
+export const REG_AR_HEARING_DELAY_YEARS = 0.25;
+/** 合规投入：花费（美元）、把游戏层的减速提前结束多少年、信誉。钱不够按比例打折。 */
+export const REG_COMPLY_COST_USD = 2e9;
+export const REG_COMPLY_SHIFT_YEARS = 0.5;
+export const REG_COMPLY_CREDIBILITY = 2;
+/** 游说：花费、成功概率（'events' 流抽）、成功时倍数加多少、失败时的信誉。 */
+export const REG_LOBBY_COST_USD = 5e8;
+export const REG_LOBBY_SUCCESS_P = 0.5;
+export const REG_LOBBY_BONUS = 0.2;
+export const REG_LOBBY_FAIL_CREDIBILITY = -3;
+/** 硬顶：倍数加多少、罚款（美元）、信誉。 */
+export const REG_DEFY_BONUS = 0.2;
+export const REG_DEFY_FINE_USD = 1e9;
+export const REG_DEFY_CREDIBILITY = -4;
+/** 世界里程碑决策：研发自动化时加大研究支出的倍数、安全研究预算加多少（美元/年）；AGI 公开发布的信誉与引来的审查（倍数减多少）；
+ *  通用机器人门槛时提前布局 Optimus 扩产的花费（美元）与信誉。 */
+export const WM_AR_SURGE_MULT = 1.5;
+export const WM_AR_SAFETY_USD_PER_YEAR = 1e9;
+export const WM_AGI_ANNOUNCE_CREDIBILITY = 3;
+export const WM_AGI_SCRUTINY_BONUS = -0.1;
+export const WM_ROB_EARLY_COST_USD = 3e9;
+export const WM_ROB_EARLY_CREDIBILITY = 2;
+/** 离线报告里保留的日志条数上限（取最重要的，按时间排）。 */
+export const OFFLINE_REPORT_LOG_CAP = 12;

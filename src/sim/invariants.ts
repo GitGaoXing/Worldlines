@@ -3,7 +3,8 @@
 //   1. 算力 ≤ min(发电, 散热, 芯片) × 每瓦算力：在轨每个批次、地面每个机房都检查。
 //   2. 资金和质量不为负、都是有限数。
 //   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。
-//   4. 市场收入不超过市场上限（M2 的服务收入；M3 起六个市场逐个检查）。
+//   4. 市场收入不超过市场上限：六个市场逐个检查（收入 ≤ 需求 ≤ 上限），compute.serve 镜像的收入 ≤ 需求合计；
+//      六个市场分到的服务算力合计不超过服务算力。
 //   5. 日历：世界层周数 = floor(day / 7)；信誉在 0–100；阶段在 1–6。
 //   6. 账目自洽：投资额度、市值不为负；增发压力系数和累计稀释在范围内；关联交易已罚的超额不多于实际超额；
 //      芯片预留不超过库存；机房芯片不超过设计功率；算力的出租 + 现货 + 服务 + 训练 = 总有效功率。
@@ -132,10 +133,17 @@ export function checkInvariants(s: GameState): void {
   // 4. 市场
   const sv = s.compute.serve;
   if (sv.revenuePerYear > sv.marketCapPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`服务收入 ${sv.revenuePerYear} 超过市场上限 ${sv.marketCapPerYear}`);
+  let marketServeFlops = 0;
   for (const m of s.markets.cats) {
     nonNeg(`市场 ${m.key} 上限`, m.capPerYear); nonNeg(`市场 ${m.key} 收入`, m.revenuePerYear);
+    nonNeg(`市场 ${m.key} 需求`, m.demandPerYear); nonNeg(`市场 ${m.key} 服务算力`, m.serveFlops);
     if (!(m.playerShare >= 0 && m.playerShare <= 1)) throw new InvariantError(`市场 ${m.key} 可卖份额 = ${m.playerShare}`);
     if (m.revenuePerYear > m.capPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`市场 ${m.key} 收入 ${m.revenuePerYear} 超过上限 ${m.capPerYear}`);
+    if (m.revenuePerYear > m.demandPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`市场 ${m.key} 收入 ${m.revenuePerYear} 超过需求 ${m.demandPerYear}`);
+    marketServeFlops += m.serveFlops;
+  }
+  if (marketServeFlops > s.compute.metrics.serveFlops * (1 + REL_TOL) + 1e-6) {
+    throw new InvariantError(`六个市场的服务算力合计 ${marketServeFlops} 超过服务算力 ${s.compute.metrics.serveFlops}`);
   }
 
   // 8. 监督、科技、信号

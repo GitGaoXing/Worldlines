@@ -1,7 +1,7 @@
-// compute.ts — 算力合计与分配（合同租约 / 现货出租 / 跑服务 / 训练）、租约、Grok 服务收入。
+// compute.ts — 算力合计与分配（合同租约 / 现货出租 / 跑服务 / 训练）、租约；Grok 服务收入的镜像（M3 起由 markets.ts 算）。
 //
-// 【所有权】切片 state.compute。读：ground.metrics、orbital.metrics、grok（服务价格按已发布版本落后前沿的量级打折）、
-// world.reading / world.state（认知类实现份额、世界产出、电力封顶、能效）、chips.flopsPerJ、events.isWinter。随机流：'lease'（要求维持高价时租户是否接受）。
+// 【所有权】切片 state.compute。读：ground.metrics、orbital.metrics、grok（servePriceFactor：已发布版本落后前沿的量级）、
+// world.reading（电力封顶、全球 AI 用电）、chips.flopsPerJ、events.isWinter。随机流：'lease'（要求维持高价时租户是否接受）。
 //
 // 【分配】总有效功率 = ground.metrics.effectiveW + orbital.metrics.effectiveW。合同租约先占（不超过总量）；
 // 剩下的按 alloc 的三个份额分：alloc.lease = 现货出租、alloc.serve = 跑 Grok 服务、alloc.train = 训练（之和为 1；键名沿用
@@ -22,24 +22,18 @@
 // 【现货租金】单价 = START 年化总成本（dataCenterTcoPerWattYear）× 稀缺加成（SPOT_SCARCITY_BASE；世界层电力封顶时再乘
 // SPOT_SCARCITY_POWERCAP_FACTOR；寒冬乘 SPOT_WINTER_FACTOR）× min(1, 机群平均能效 / 当代芯片能效)（老芯片租不上价）。
 //
-// 【Grok 服务收入】起点校准到年化 130.9 亿 =（aiSolutionsRevenueQ3 − 3 × leaseAnthropicPerMonth）× 4（Q3 的 AI 解决方案收入里
-// 扣掉 Anthropic 三个月的租金；Google 的租约 Q3 还没开始）。价格系数 pf = PRICE_FACTOR_PER_OOM_BEHIND^(已发布版本落后前沿的量级)。
-//   服务能力收入 = 服务算力（FLOP/s）× 起点每 FLOP 年收入 × 10^(−world.state.eff) × pf / pf0
-//     （每 FLOP 的价格随当代芯片能效下降：一瓦当代芯片挣的钱不变，老芯片挣得少）
-//   市场上限 marketCapPerYear = 起点收入 × SERVE_DEMAND_HEADROOM_START × (aCog / 起点 aCog) × e^(world.lnY) × pf / pf0
-//     （随认知类工作的已实现份额和世界产出增长；离前沿越近越高）
-//   实际收入 revenuePerYear = min(市场上限, 服务能力收入) —— 不变量 revenue ≤ cap 由构造保证。
-// - metrics.trainFlops 给 research.ts 算 G_p。
-//
-// 【M3 交接】服务收入（上面这一段和 compute.serve、earn 'grokServe'）由 markets.ts（实现包 A）接管：本模块保留算力三分的所有权和
-// metrics.serveFlops，交接方式见 markets.ts 的文件头。交接之前这里的逻辑不动。
+// 【Grok 服务收入】M3 起由 markets.ts 算、由它 earn 'grokServe'（六个市场的认知四类；公式和校准见 markets.ts 的文件头）。
+// 本模块只保留：算力三分的所有权和 metrics.serveFlops / trainFlops（trainFlops 给 research.ts 算 G_p）；起点校准用的纯函数
+// （起点服务收入 130.9 亿 =（aiSolutionsRevenueQ3 − 3 × leaseAnthropicPerMonth）× 4，即 Q3 的 AI 解决方案收入扣掉 Anthropic
+// 三个月的租金；起点服务算力；起点价格系数）和当前价格系数 servePriceFactor；compute.serve 三个字段作为镜像，由 markets 经
+// recordServeMirror 每天写一次（界面、默认策略和不变量照旧读它）。
 
 import {
   DAYS_PER_YEAR, GROK_TRAIN_SHARE_START, LEASE_DECISION_LEAD_DAYS, LEASE_RAISE_ACCEPT_MAX, LEASE_RAISE_ELASTICITY,
-  LEASE_RENEW_PRICE_FACTORS, LEASE_RENEW_TERM_DAYS, PRICE_FACTOR_PER_OOM_BEHIND, SERVE_DEMAND_HEADROOM_START,
+  LEASE_RENEW_PRICE_FACTORS, LEASE_RENEW_TERM_DAYS, PRICE_FACTOR_PER_OOM_BEHIND,
   SPOT_MARKET_SHARE_OF_WORLD_AI_POWER, SPOT_SCARCITY_BASE, SPOT_SCARCITY_POWERCAP_FACTOR, SPOT_WINTER_FACTOR,
 } from '../data/balance';
-import { startCogShare, W_PER_GW } from '../data/priors';
+import { W_PER_GW } from '../data/priors';
 import { START } from '../data/start2027';
 import { formatGameDate, isoToDay } from './calendar';
 import { earn } from './economy';
@@ -97,10 +91,11 @@ export interface ComputeState {
     /** 现货市场最多吃下的功率，W。 */
     spotCapW: number;
   };
+  /** Grok 服务收入的镜像：M3 起由 markets.stepMarkets 经 recordServeMirror 每天写一次，本模块不再算。 */
   serve: {
-    /** 当前服务收入，美元/年。 */
+    /** 当前服务收入（认知四类合计），美元/年。 */
     revenuePerYear: number;
-    /** 市场收入上限，美元/年（不变量：revenue ≤ cap）。 */
+    /** 市场收入上限（认知四类需求合计：玩家这个价位、这个能力最多能卖的收入），美元/年（不变量：revenue ≤ cap）。 */
     marketCapPerYear: number;
     /** 服务算力能挣的钱（不考虑需求上限），美元/年。 */
     capacityPerYear: number;
@@ -134,12 +129,6 @@ export function serveFlopsStart(): number {
 export function priceFactorStart(): number {
   return Math.pow(PRICE_FACTOR_PER_OOM_BEHIND, START.spacex.grokGapToFrontier.value);
 }
-
-const SERVE_REV0 = serveRevenueStartPerYear();
-/** 起点每 FLOP/s 的年收入，美元/(FLOP/s·年)。 */
-const USD_PER_FLOPS_YEAR0 = SERVE_REV0 / serveFlopsStart();
-const PF0 = priceFactorStart();
-const ACOG0 = startCogShare();
 
 export function initCompute(_ctx: InitContext): ComputeState {
   const X = START.spacex;
@@ -195,9 +184,20 @@ export function spotUsdPerWYear(s: GameState): number {
   return spotBaseUsdPerWYear(s) * (rel < 1 ? rel : 1);
 }
 
-/** 当前的服务价格系数（相对起点 pf0 之前的绝对值）。 */
+/** 当前的服务价格系数（相对起点 pf0 之前的绝对值）。markets.ts 的服务定价用。 */
 export function servePriceFactor(s: GameState): number {
   return Math.pow(PRICE_FACTOR_PER_OOM_BEHIND, releasedBehindOOM(s));
+}
+
+/**
+ * 写 Grok 服务收入的镜像（compute.serve 的改写接口；只由 markets.stepMarkets 每天调一次）。
+ * revenue = 认知四类收入合计，marketCap = 四类需求合计，capacity = 服务算力能挣的钱（不考虑需求），都是美元/年。
+ */
+export function recordServeMirror(s: GameState, revenuePerYear: number, marketCapPerYear: number, capacityPerYear: number): void {
+  const sv = s.compute.serve;
+  sv.revenuePerYear = revenuePerYear;
+  sv.marketCapPerYear = marketCapPerYear;
+  sv.capacityPerYear = capacityPerYear;
 }
 
 /**
@@ -253,7 +253,7 @@ function expireLease(s: GameState, l: Lease): void {
   }
 }
 
-/** 每日算力分配、租金、服务收入（tick 顺序 8）。 */
+/** 每日算力分配、租金（tick 顺序 8）。服务收入在紧随其后的 markets.stepMarkets（8b）。 */
 export function stepCompute(s: GameState): void {
   const c = s.compute;
 
@@ -283,17 +283,9 @@ export function stepCompute(s: GameState): void {
   const spotPrice = spotUsdPerWYear(s);
   const spotYear = m.spotW * spotPrice;
 
-  // ---- Grok 服务
-  const pfRel = servePriceFactor(s) / PF0;
-  const capacity = m.serveFlops * USD_PER_FLOPS_YEAR0 * Math.pow(10, -s.world.state.eff) * pfRel;
-  const market = SERVE_REV0 * SERVE_DEMAND_HEADROOM_START * (s.world.reading.aCog / ACOG0) * Math.exp(s.world.state.lnY) * pfRel;
-  const revenue = capacity < market ? capacity : market;
-
   c.rent.leasePerYear = leaseYear; c.rent.spotPerYear = spotYear; c.rent.spotUsdPerWYear = spotPrice;
-  c.serve.capacityPerYear = capacity; c.serve.marketCapPerYear = market; c.serve.revenuePerYear = revenue;
 
   earn(s, 'spacex', (leaseYear + spotYear) / DAYS_PER_YEAR, 'lease');
-  earn(s, 'spacex', revenue / DAYS_PER_YEAR, 'grokServe');
 }
 
 export function handleComputeAction(s: GameState, a: ComputeAction): ActionResult {
