@@ -3,13 +3,21 @@
 // 数据（起点、2019 先验、实际值、敏感度选项）全部在 src/data/backtest2019.ts。
 // 指标分四类（INDICATOR_CLASSES）：observed（2026 年的真实观测，只有它决定退出码）、consistency（与 2027 起点设定的自洽性，
 // 照样判定并单独汇总，失败必须显示）、reference（口径不同，只作参考）、pending（模型还没有对应的量，待 M2）。
+// M2 第二波补了两项不依赖世界线的指标（入轨成本、Starlink 订户）：它们用游戏层的纯函数（launch.ts、companies.ts），
+// 模型值的分布来自各自的参数不确定性抽样（Indicator.sample），见文件末尾「游戏层的两项」。
 
 import {
   ACTUAL_2026, BACKTEST_END, BACKTEST_LAST_YEAR, PRIORS_2019, worldStart2019Spec, type BacktestDatum,
   type Sensitivity2019,
 } from '../data/backtest2019';
+import {
+  FALCON_2019, FALCON_2026, STANDALONE_SEED_SALT, STARLINK_BACKTEST, STARLINK_OPERATING_SATS, STARLINK_SUBSCRIBERS_TABLE,
+  type SourcedPoint, type SourcedRange,
+} from '../data/backtest2019';
 import { sampleParams, W_PER_GW, type PriorSpec, type WorldParams } from '../data/priors';
-import { createRng } from '../sim/rng';
+import { createRng, gauss, type Rng } from '../sim/rng';
+import { starshipCostPerKgFrom, type StarshipCostInputs } from '../sim/launch';
+import { fitLogisticFromSeries, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
 import {
   initWorld, makeWorldStart, observeWorld, stepWorldInPlace, type StepOptions, type WorldObservation, type WorldStart,
 } from '../sim/world';
@@ -160,6 +168,11 @@ export interface Indicator {
   derived?: string;
   /** 一条跑完的回测世界线 → 模型值（单位同 unit）。pending 没有。 */
   model?: (line: BacktestLine) => number;
+  /**
+   * 不依赖世界线的指标：直接给出 n 个模型值（参数不确定性抽样；同一 n、seed 逐位相同）。有它时不用 model。
+   * evaluateIndicators 传回测的条数和种子；指标自己把种子和各自的盐异或，随机流与世界线分开。
+   */
+  sample?: (n: number, seed: number) => Float64Array;
   /** 一句话说明比较口径。 */
   note: string;
 }
@@ -211,12 +224,20 @@ export const INDICATORS: Indicator[] = [
     note: '模型的 m_L^α_L，与 2027 先验隐含的 1.4 倍（1.2–1.9）比。',
   },
   {
-    id: 'launchCost', label: '入轨成本（Falcon 9 挂牌价）', unit: 'USD/kg', actual: A.launchCostPerKg, logSpace: true, kind: 'pending',
-    note: '待 M2：发射学习曲线属于游戏层经济模块，还没有实现。',
+    // 实际值是第三方估计而不是观测 → reference，不计入退出码（M2 第二波说明 B.1）。
+    id: 'launchCost', label: 'Falcon 9 内部入轨成本 2026（参考）', unit: 'USD/kg', actual: A.launchCostPerKg, logSpace: true, kind: 'reference',
+    derived: '游戏层 launch.ts starshipCostPerKgFrom，代入 2019 年初的成本构成和 2026 年实际的复用次数与频次',
+    sample: (n, seed) => launchCostSample(n, seed ^ STANDALONE_SEED_SALT.launchCost),
+    note: '每 kg = (可复用部分造价 / N + 翻修 + 二级与推进剂 + 发射台固定成本 × 台数 / 年次数) / 运力；二级不回收，记在每次的一次性成本里。'
+      + '实际值是第三方估计（两篇，1,100 万–1,374 万美元/次），不是观测，只作参考。挂牌价（2026 年约 4,250 美元/kg）在涨，是定价不是成本，不比。',
   },
   {
-    id: 'starlink', label: 'Starlink 订户', unit: 'count', actual: A.starlinkSubscribers, logSpace: true, kind: 'pending',
-    note: '待 M2：Starlink 需求模型属于游戏层经济模块，还没有实现。',
+    // 实际值 1,360 万是 SpaceX 财报口径的观测 → observed（INDICATOR_CLASSES 的定义：2026 年的真实观测）。
+    id: 'starlink', label: 'Starlink 订户 2026-09-30', unit: 'count', actual: A.starlinkSubscribers, logSpace: true, kind: 'observed',
+    derived: '游戏层 companies.ts fitLogisticFromSeries + starlinkSubscriberStep，参数只用 2023.0 之前的点',
+    sample: (n, seed) => starlinkSample(n, seed ^ STANDALONE_SEED_SALT.starlink),
+    note: '样本外：逻辑斯谛的 r、K 只用 2023.0 之前的 7 个订户点拟合（服务 2020-10 才开始，起点晚于 2019 年初），每颗卫星的用户上限 = K / 当时在运行的卫星数，'
+      + '再按历史上实际的在运行卫星数外推到 2026-09-30。区间来自给拟合点加 ±10% 噪声重拟合。',
   },
 ];
 
@@ -234,8 +255,8 @@ export interface IndicatorResult {
 
 export function evaluateIndicators(run: BacktestRun, indicators: readonly Indicator[] = INDICATORS): IndicatorResult[] {
   return indicators.map((ind) => {
-    if (!ind.model || ind.kind === 'pending') return { indicator: ind, values: null, verdict: null };
-    const values = Float64Array.from(run.lines, ind.model);
+    if ((!ind.model && !ind.sample) || ind.kind === 'pending') return { indicator: ind, values: null, verdict: null };
+    const values = ind.sample ? ind.sample(run.n, run.seed) : Float64Array.from(run.lines, ind.model!);
     return { indicator: ind, values, verdict: judge(values, ind.actual.value, ind.actual.range) };
   });
 }
@@ -251,4 +272,141 @@ export interface ClassSummary { cls: IndicatorClass; judged: number; passed: num
 export function summarizeClass(results: readonly IndicatorResult[], cls: IndicatorClass): ClassSummary {
   const rs = results.filter((r) => r.indicator.kind === cls && r.verdict !== null);
   return { cls, judged: rs.length, passed: rs.filter((r) => r.verdict!.inside).length, failed: rs.filter((r) => !r.verdict!.inside) };
+}
+
+// ============================================================================
+// 游戏层的两项：入轨成本（参考）、Starlink 订户（观测）
+// ============================================================================
+// 方法在第一次运行之前定好（数据与理由在 src/data/backtest2019.ts 的 FALCON_2019 / FALCON_2026 / STARLINK_BACKTEST）：
+// - 都直接调游戏层的纯函数，不另写方程。
+// - 模型值的区间来自参数不确定性的抽样：n 次（= 回测条数），种子 = 回测种子 XOR 各自的盐；判定用同一个 judge（实际值是否在 p10–p90 内）。
+// - 结果是什么就报告什么；截止日、区间、判定规则都不随结果改。
+
+/** 在一个区间输入上抽一个数。 */
+export function drawRange(r: Pick<SourcedRange, 'lo' | 'hi' | 'dist'>, rng: Rng): number {
+  const u = rng.next();
+  return r.dist === 'logUniform' ? r.lo * Math.pow(r.hi / r.lo, u) : r.lo + (r.hi - r.lo) * u;
+}
+
+/** 区间的中点（对数均匀取几何中点），用来给出点估计。 */
+export function rangeMid(r: Pick<SourcedRange, 'lo' | 'hi' | 'dist'>): number {
+  return r.dist === 'logUniform' ? Math.sqrt(r.lo * r.hi) : (r.lo + r.hi) / 2;
+}
+
+/** 入轨成本的一组抽样值（毛利率、翻修比例、推进剂、复用次数 N、2026 年发射次数）。 */
+export interface FalconDraw { grossMargin: number; refurbFraction: number; propellantUsd: number; reuses: number; flightsPerYear: number }
+
+/**
+ * 把 2019 年初的成本构成和 2026 年实际的复用与频次拼成游戏公式的一组输入（launch.ts StarshipCostInputs）：
+ * - 总成本 T = 挂牌价 × (1 − 毛利率)。
+ * - 可复用部分 V = (一级 + 整流罩) × T，复用 N 次；翻修 = 翻修比例 × V。
+ * - 二级不回收：二级造价 + 推进剂记在每次的一次性成本里（公式里不被 N 摊薄的那一项 propellantUsdPerFlight）。
+ * - 发射台固定成本：F × 台数 = 0.1 T × 2018 年发射次数（“发射本身约 10%”按 2018 年的节奏折成年固定成本）；2026 年按实际次数分摊。
+ * - 运力 17,400 kg。
+ */
+export function falconCostInputs(d: FalconDraw): StarshipCostInputs {
+  const F = FALCON_2019;
+  const T = F.listPrice.value * (1 - d.grossMargin);
+  const padFixedTotalPerYear = F.shares.launch * T * F.launches2018.value;
+  return {
+    vehicleCostUsd: (F.shares.stage1 + F.shares.fairing) * T,
+    reuses: d.reuses,
+    refurbFraction: d.refurbFraction,
+    propellantUsdPerFlight: F.shares.stage2 * T + d.propellantUsd,
+    padFixedUsdPerYear: padFixedTotalPerYear / F.pads.value,
+    pads: F.pads.value,
+    flightsPerYear: d.flightsPerYear,
+    payloadKg: F.payloadKg.value,
+  };
+}
+
+/** 所有区间取中点时的抽样值（点估计）。 */
+export function falconMidDraw(): FalconDraw {
+  return {
+    grossMargin: rangeMid(FALCON_2019.grossMargin), refurbFraction: rangeMid(FALCON_2019.refurbFraction),
+    propellantUsd: rangeMid(FALCON_2019.propellant), reuses: rangeMid(FALCON_2026.reuses), flightsPerYear: rangeMid(FALCON_2026.flightsPerYear),
+  };
+}
+
+/** 2026 年 Falcon 9 内部入轨成本的 n 个模型值，美元/kg。各输入独立、按各自的区间抽样（顺序固定）。 */
+export function launchCostSample(n: number, seed: number): Float64Array {
+  const rng = createRng(seed);
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const d: FalconDraw = {
+      grossMargin: drawRange(FALCON_2019.grossMargin, rng),
+      refurbFraction: drawRange(FALCON_2019.refurbFraction, rng),
+      propellantUsd: drawRange(FALCON_2019.propellant, rng),
+      reuses: drawRange(FALCON_2026.reuses, rng),
+      flightsPerYear: drawRange(FALCON_2026.flightsPerYear, rng),
+    };
+    out[i] = starshipCostPerKgFrom(falconCostInputs(d));
+  }
+  return out;
+}
+
+/** Starlink 订户的样本外拟合：只用 t < cutoff 的点。 */
+export interface StarlinkFit {
+  cutoff: number;
+  /** 用到的点数。 */
+  points: number;
+  r: number;
+  /** 拟合期末的用户上限；序列看不出减速时为 null（此时按纯指数外推）。 */
+  K: number | null;
+  /** 每颗在运行卫星的用户上限 = K / 最后一个点时刻的在运行卫星数；K 为 null 时为 null。 */
+  subsPerSatellite: number | null;
+  /** 外推起点（最后一个用到的点）。 */
+  tLast: number;
+  nLast: number;
+}
+
+/** 拟合（纯函数）：points 已按时间排序；可以传加过噪声的点。 */
+export function fitStarlinkBeforeCutoff(points: readonly Pick<SourcedPoint, 't' | 'value'>[], cutoff: number,
+  sats: readonly Pick<SourcedPoint, 't' | 'value'>[] = STARLINK_OPERATING_SATS): StarlinkFit {
+  const used = points.filter((p) => p.t < cutoff);
+  const fit = fitLogisticFromSeries(used);
+  const last = used[used.length - 1];
+  // K ≤ 0（r 也为负时可能出现）没有意义，与“看不出减速”同样处理：不设上限。
+  const K = fit.K !== null && fit.K > 0 ? fit.K : null;
+  return {
+    cutoff, points: used.length, r: fit.r, K,
+    subsPerSatellite: K === null ? null : K / seriesValueAt(sats, last.t),
+    tLast: last.t, nLast: last.value,
+  };
+}
+
+/** 从拟合的起点按实际的在运行卫星数外推到 target（每步 stepYears，卫星数取步长中点的值）。 */
+export function projectStarlink(fit: StarlinkFit, target: number = STARLINK_BACKTEST.target,
+  sats: readonly Pick<SourcedPoint, 't' | 'value'>[] = STARLINK_OPERATING_SATS, stepYears: number = STARLINK_BACKTEST.stepYears): number {
+  let n = fit.nLast, t = fit.tLast;
+  while (t < target) {
+    const dt = Math.min(stepYears, target - t);
+    if (fit.subsPerSatellite === null) n *= Math.exp(fit.r * dt);
+    else n = starlinkSubscriberStep(n, seriesValueAt(sats, t + dt / 2), { r: fit.r, subsPerSatellite: fit.subsPerSatellite }, dt);
+    t += dt;
+  }
+  return n;
+}
+
+/** 不加噪声的点估计（给定截止日）。 */
+export function starlinkPointForecast(cutoff: number = STARLINK_BACKTEST.cutoff): { fit: StarlinkFit; value: number } {
+  const fit = fitStarlinkBeforeCutoff(STARLINK_SUBSCRIBERS_TABLE, cutoff);
+  return { fit, value: projectStarlink(fit) };
+}
+
+/**
+ * 2026-09-30 Starlink 订户的 n 个模型值：每次给截止日之前的每个点乘 exp(σ·z) 再拟合、外推（σ = STARLINK_BACKTEST.noiseSigmaLn）。
+ * 截止日之后的点不进入任何计算。
+ */
+export function starlinkSample(n: number, seed: number, cutoff: number = STARLINK_BACKTEST.cutoff): Float64Array {
+  const rng = createRng(seed);
+  const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < cutoff);
+  const sigma = STARLINK_BACKTEST.noiseSigmaLn;
+  const out = new Float64Array(n);
+  const noisy = used.map((p) => ({ t: p.t, value: p.value }));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < used.length; j++) noisy[j].value = used[j].value * Math.exp(sigma * gauss(rng));
+    out[i] = projectStarlink(fitStarlinkBeforeCutoff(noisy, cutoff));
+  }
+  return out;
 }

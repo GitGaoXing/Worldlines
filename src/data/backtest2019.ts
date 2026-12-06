@@ -322,12 +322,232 @@ export const ACTUAL_2026 = {
     note: 'WORLD_MODEL.md：先验取在 METR 对 Anthropic 的评估（约 2 倍，1.3–3）和公开模型能力指数斜率（1.1 倍）之间，中位 1.4，八成区间 1.2–1.9。',
   },
   launchCostPerKg: {
-    value: 74e6 / 17400, unit: 'USD/kg', label: 'Falcon 9 挂牌单价', asOf: '2026', source: 'https://en.wikipedia.org/wiki/Falcon_9',
-    note: 'history.ts falconPricePerKg：7,400 万美元 ÷ 17,400 kg ≈ 4,250 美元/kg（2019 年是 6,200 万 ÷ 17,400 ≈ 3,560）。',
+    // M2 第二波：原来这一项是挂牌价（待 M2 时只列实际值）。现在换成第三方对 2026 年内部成本的估计，挂牌价另列在 falconListPricePerKg2026。
+    value: Math.sqrt(11.0075e6 * 13.738e6) / 17400, unit: 'USD/kg', label: 'Falcon 9 内部成本（第三方估计）', asOf: '2026-08',
+    source: 'https://satnews.com/2026/08/27/financial-modeling-validates-spacex-falcon-9-booster-economics-and-margins/',
+    range: [11.0075e6 / 17400, 13.738e6 / 17400],
+    note: '估计，不是观测（等级 estimate，两篇都打开过原文）。两个第三方估计：nextbigfuture 2026-02 的 629 美元/kg × 17,500 kg ≈ 1,100 万美元/次'
+      + '（https://www.nextbigfuture.com/2026/02/spacex-falcon-9-true-cost-to-launch-is-about-300-per-pound-which-is-25-of-selling-price-to-customers.html，'
+      + '假设复用一级和整流罩）；Brian Basson 2026-08-27 的商业任务边际成本 1,373.8 万美元/次（二级 800 万、推进剂 25 万、整流罩摊销约 100 万、'
+      + '靶场 / 回收 / 地面约 300 万、一级摊销约 149 万）。两者都按同一运力 17,400 kg（history.ts 的口径，与模型相同，所以运力在比较里约掉）折成每 kg，'
+      + '区间取两者，点值取几何平均。两者都是“边际 / 直接”成本：不含研发、公司管理费和融资成本。Musk 2020-05 说的约 1,500 万美元/次是 2020 年的、'
+      + '经转述（elonx.net），只作旁证。',
+  },
+  falconListPricePerKg2026: {
+    value: 74e6 / 17400, unit: 'USD/kg', label: 'Falcon 9 挂牌单价（对照，不参与判定）', asOf: '2026', source: 'https://en.wikipedia.org/wiki/Falcon_9',
+    note: 'history.ts falconPricePerKg：7,400 万美元 ÷ 17,400 kg ≈ 4,250 美元/kg（2019 年是 6,200 万 ÷ 17,400 ≈ 3,560）。挂牌价 2022 年以来在涨'
+      + '（6,200 万 → 6,700 万 → 6,975 万 → 7,400 万），与内部成本走向相反，是定价问题，不是成本；回测比的是内部成本。2025/2026 年的报价有 7,000 万 / 7,400 万 / 6,975 万几种说法（调研文件 conflicts）。',
   },
   starlinkSubscribers: {
     value: 13.6e6, unit: 'count', label: 'Starlink 订户', asOf: '2026-09-30',
     source: 'https://broadbandbreakfast.com/starlink-reaches-13-6-million-subscribers-globally-as-spacex-revenue-jumps-161/',
-    note: 'history.ts / start2027.ts：SpaceX 2026 Q3，1,360 万。',
+    note: 'history.ts / start2027.ts：SpaceX 2026 Q3，1,360 万（订户 = 一条在用的服务线路）。Wikipedia「Starlink」首段同一数字（调研文件 verified，打开过原文）。',
   },
 } satisfies Record<string, BacktestDatum>;
+
+// ============================================================================
+// M2 第二波：入轨成本与 Starlink 订户两项回测的输入
+// ============================================================================
+// 定表日期：2026-12-05，第一次运行这两项之前。方法（截止日、参数区间、判定）写在这里和 src/forecast/backtest.ts 的注释里，
+// 先定表、后运行；运行后不为了通过改任何数。区间的取法写在每一项的 note 里。
+
+/** 回测用的带出处的点或输入。quality：primary = 测量机构或 filing 本身；secondary = 媒体 / 聚合器（含 Wikipedia）转述；estimate = 分析师或第三方估计、或本项目的判断。 */
+export interface SourcedInput {
+  unit: string;
+  label: string;
+  asOf: string;
+  source: string;
+  quality: 'primary' | 'secondary' | 'estimate';
+  /** 是否打开过原文（调研文件或本次 WebFetch）；false 表示只读到搜索摘要或转述。 */
+  opened: boolean;
+  note: string;
+}
+/** 点值输入。 */
+export interface SourcedValue extends SourcedInput { value: number }
+/** 区间输入：在 [lo, hi] 上按 dist 抽样（uniform 均匀；logUniform 对数均匀）。 */
+export interface SourcedRange extends SourcedInput { lo: number; hi: number; dist: 'uniform' | 'logUniform' }
+/** 时间序列的一个点（t 用小数年）。 */
+export interface SourcedPoint {
+  t: number;
+  value: number;
+  asOf: string;
+  source: string;
+  quality: 'primary' | 'secondary' | 'estimate';
+  opened: boolean;
+  note?: string;
+}
+
+// ---- 入轨成本：2019 年初能知道的 Falcon 9 成本构成 ----
+
+const SPACE_COM_2016 = 'https://www.space.com/32688-spacex-reusable-rockets-real-cost-savings.html';
+
+/**
+ * 2019 年初能知道的成本构成。模型（launch.ts starshipCostPerKgFrom）的一组输入由它们拼出来，拼法见 forecast/backtest.ts falconCostInputs。
+ * 总成本 T = 一枚新的、一次性使用的 Falcon 9 一次发射的直接成本 = 挂牌价 × (1 − 毛利率)。
+ */
+export const FALCON_2019 = {
+  listPrice: {
+    value: 61.2e6, unit: 'USD', label: 'Falcon 9 挂牌价（2016–2018）', asOf: '2016-04', source: SPACE_COM_2016,
+    quality: 'secondary', opened: true,
+    note: 'SpaceNews / Space.com 2016-04-28 转述 Jefferies 报告：挂牌价 6,120 万美元。history.ts 记 6,200 万（2016 年提价后），两者差 1%，取文中的 6,120 万，与毛利率出自同一篇。',
+  },
+  grossMargin: {
+    lo: 0.2, hi: 0.4, dist: 'uniform', unit: '份额', label: '毛利率（挂牌价减直接成本）', asOf: '2016-04', source: SPACE_COM_2016,
+    quality: 'estimate', opened: true,
+    note: '上沿 40%：Jefferies 2016 年的假设，对应直接成本 3,670 万美元/次（文中数字）。下沿 20%：判断——SpaceX 不公布财务，'
+      + '2016 年有客户（SES）要求复用箭降到 3,000 万左右，说明直接成本远低于挂牌价；取 20%–40% 均匀，对应 T = 3,670–4,900 万美元。',
+  },
+  shares: {
+    stage1: 0.6, stage2: 0.2, fairing: 0.1, launch: 0.1,
+    unit: '占 T 的份额', label: '成本构成：一级 / 二级 / 整流罩 / 发射', asOf: '2018-05',
+    source: 'https://www.nasaspaceflight.com/2018/05/block-5-spacex-increase-launch-cadence-lower-prices/',
+    quality: 'secondary', opened: false,
+    note: 'Musk 在 Block 5 发布电话会上的说法（一级约 60%、二级约 20%、整流罩约 10%、发射本身约 10%），经转述；原文 403 打不开（调研文件 notFound）。'
+      + '旁证（2019 年以前）：Musk 2016 年说一级约占箭体成本 75%（' + SPACE_COM_2016 + '，打开过）；2017 年说助推器加整流罩约占 80%（Wikipedia「SpaceX reusable launch system development program」，打开过）。'
+      + '份额固定不抽样：这是 2019 年以前最晚、最完整的说法。',
+  },
+  propellant: {
+    lo: 200e3, hi: 300e3, dist: 'uniform', unit: 'USD/次', label: '每次推进剂成本', asOf: '2016-04', source: SPACE_COM_2016,
+    quality: 'secondary', opened: true,
+    note: 'Musk：燃料每次 20–30 万美元（Space.com 2016 转述）。取区间均匀。它和“发射 10%”可能有少量重叠（≤ 30 万美元/次），不扣除。',
+  },
+  refurbFraction: {
+    lo: 0.01, hi: 0.1, dist: 'logUniform', unit: '每次占可复用部分造价', label: '每次翻修成本占可复用部分（一级 + 整流罩）造价',
+    asOf: '2018', source: 'https://en.wikipedia.org/wiki/SpaceX_reusable_launch_system_development_program',
+    quality: 'estimate', opened: true,
+    note: '判断。上沿约 10%：Shotwell 2016-03 说第一批复用的翻修约 300 万美元（Wikipedia 转述，打开过），约为一级加整流罩造价（0.7 × 3,670–4,900 万）的 9–12%；'
+      + 'Shotwell 2017 说首次复飞的翻修“远低于新箭一半”，而且以后会更少。下沿 1%：Block 5（2018-05）的设计目标是两次飞行之间基本不翻修，'
+      + '也与游戏的论文基线（start2027.ts launchRefurbishFraction = 1%）相同。取 1%–10% 对数均匀。之后的 25 万美元/次（Musk 2020，经转述）是 2020 年的信息，不用。',
+  },
+  launches2018: {
+    value: 21, unit: 'count/yr', label: '2018 年 Falcon 发射次数（含 1 次 Falcon Heavy）', asOf: '2018-12-31',
+    source: 'https://www.inverse.com/article/52244-every-spacex-launch-2018-video', quality: 'secondary', opened: false,
+    note: '用来把“发射 10%”换成发射台每年的固定成本：F × 台数 = 0.1 T × 21 次/年。另有“20 次成功发射”的说法（调研文件 conflicts）。',
+  },
+  pads: {
+    value: 3, unit: 'count', label: 'Falcon 发射台数（2018 与 2026 相同）', asOf: '2026',
+    source: 'https://en.wikipedia.org/wiki/Falcon_9', quality: 'secondary', opened: false,
+    note: 'SLC-40、LC-39A、SLC-4E。没有核对 2026 年是否有第四个台投入使用；台数两年相同时在公式里约掉（每次发射分摊 = 0.1 T × 21 / 2026 年次数），所以不影响结果。',
+  },
+  payloadKg: {
+    value: 17400, unit: 'kg', label: 'Falcon 9 可复用构型 LEO 运力', asOf: '2026', source: 'https://en.wikipedia.org/wiki/Falcon_9',
+    quality: 'secondary', opened: false,
+    note: '与 history.ts falconPricePerKg 同一口径。实际值也按 17,400 kg 折算，所以比较时运力约掉；一次性构型 22,800 kg 不用。',
+  },
+} satisfies Record<string, SourcedValue | SourcedRange | (SourcedInput & Record<'stage1' | 'stage2' | 'fairing' | 'launch', number>)>;
+
+/** 2019–2026 年实际发生的复用与频次（代入同一个公式算 2026 年的成本）。 */
+export const FALCON_2026 = {
+  reuses: {
+    lo: 25, hi: 37, dist: 'logUniform', unit: '次飞行/箭体', label: '每套可复用部分（一级 + 整流罩）飞几次 N',
+    asOf: '2026-08', source: 'https://en.wikipedia.org/wiki/List_of_Falcon_9_first-stage_boosters',
+    quality: 'secondary', opened: true,
+    note: '上沿 37：单枚助推器的最高飞行次数（B1067，2026-08，Wikipedia 打开过；AIAA 2026-08-25 同）。游戏里 N 取“单艘飞船出现过的最大飞行次数”（verifiedReuses），'
+      + '这里照同一规则。下沿 25：SpaceX 招股书里会计上估计的助推器寿命（招股书经 Space.com 转述，没打开原文，等级本是 primary）。'
+      + '整流罩用同一个 N：整流罩单片的纪录约 40 次（teslanorth 2026-09-20，没打开），不低于助推器。'
+      + '注意：实际机队的平均寿命更短——到 2026-08-01 共投入 58 枚 Block 5 一级，34 枚已损毁或一次性用掉（Wikipedia），所以按实际摊销的 V/N 会更大，模型值偏低。'
+      + '没有找到能算出机队平均飞行次数的逐年统计（调研文件 notFound），所以不估一个数。',
+  },
+  flightsPerYear: {
+    lo: 129, hi: 165, dist: 'uniform', unit: 'count/yr', label: '2026 年 Falcon 发射次数', asOf: '2026-12-04',
+    source: 'https://en.wikipedia.org/wiki/Falcon_9', quality: 'secondary', opened: false,
+    note: '下沿 129：start2027.ts falconLaunches2026Ytd（到 2026-12-04 的累计，未满全年）。上沿 165：2025 年全年（Wikipedia 打开过）。'
+      + '注意 AIAA 说 2026-08-25 是当年第 100 次，与 12 月初 129 次的节奏不太一致，没有核实。只影响发射台固定成本的分摊，量很小。',
+  },
+} satisfies Record<string, SourcedRange>;
+
+// ---- Starlink 订户：样本外拟合的输入 ----
+
+const WIKI_STARLINK = 'https://en.wikipedia.org/wiki/Starlink';
+/** 月份数据记在月中：t = 年 + (月 − 0.5) / 12。 */
+const mid = (y: number, m: number): number => y + (m - 0.5) / 12;
+const subPt = (y: number, m: number, value: number, note?: string): SourcedPoint => ({
+  t: mid(y, m), value, asOf: `${y}-${String(m).padStart(2, '0')}`, source: WIKI_STARLINK, quality: 'secondary', opened: true, ...(note ? { note } : {}),
+});
+
+/**
+ * Starlink 订户的 22 点表（Wikipedia「Starlink」条目的订户表，调研文件 verified，打开过原文）。订户 = 一条在用的服务线路。
+ * 调研文件把这张表标成 primary；按本项目的约定 Wikipedia 是聚合器，这里记 secondary。表的脚注指向的原始报道没有逐条核对。
+ * 多数点是“突破 X 万”式的里程碑公告（取整）。history.ts 的 starlinkSubscribers（游戏参数的拟合来源，6 点）不动。
+ */
+export const STARLINK_SUBSCRIBERS_TABLE: readonly SourcedPoint[] = [
+  subPt(2021, 2, 10e3, '公测阶段（FCC 文件经媒体转述的约 1 万户）。按“截止日之前的点全部使用、不剔除”的规则保留。'),
+  subPt(2021, 6, 100e3),
+  subPt(2021, 11, 140e3),
+  subPt(2022, 2, 250e3),
+  subPt(2022, 6, 500e3),
+  subPt(2022, 9, 700e3),
+  subPt(2022, 12, 1.0e6, 'SpaceX 2022-12-19 宣布突破 100 万。'),
+  subPt(2023, 5, 1.5e6),
+  subPt(2023, 9, 2.0e6),
+  subPt(2023, 12, 2.3e6),
+  subPt(2024, 3, 2.6e6),
+  subPt(2024, 5, 3.0e6),
+  subPt(2024, 9, 4.0e6),
+  subPt(2024, 12, 4.4e6),
+  subPt(2025, 3, 5.0e6),
+  subPt(2025, 6, 6.0e6),
+  subPt(2025, 8, 7.0e6),
+  subPt(2025, 11, 8.0e6),
+  subPt(2025, 12, 8.9e6),
+  subPt(2026, 3, 10.3e6),
+  subPt(2026, 6, 12.0e6),
+  { t: 2026.75, value: 13.6e6, asOf: '2026-09-30', source: WIKI_STARLINK, quality: 'secondary', opened: true, note: '回测的目标点（ACTUAL_2026.starlinkSubscribers），不参与拟合。' },
+];
+
+const MCDOWELL_LOG = 'https://planet4589.org/space/con/star/log.dat';
+const satPt = (t: number, value: number, asOf: string): SourcedPoint => ({ t, value, asOf, source: MCDOWELL_LOG, quality: 'primary', opened: true });
+
+/**
+ * 在运行（operational shell）的 Starlink 卫星数：McDowell 的逐日统计文件 log.dat 的 O 列（Op Shell）。
+ * 同一口径的末值 2026-12-05 是 9,284，与 start2027.ts starlinkOperating（9,278）一致，所以和游戏的“每颗卫星的用户上限”同一个分母。
+ * 2026-12-05 用 WebFetch 分段读取（文件约 68 万字符）；数值由 WebFetch 的摘要模型从原文行里抽出，2025–2026 年的几行看到了整行原文，其余只看到抽出的数。
+ * 点之间按对数线性插值（companies.ts seriesValueAt）。
+ */
+export const STARLINK_OPERATING_SATS: readonly SourcedPoint[] = [
+  satPt(2020.0, 16, '2020-01-01'),
+  satPt(2020.496, 270, '2020-07-01'),
+  satPt(2021.0, 536, '2021-01-01'),
+  satPt(2021.496, 1128, '2021-07-01'),
+  satPt(2021.904, 1459, '2021-11-27'),
+  satPt(2022.0, 1472, '2022-01-01'),
+  satPt(2022.247, 1618, '2022-04-01'),
+  satPt(2022.496, 1999, '2022-07-01'),
+  satPt(2022.748, 2546, '2022-10-01'),
+  satPt(2023.0, 3040, '2023-01-01'),
+  satPt(2023.247, 3243, '2023-04-01'),
+  satPt(2023.496, 3619, '2023-07-01'),
+  satPt(2023.748, 4158, '2023-10-01'),
+  satPt(2024.0, 4538, '2024-01-01'),
+  satPt(2024.247, 4743, '2024-04-01'),
+  satPt(2024.496, 4755, '2024-07-01'),
+  satPt(2025.0, 5138, '2025-01-01'),
+  satPt(2025.496, 6814, '2025-07-01'),
+  satPt(2025.816, 7502, '2025-10-26'),
+  satPt(2026.0, 8075, '2026-01-01'),
+  satPt(2026.496, 9278, '2026-07-01'),
+  satPt(2026.745, 9945, '2026-09-30'),
+];
+
+/**
+ * Starlink 回测的方法参数（第一次运行之前定）：
+ * - cutoff：只用 t < cutoff 的订户点定参数。规则：离目标日（2026-09-30）至少 3.75 年的最后一个年末。
+ *   3.75 年 = 1,365 游戏日，是阶段一节奏目标的下限（PLAN：45–55 现实分钟 × 364/12 天），也就是游戏在一局阶段一里用这个函数外推的时长。
+ *   2023.0 之前有 7 个点（2021-02 到 2022-12）。服务 2020 年 10 月才开始公测，所以这一项的起点晚于 2019 年初。
+ * - noiseSigmaLn：参数不确定性的取法。每次抽样给截止日之前的每个订户点乘 exp(σ·z)（z 标准正态，各点独立），用 fitLogisticFromSeries 重新拟合，
+ *   再从（同样加了噪声的）最后一个点外推。σ = 0.10：多数点是“突破 X 万”的取整公告，真实值在 X 到约 1.2X 之间，±10% 的一个标准差覆盖这个取整误差。
+ *   这只反映数据噪声带来的参数不确定性，不反映模型结构的不确定性。
+ * - 卫星数用历史上的实际值（STARLINK_OPERATING_SATS），与入轨成本一项代入实际复用次数同理：检验的是“给定实际的网络容量，需求模型能不能预测订户”。
+ * - stepYears：外推步长一周。
+ * - sensitivityCutoffs：其他年末截止日，只列结果，不判定、不计入任何汇总（主判定只用 cutoff）。
+ */
+export const STARLINK_BACKTEST = {
+  cutoff: 2023.0,
+  target: 2026.75,
+  noiseSigmaLn: 0.1,
+  stepYears: 1 / 52,
+  sensitivityCutoffs: [2022.0, 2024.0, 2025.0, 2026.0] as readonly number[],
+} as const;
+
+/** 两项独立抽样（不依赖世界线）的随机流：种子 = 回测种子 XOR 这个数，与世界线的随机流分开。 */
+export const STANDALONE_SEED_SALT = { launchCost: 0x4641_4c43, starlink: 0x5354_4c4b } as const;

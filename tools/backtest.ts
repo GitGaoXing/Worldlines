@@ -6,12 +6,13 @@
 
 import { writeFileSync } from 'node:fs';
 import {
-  PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, START_2019, type BacktestDatum,
+  ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, STANDALONE_SEED_SALT,
+  STARLINK_BACKTEST, STARLINK_SUBSCRIBERS_TABLE, START_2019, type BacktestDatum,
 } from '../src/data/backtest2019';
 import { PRIORS, type PriorSpec } from '../src/data/priors';
 import {
-  anyObservedMiss, evaluateIndicators, INDICATOR_CLASSES, INDICATORS, quantileOf, runBacktest, sensitivitySetup, START_2019_WORLD,
-  summarizeClass,
+  anyObservedMiss, evaluateIndicators, falconCostInputs, falconMidDraw, INDICATOR_CLASSES, INDICATORS, judge, quantileOf, runBacktest,
+  sensitivitySetup, starlinkPointForecast, starlinkSample, START_2019_WORLD, summarizeClass,
   type Indicator, type IndicatorResult, type Verdict,
 } from '../src/forecast/backtest';
 
@@ -132,7 +133,8 @@ console.log(`  2026 年底那一周电力封顶的世界线占比：${pct(run.li
 console.log(`  κ：${q3((l) => l.p.kappa)}　起点时间跨度：${q3((l) => l.p.H0 * 3600, 1)} 秒　G_AR：${q3((l) => l.p.G_AR, 1)} OOM`);
 
 // ---- 敏感度
-const counted = INDICATORS.filter((i) => i.kind !== 'pending');
+// 不依赖世界线的两项（入轨成本、Starlink）在各行里结果相同，不放进这张表；它们自己的敏感度见下一节。
+const counted = INDICATORS.filter((i) => i.kind !== 'pending' && !i.sample);
 console.log('\n== 敏感度：换一个合理的起点选择，判定怎么变 ==');
 console.log('  每格：模型 p50（实际值在模型分布里的分位）✓ = 在 80% 区间内，✗ = 区间外；同一种子。');
 const head = ['选择'.padEnd(36), ...counted.map((i) => i.id.padStart(16))].join('');
@@ -152,6 +154,40 @@ for (const row of sensRows) {
 }
 console.log('\n  各选择的理由：');
 for (const alt of SENSITIVITY_2019) console.log(`  - ${alt.label}：${alt.why}`);
+
+// ---- 游戏层的两项：输入拆分、点估计、Starlink 截止日敏感度
+console.log('\n== 游戏层的两项（不依赖世界线）==');
+{
+  const mid = falconMidDraw(), ci = falconCostInputs(mid);
+  const mUsd = (x: number): string => sig3(x / 1e6) + ' 百万美元';
+  const parts = {
+    amort: ci.vehicleCostUsd / ci.reuses, refurb: ci.refurbFraction * ci.vehicleCostUsd,
+    oneOff: ci.propellantUsdPerFlight, pad: (ci.padFixedUsdPerYear * ci.pads) / ci.flightsPerYear,
+  };
+  const total = parts.amort + parts.refurb + parts.oneOff + parts.pad;
+  console.log('  入轨成本：输入取区间中点时的每次飞行拆分');
+  console.log(`    总成本 T ${mUsd(FALCON_2019.listPrice.value * (1 - mid.grossMargin))}；可复用部分摊销 V/N ${mUsd(parts.amort)}（N = ${mid.reuses.toFixed(1)}）；`
+    + `翻修 ${mUsd(parts.refurb)}；二级 + 推进剂 ${mUsd(parts.oneOff)}；发射台分摊 ${mUsd(parts.pad)}（${ci.flightsPerYear} 次/年）`);
+  console.log(`    合计 ${mUsd(total)} ÷ ${ci.payloadKg} kg = ${fmt(total / ci.payloadKg, 'USD/kg')}；实际值（第三方估计）${fmt(ACTUAL_2026.launchCostPerKg.value, 'USD/kg')}${range(ACTUAL_2026.launchCostPerKg)}；`
+    + `挂牌价 ${fmt(ACTUAL_2026.falconListPricePerKg2026.value, 'USD/kg')}（对照，不比）`);
+  console.log(`    区间输入：毛利率 ${FALCON_2019.grossMargin.lo}–${FALCON_2019.grossMargin.hi}，翻修比例 ${FALCON_2019.refurbFraction.lo}–${FALCON_2019.refurbFraction.hi}，`
+    + `推进剂 ${FALCON_2019.propellant.lo / 1e3}–${FALCON_2019.propellant.hi / 1e3} 千美元，N ${FALCON_2026.reuses.lo}–${FALCON_2026.reuses.hi}，`
+    + `2026 年次数 ${FALCON_2026.flightsPerYear.lo}–${FALCON_2026.flightsPerYear.hi}（来源与理由见 src/data/backtest2019.ts）`);
+
+  const pf = starlinkPointForecast(), f = pf.fit;
+  console.log(`  Starlink：截止日 ${STARLINK_BACKTEST.cutoff}，用 ${f.points} 个点；r = ${f.r.toFixed(3)}/年，K = ${f.K === null ? '无上限' : fmt(f.K, 'count')}，`
+    + `每颗在运行卫星 ${f.subsPerSatellite === null ? '—' : f.subsPerSatellite.toFixed(0)} 户；从 ${f.tLast.toFixed(3)} 的 ${fmt(f.nLast, 'count')} 外推，不加噪声的点估计 ${fmt(pf.value, 'count')}`);
+  console.log('  Starlink 截止日敏感度（预先定好的其他年末截止日；只列结果，不判定、不计入汇总）：');
+  const actualS = ACTUAL_2026.starlinkSubscribers.value;
+  for (const c of [STARLINK_BACKTEST.cutoff, ...STARLINK_BACKTEST.sensitivityCutoffs].sort((a, b) => a - b)) {
+    const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < c).length;
+    if (used < 3) { console.log(`    截止 ${c}：只有 ${used} 个点，不够拟合`); continue; }
+    const p = starlinkPointForecast(c);
+    const v = judge(starlinkSample(N, seed ^ STANDALONE_SEED_SALT.starlink, c), actualS);
+    console.log(`    截止 ${c}${c === STARLINK_BACKTEST.cutoff ? '（主判定）' : ''}：${used} 点，r ${p.fit.r.toFixed(2)}，K ${p.fit.K === null ? '无上限' : fmt(p.fit.K, 'count')}；`
+      + `点估计 ${fmt(p.value, 'count')}；p10 / p50 / p90 ${fmt(v.p10, 'count')} / ${fmt(v.p50, 'count')} / ${fmt(v.p90, 'count')}；实际值在 ${(v.rank * 100).toFixed(0)}% 分位 ${v.inside ? '✓' : '✗'}`);
+  }
+}
 
 // ---- 这个检验能说明什么
 console.log('\n== 这个检验能说明什么、不能说明什么 ==');
@@ -181,7 +217,9 @@ console.log('- 只有一段历史。80% 区间本来就允许每个指标有 20%
 console.log('  一次落在外面不能单独证明先验错了；反过来，全部落在里面也不能证明先验对了。');
 console.log('- 剩余空间类参数（S_max 软件、η_max 每瓦算力）是从起点量的，回测照搬了 2027 的值，相当于 2019 年起跑时剩余空间少算了约');
 console.log('  8 年的进步（软件约 4 个量级、能效约 1 个量级）。这让模型在回测里略偏慢；方向已知，大小在本回测期内不大。');
-console.log('- 入轨成本和 Starlink 订户要等 M2 的游戏层经济模块，现在只列实际值。');
+console.log('- 入轨成本与 Starlink 两项（M2）用游戏层的纯函数，不依赖世界线。入轨成本的“实际值”是第三方估计，归参考类，不计入任何汇总；');
+console.log('  Starlink 订户是观测，归观测检验、计入退出码。它的参数只用 2023.0 之前的点定（样本外），但函数的形式（逻辑斯谛、上限随卫星数缩放）');
+console.log('  是看过全部历史之后选的，而且外推时代入了实际的卫星数，所以它检验的是“给定实际容量，需求方程的参数能不能从早期数据定出来”。');
 
 const elapsed = (performance.now() - t0) / 1000;
 const jsonPath = flag('--json');

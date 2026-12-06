@@ -5,12 +5,18 @@ import {
   DEFAULT_WORLD_START, initWorld, makeWorldStart, observeWorld, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
 } from '../src/sim/world';
 import {
-  ACTUAL_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, START_2019, worldStart2019Spec,
+  ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, STANDALONE_SEED_SALT,
+  STARLINK_BACKTEST, STARLINK_OPERATING_SATS, STARLINK_SUBSCRIBERS_TABLE, START_2019, worldStart2019Spec,
 } from '../src/data/backtest2019';
 import {
-  anyObservedMiss, evaluateIndicators, INDICATOR_CLASSES, INDICATORS, summarizeClass, judge, quantileOf, rankOf, runBacktest, sensitivitySetup, START_2019_WORLD,
+  anyObservedMiss, drawRange, evaluateIndicators, falconCostInputs, falconMidDraw, fitStarlinkBeforeCutoff, INDICATOR_CLASSES, INDICATORS,
+  launchCostSample, projectStarlink, rangeMid, starlinkPointForecast, starlinkSample, summarizeClass, judge, quantileOf, rankOf, runBacktest,
+  sensitivitySetup, START_2019_WORLD,
   type IndicatorResult,
 } from '../src/forecast/backtest';
+import { starshipCostPerKgFrom } from '../src/sim/launch';
+import { fitLogisticFromSeries, seriesValueAt } from '../src/sim/companies';
+import { START } from '../src/data/start2027';
 
 const ASOF_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 
@@ -93,15 +99,17 @@ describe('2019 backtest run', () => {
       expect(v.p10).toBeLessThanOrEqual(v.p50);
       expect(v.p50).toBeLessThanOrEqual(v.p90);
     }
-    expect(results.filter((r) => r.indicator.kind === 'pending').map((r) => r.indicator.id).sort()).toEqual(['launchCost', 'starlink']);
+    // M2 第二波：入轨成本和 Starlink 不再是 pending
+    expect(results.filter((r) => r.indicator.kind === 'pending')).toEqual([]);
   });
 
   it('indicators carry the agreed classes', () => {
     const byClass = (c: string): string[] => INDICATORS.filter((i) => i.kind === c).map((i) => i.id);
-    expect(byClass('observed')).toEqual(['horizon', 'computeStock', 'capex', 'aiPower2027']);
+    // Starlink 订户的实际值是观测 → observed；入轨成本的实际值是第三方估计 → reference
+    expect(byClass('observed')).toEqual(['horizon', 'computeStock', 'capex', 'aiPower2027', 'starlink']);
     expect(byClass('consistency')).toEqual(['aR2027', 'aCog2027', 'speedup2027']);
-    expect(byClass('reference')).toEqual(['trainingRun']);
-    expect(byClass('pending')).toEqual(['launchCost', 'starlink']);
+    expect(byClass('reference')).toEqual(['trainingRun', 'launchCost']);
+    expect(byClass('pending')).toEqual([]);
     expect(INDICATOR_CLASSES.map((c) => c.cls)).toEqual(['observed', 'consistency', 'reference', 'pending']);
     for (const c of INDICATOR_CLASSES) expect(c.explain.length).toBeGreaterThan(10);
   });
@@ -193,6 +201,121 @@ describe('backtest2019.ts data', () => {
         expect(d.range[0]).toBeLessThanOrEqual(d.value);
         expect(d.range[1]).toBeGreaterThanOrEqual(d.value);
       }
+    }
+  });
+});
+
+describe('M2 backtest: Falcon 9 launch cost (reference)', () => {
+  it('builds the game formula inputs from the 2019 cost structure and matches the hand formula', () => {
+    const d = falconMidDraw();
+    const ci = falconCostInputs(d);
+    const T = FALCON_2019.listPrice.value * (1 - d.grossMargin);
+    const V = (FALCON_2019.shares.stage1 + FALCON_2019.shares.fairing) * T;
+    const hand = (V / d.reuses + d.refurbFraction * V + FALCON_2019.shares.stage2 * T + d.propellantUsd
+      + (FALCON_2019.shares.launch * T * FALCON_2019.launches2018.value) / d.flightsPerYear) / FALCON_2019.payloadKg.value;
+    expect(starshipCostPerKgFrom(ci)).toBeCloseTo(hand, 9);
+    // 发射台数在公式里约掉
+    expect(starshipCostPerKgFrom({ ...ci, pads: 7, padFixedUsdPerYear: (ci.padFixedUsdPerYear * ci.pads) / 7 })).toBeCloseTo(hand, 9);
+    // 成本构成的份额和为 1
+    const s = FALCON_2019.shares;
+    expect(s.stage1 + s.stage2 + s.fairing + s.launch).toBeCloseTo(1, 12);
+  });
+
+  it('samples are deterministic, finite and inside the bounds implied by the input ranges', () => {
+    const a = launchCostSample(500, 123), b = launchCostSample(500, 123);
+    expect(Array.from(b)).toEqual(Array.from(a));
+    expect(Array.from(launchCostSample(5, 124))).not.toEqual(Array.from(a.slice(0, 5)));
+    const corner = (hiCost: boolean): number => starshipCostPerKgFrom(falconCostInputs({
+      grossMargin: hiCost ? FALCON_2019.grossMargin.lo : FALCON_2019.grossMargin.hi,
+      refurbFraction: hiCost ? FALCON_2019.refurbFraction.hi : FALCON_2019.refurbFraction.lo,
+      propellantUsd: hiCost ? FALCON_2019.propellant.hi : FALCON_2019.propellant.lo,
+      reuses: hiCost ? FALCON_2026.reuses.lo : FALCON_2026.reuses.hi,
+      flightsPerYear: hiCost ? FALCON_2026.flightsPerYear.lo : FALCON_2026.flightsPerYear.hi,
+    }));
+    const lo = corner(false), hi = corner(true);
+    for (const v of a) { expect(v).toBeGreaterThanOrEqual(lo); expect(v).toBeLessThanOrEqual(hi); }
+  });
+
+  it('range draws respect their distribution bounds; midpoints are arithmetic or geometric', () => {
+    const rng = createRng(9);
+    for (let i = 0; i < 200; i++) {
+      const u = drawRange(FALCON_2019.grossMargin, rng), l = drawRange(FALCON_2019.refurbFraction, rng);
+      expect(u).toBeGreaterThanOrEqual(0.2); expect(u).toBeLessThan(0.4);
+      expect(l).toBeGreaterThanOrEqual(0.01); expect(l).toBeLessThan(0.1);
+    }
+    expect(rangeMid(FALCON_2019.grossMargin)).toBeCloseTo(0.3, 12);
+    expect(rangeMid(FALCON_2026.reuses)).toBeCloseTo(Math.sqrt(25 * 37), 12);
+  });
+
+  it('is a reference indicator compared with a third-party estimate, not the list price', () => {
+    const ind = INDICATORS.find((i) => i.id === 'launchCost')!;
+    expect(ind.kind).toBe('reference');
+    expect(ind.actual).toBe(ACTUAL_2026.launchCostPerKg);
+    expect(ACTUAL_2026.launchCostPerKg.value).toBeLessThan(ACTUAL_2026.falconListPricePerKg2026.value / 3);
+  });
+});
+
+describe('M2 backtest: Starlink subscribers (observed, out of sample)', () => {
+  it('series are sorted, positive and carry sources; the cutoff follows the declared rule', () => {
+    for (const series of [STARLINK_SUBSCRIBERS_TABLE, STARLINK_OPERATING_SATS]) {
+      for (let i = 0; i < series.length; i++) {
+        const p = series[i];
+        expect(p.value).toBeGreaterThan(0);
+        expect(p.asOf).toMatch(ASOF_RE);
+        expect(p.source).toMatch(/^https:\/\//);
+        expect(['primary', 'secondary', 'estimate']).toContain(p.quality);
+        expect(typeof p.opened).toBe('boolean');
+        if (i > 0) expect(p.t).toBeGreaterThan(series[i - 1].t);
+      }
+    }
+    expect(STARLINK_SUBSCRIBERS_TABLE).toHaveLength(22);
+    expect(STARLINK_SUBSCRIBERS_TABLE[STARLINK_SUBSCRIBERS_TABLE.length - 1].value).toBe(ACTUAL_2026.starlinkSubscribers.value);
+    // 规则：离目标至少 3.75 年（1,365 游戏日）的最后一个年末
+    const { cutoff, target } = STARLINK_BACKTEST;
+    expect(Number.isInteger(cutoff)).toBe(true);
+    expect(target - cutoff).toBeGreaterThanOrEqual(3.75);
+    expect(target - (cutoff + 1)).toBeLessThan(3.75);
+    // 卫星数与游戏同一口径：2026-07-01 的 O 列 ≈ start2027 的在运行卫星数
+    expect(seriesValueAt(STARLINK_OPERATING_SATS, 2026.496) / START.spacex.starlinkOperating.value).toBeCloseTo(1, 2);
+  });
+
+  it('the fit uses only points before the cutoff', () => {
+    const base = fitStarlinkBeforeCutoff(STARLINK_SUBSCRIBERS_TABLE, STARLINK_BACKTEST.cutoff);
+    const tampered = STARLINK_SUBSCRIBERS_TABLE.map((p) => (p.t < STARLINK_BACKTEST.cutoff ? p : { ...p, value: p.value * 7 }));
+    expect(fitStarlinkBeforeCutoff(tampered, STARLINK_BACKTEST.cutoff)).toEqual(base);
+    const used = STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < STARLINK_BACKTEST.cutoff);
+    expect(base.points).toBe(used.length);
+    const raw = fitLogisticFromSeries(used);
+    expect(base.r).toBe(raw.r);
+    expect(base.tLast).toBe(used[used.length - 1].t);
+    if (raw.K !== null && raw.K > 0) expect(base.subsPerSatellite! * seriesValueAt(STARLINK_OPERATING_SATS, base.tLast)).toBeCloseTo(raw.K, 3);
+  });
+
+  it('projection with constant capacity equals the closed-form logistic; no cap means pure exponential', () => {
+    const flat = [{ t: 2000, value: 1000 }, { t: 2100, value: 1000 }];
+    const fit = { cutoff: 2023, points: 7, r: 1.2, K: 5e6, subsPerSatellite: 5000, tLast: 2022.9, nLast: 1e6 };
+    const dt = 2026.75 - 2022.9;
+    const closed = 5e6 / (1 + (5e6 / 1e6 - 1) * Math.exp(-1.2 * dt));
+    expect(projectStarlink(fit, 2026.75, flat)).toBeCloseTo(closed, 0);
+    expect(projectStarlink({ ...fit, K: null, subsPerSatellite: null }, 2026.75, flat)).toBeCloseTo(1e6 * Math.exp(1.2 * dt), -2);
+  });
+
+  it('samples are deterministic and the point forecast sits inside the sampled range', () => {
+    const a = starlinkSample(300, 77), b = starlinkSample(300, 77);
+    expect(Array.from(b)).toEqual(Array.from(a));
+    for (const v of a) expect(Number.isFinite(v) && v > 0).toBe(true);
+    const p = starlinkPointForecast().value;
+    expect(p).toBeGreaterThan(quantileOf(a, 0.05));
+    expect(p).toBeLessThan(quantileOf(a, 0.95));
+    const ind = INDICATORS.find((i) => i.id === 'starlink')!;
+    expect(ind.kind).toBe('observed');
+    expect(Array.from(ind.sample!(50, 5))).toEqual(Array.from(starlinkSample(50, 5 ^ STANDALONE_SEED_SALT.starlink)));
+  });
+
+  it('every sensitivity cutoff with at least three points can be fitted', () => {
+    for (const c of STARLINK_BACKTEST.sensitivityCutoffs) {
+      if (STARLINK_SUBSCRIBERS_TABLE.filter((p) => p.t < c).length < 3) continue;
+      expect(Number.isFinite(starlinkPointForecast(c).value)).toBe(true);
     }
   });
 });
