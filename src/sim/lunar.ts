@@ -4,7 +4,7 @@
 // 【所有权】切片 state.lunar。只有本文件改写它（companies 读 base.built 和 lunarAutonomy 维护 boring.lunarTunnelMPerWeek）。
 // 读：projects.completedToday 与 projects.list（月面项目完工）；launch.today.deliveredKg.lunarCargo（今天送到月面的地球物资，kg，
 //     E 包已除以地月架次倍数）与 .orbitalCompute（今天地球送上轨道的质量，进窗口）；optimus.stock.lunar（只读镜像到 optimusOnMoon）；
-//     companies.boring.lunarTunnelMPerWeek；orbital.design（公开的质量配比）；events.announced（公开过的 ROB 里程碑；
+//     companies.boring.lunarTunnelMPerWeek；orbital.design（公开的质量配比）与 orbital.depot.perKitKg（M4-K）；events.announced（公开过的 ROB 里程碑；
 //     不读 world.state.ms，见设计第 9 节）；科技效果 teleopProductivity（地月中继）、lunarProductivity（月面 Optimus 产出）。
 // 写：只写 state.lunar。发件箱 today.toOrbitKg（今天投射上轨道的月面物料，kg），orbital 排在后面读（二波 K 包装配成 moon 来源批次）。
 // 随机流：'lunar' 不用（本模块全是确定的）。
@@ -28,7 +28,8 @@
 //        封顶 = min(月面 Optimus × LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS × lunarProductivity, 剩电 / 每 kg/年 的耗电,
 //        产能 + 物资库存 / LUNAR_VITAMIN_KG_PER_KG_YEAR)；多出来的产能按 LUNAR_VITAMIN_KG_PER_KG_YEAR 扣物资。
 //        满可用率时 420 天翻一倍，任何情况下都不会更快（物理下界 364 天，见 balance）。
-//     f. 投射：当天能投 = Σ 额定吞吐 / 364 × 投射器电力系数 × 月夜因子（设计 6.3）；按在轨卫星设计的质量配比（orbital.design：
+//     f. 投射：当天能投 = Σ 额定吞吐 / 364 × 投射器电力系数 × 月夜因子（设计 6.3）；按轨道物料仓的读数 orbital.depot.perKitKg
+//        （M4-K：一颗计算套件要的三类物料，阶段三 orbital 每天收盘写）的比例、还没有这个读数时按在轨卫星设计的质量配比（orbital.design：
 //        太阳翼 (1 − 平台) × panelShare、散热板 (1 − 平台) × radiatorShare、结构件 = 平台份额）在三类库存之间注水分配；
 //        LUNAR_DRIVER_LOSS_SHARE 进 cum.lostKg，其余进发件箱 today.toOrbitKg、记 cum.launchedKg。
 //     g. 压力（kg/年）：demand = 当天产出折年，supply = 投射器的实际吞吐折年。
@@ -452,11 +453,15 @@ function operate(s: GameState): void {
       L.cargo.cumUsedKg += used;
     }
   }
-  // f. 投射：按在轨卫星设计的质量配比注水分配
+  // f. 投射：按轨道物料仓给的“每颗套件要的物料”（M4-K：orbital.depot.perKitKg）注水分配；还没有这个读数时按在轨卫星设计的质量配比
   const throwKgPerYear = driverRatedOf(L) * driverPF * night;
   if (throwKgPerYear > 0 && st.panel + st.radiator + st.structure > 0) {
-    const d = s.orbital.design, bus = SAT_BUS_MASS_SHARE;
-    waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, (1 - bus) * d.panelShare, (1 - bus) * d.radiatorShare, bus);
+    const kk = s.orbital.depot.perKitKg;
+    if (kk.panel + kk.radiator + kk.structure > 0) waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, kk.panel, kk.radiator, kk.structure);
+    else {
+      const d = s.orbital.design, bus = SAT_BUS_MASS_SHARE;
+      waterFill(throwKgPerYear / DAYS_PER_YEAR, st.panel, st.radiator, st.structure, (1 - bus) * d.panelShare, (1 - bus) * d.radiatorShare, bus);
+    }
     const xp = FILL.panel, xr = FILL.radiator, xs = FILL.structure;
     st.panel -= xp; st.radiator -= xr; st.structure -= xs;
     const keep = 1 - LUNAR_DRIVER_LOSS_SHARE;

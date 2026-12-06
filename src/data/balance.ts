@@ -1238,3 +1238,44 @@ export const TECH_SET_M4 = {
 export const TECH_REPEAT_WORK_GROWTH = 2;
 /** 发射降本迭代每级给入轨成本（techEffect 'flightCost'）乘的倍数（设计 8.4 的例子：每级 −5%）。设定值；等级上限见 data/tech.ts。 */
 export const TECH_REPEAT_FLIGHT_COST_MUL = 0.95;
+
+// ---- M4-K：月面物料上轨道装配、跨包不变量（orbital.ts 的物料仓与计算套件；invariants.ts 的 I-3 两条链、I-5、I-6）----
+// 归实现包 K（一波第二批）。放：月面物料的等效性能（太阳翼比功率、月壤散热板面密度、结构件质量倍数）、计算套件里地球平台件的份额、
+// 物料仓的缓冲天数、不变量 I-6 的单日增长上限，以及按规格档的平台占比表（chips 与 orbital 共用）。
+
+/**
+ * 规格档 → 平台质量占比（orbital.busShareOf 与 chips 估算单星芯片功率共用；值就是上面「M4-A」的两个常数，ai1 逐位不变）。
+ * 放在数据层：chips.ts 读这张表就不用 import orbital.ts（orbital.ts 已经 import chips.ts，反过来会成环）。
+ */
+export const SAT_BUS_MASS_SHARE_BY_CLASS: Readonly<Record<'ai1' | 'heavy', number>> = { ai1: SAT_BUS_MASS_SHARE, heavy: SAT_HEAVY_BUS_MASS_SHARE };
+
+/**
+ * 月壤工艺太阳翼的比功率（标称发电），W/kg（设计 6.2 的 150：约为阶段三地球薄膜 250+ W/kg 的 0.6）。
+ * 设定值，待核：M4_DATA.json 第 8 项（查不到月壤电池的比功率；地球同类薄膜 / 砷化镓空间阵列常见 100–300 W/kg，未核）。
+ */
+export const LUNAR_PANEL_W_PER_KG = 150;
+/**
+ * 月壤散热板（熔融月壤电解得到的铝、铁做翅片，没有热管工质和复合材料）的面密度，kg/m²；地球热管式是
+ * START.engineering.radiatorArealDensityHeatPipe（5 kg/m²）。设定值，待核：M4_DATA.json 与研究清单都没有这一项（取地球热管式的 2 倍）。
+ */
+export const LUNAR_RADIATOR_KG_PER_M2 = 10;
+/**
+ * 月面造的结构件相对地球结构件的质量倍数（同样刚度，用月面冶炼的铝、铁、玻璃纤维代替碳纤维复合材料）。
+ * 设定值，待核：M4_DATA.json 与研究清单都没有这一项。
+ */
+export const LUNAR_STRUCTURE_MASS_FACTOR = 1.5;
+/**
+ * 计算套件里从地球带的平台件占整星平台质量的份额：星务计算机、姿控、电推、电源管理、激光终端这类月壤造不了的电子与机电件；
+ * 其余（主结构、支架、线束）月面造。设定值，待核：航天器干质量的常见分配（结构与线束约占平台的一半多），没有查证来源。
+ */
+export const LUNAR_KIT_CORE_BUS_SHARE = 0.4;
+/**
+ * 在轨物料仓的上限：每类物料最多留“在途与在仓的计算套件要用的 + 卫星产线这么多天要用的”，多出来的当天丢弃（离轨处理，
+ * 记在 orbital.depot.scrappedKg）。没有产线时只留套件要用的。设定值：一个月，够吸收月夜和发射排期的起伏。
+ */
+export const LUNAR_DEPOT_BUFFER_DAYS = 30;
+/**
+ * 不变量 I-6 的单日增长上限（设计第 12 节；取代 PLAN 的“单步增长超过 5% 时自动细分子步”，设计差异 #3）。
+ * 对在轨发电、月壤三条产线、Optimus 年产检查 x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升（白名单见 invariants.ts「M4-K」）。
+ */
+export const MAX_DAILY_GROWTH = 0.05;

@@ -2,7 +2,9 @@
 //
 //   1. 算力 ≤ min(发电, 散热, 芯片) × 每瓦算力：在轨每个批次、地面每个机房都检查。
 //   2. 资金和质量不为负、都是有限数。
-//   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。
+//   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。M4-K 起按来源拆成两条链（I-3，设计第 12 节）：
+//      地球链 入轨 = 在轨的地球部分（地球整星 + 月面装配卫星里的套件）+ 物料仓里的套件 + 地球侧移除；
+//      月球链 lunar.cum.launchedKg = 在轨的月面部分 + 物料仓里的月面物料 + 月球侧移除 + 物料仓丢弃。
 //   4. 市场收入不超过市场上限：六个市场逐个检查（收入 ≤ 需求 ≤ 上限），compute.serve 镜像的收入 ≤ 需求合计；
 //      六个市场分到的服务算力合计不超过服务算力。
 //   5. 日历：世界层周数 = floor(day / 7)；信誉在 0–100；阶段在 1–6。
@@ -16,15 +18,22 @@
 //      累计剂量有限、空间级份额在 0–1、扣下的卫星与空间级备料不为负、出力系数在 (0, 1]、级联状态自洽。第 1 条的“metrics 与批次一致”
 //      乘出力系数。
 //      （M4-C，文件末尾）体力两类的收入 ≤ 销售能力、markets.phys 是 cats 的镜像、Robotaxi 不重复记账；岗位交给 Grok 的份额在 0–1。
+//  11. （M4-K）物料仓与计算套件的账（物料、丢弃量非负；在仓的都是套件；等发射的地球部分 = 质量；物料仓够在途与在仓的套件装配——
+//      造套件时预订，所以套件到轨当天装完、不积压；在轨批次都不是套件，地球整星的地球部分 = 整星质量，月面装配卫星的地球部分在
+//      0 和整星质量之间）；I-5 跨切片 optimus.stock.lunar = lunar.optimusOnMoon（tick 结束时；阶段三之前两边都是 0）；
+//      I-6 单日增长上限：在轨发电、月壤三条产线、Optimus 年产 x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升
+//      （发电：当天入轨的发电；产线：当天完工的同类项目；Optimus：跳到产线铭牌产能以内都算正常）。参照在 orbital.growth（阶段 ≥ 2）。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
   CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP, TERAFAB_MAX_MODULES,
   KESSLER_DEBRIS_MAX, KESSLER_HARD_CAP_SLACK, MAX_COHORTS,
+  LUNAR_PHASE, MAX_DAILY_GROWTH,
 } from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
-import { manifestKg, shellCapacity, SHELL_IDS, specEffectiveW } from './orbital';
+import { depotKitsKg, kitMaterialNeed, manifestKg, shellCapacity, SHELL_IDS, specEffectiveW } from './orbital';
+import { techEffect } from './tech';
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
 import { checkLunarInvariants } from './lunar';
@@ -48,6 +57,16 @@ function nonNeg(name: string, x: number): void {
 
 function finite(name: string, x: number): void {
   if (!Number.isFinite(x)) throw new InvariantError(`${name} = ${x}`);
+}
+
+/** （M4-K）have 比 want 少（超出容差）。 */
+function short(have: number, want: number): boolean {
+  return have < want * (1 - REL_TOL) - 1e-6;
+}
+
+/** （M4-K）x 超过上限 cap（超出容差）。 */
+function over(x: number, cap: number): boolean {
+  return x > cap * (1 + REL_TOL) + 1e-6;
 }
 
 export function checkInvariants(s: GameState): void {
@@ -88,30 +107,48 @@ export function checkInvariants(s: GameState): void {
   if (gm.flops > gm.effectiveW * maxSiteEff(s) * (1 + REL_TOL) + 1e-6) throw new InvariantError('地面算力超过有效功率 × 能效');
 
   // 1 + 2. 在轨
-  let effSum = 0, massSum = 0;
+  // M4-K：在轨质量按来源拆成地球部分（earthSum）与月面部分（moonSum），给第 3 组的两条链用
+  let effSum = 0, earthSum = 0, moonSum = 0;
   for (const k of s.orbital.cohorts) {
     const x = k.spec;
     nonNeg(`批次 ${k.id} 数量`, k.count);
     for (const v of [x.massKg, x.panelKg, x.radiatorKg, x.computeKg, x.busKg, x.powerW, x.heatW, x.chipW, x.flopsPerJ]) nonNeg(`批次 ${k.id} 规格`, v);
     const e = specEffectiveW(x);
     if (e > Math.min(x.powerW, x.heatW, x.chipW) * (1 + REL_TOL)) throw new InvariantError(`批次 ${k.id} 有效功率超过 min(发电, 散热, 芯片)`);
-    effSum += k.count * e; massSum += k.count * x.massKg;
+    effSum += k.count * e;
+    if (x.kit) throw new InvariantError(`批次 ${k.id} 是没装配的计算套件，不该在轨`);
+    if (k.source === 'earth') {
+      if (x.earthKg !== x.massKg) throw new InvariantError(`地球来源批次 ${k.id} 的地球部分 ${x.earthKg} kg ≠ 整星质量 ${x.massKg} kg`);
+      earthSum += k.count * x.massKg;
+    } else {
+      if (!(x.earthKg > 0 && x.earthKg <= x.massKg)) throw new InvariantError(`月球来源批次 ${k.id} 的地球部分 ${x.earthKg} kg 不在 (0, 整星质量 ${x.massKg} kg] 里`);
+      earthSum += k.count * x.earthKg;
+      moonSum += k.count * (x.massKg - x.earthKg);
+    }
   }
   const om = s.orbital.metrics;
   if (om.effectiveW > Math.min(om.powerW, om.heatW, om.chipW) * (1 + REL_TOL) + 1e-6) throw new InvariantError('在轨有效功率超过 min(发电, 散热, 芯片)');
   // M4-A：metrics.effectiveW 乘了出力系数（太阳风暴安全模式时 < 1，平时恰好是 1）
   if (!near(om.effectiveW, effSum * om.availability) && s.day > 0) throw new InvariantError(`在轨 metrics 与批次不一致：${om.effectiveW} vs ${effSum} × ${om.availability}`);
 
-  // 3. 质量守恒
+  // 3. 质量守恒（M4-K：I-3 按来源拆成两条链）
   const L = s.launch.cum;
   nonNeg('入轨质量', L.deliveredKg.orbitalCompute); nonNeg('发射损失', L.lostKg.orbitalCompute);
   const mk = manifestKg(s.orbital);
   nonNeg('待发射质量', mk);
+  // 地球链：造好的（整星 + 计算套件）= 待发射 + 入轨 + 发射损失；入轨 = 在轨的地球部分 + 物料仓里的套件 + 地球侧移除
   if (!near(s.orbital.cumBuiltKg, mk + L.deliveredKg.orbitalCompute + L.lostKg.orbitalCompute)) {
     throw new InvariantError(`造星质量 ${s.orbital.cumBuiltKg} ≠ 待发射 ${mk} + 入轨 ${L.deliveredKg.orbitalCompute} + 损失 ${L.lostKg.orbitalCompute}`);
   }
-  if (!near(L.deliveredKg.orbitalCompute, massSum + s.orbital.cumRemovedKg)) {
-    throw new InvariantError(`入轨质量 ${L.deliveredKg.orbitalCompute} ≠ 在轨 ${massSum} + 移除 ${s.orbital.cumRemovedKg}`);
+  const kitKg = depotKitsKg(s.orbital);
+  if (!near(L.deliveredKg.orbitalCompute, earthSum + kitKg + s.orbital.cumRemovedKg)) {
+    throw new InvariantError(`入轨质量 ${L.deliveredKg.orbitalCompute} ≠ 在轨（地球部分）${earthSum} + 物料仓里的套件 ${kitKg} + 移除 ${s.orbital.cumRemovedKg}`);
+  }
+  // 月球链：投射上轨道的月面物料 = 在轨的月面部分 + 物料仓里的月面物料 + 月球侧移除 + 物料仓丢弃
+  const dp = s.orbital.depot;
+  const depotKg = dp.panelKg + dp.radiatorKg + dp.structureKg;
+  if (!near(s.lunar.cum.launchedKg, moonSum + depotKg + s.orbital.cumRemovedMoonKg + dp.scrappedKg)) {
+    throw new InvariantError(`月球链不平：投射上轨道 ${s.lunar.cum.launchedKg} kg ≠ 在轨（月面部分）${moonSum} + 物料仓 ${depotKg} + 移除 ${s.orbital.cumRemovedMoonKg} + 丢弃 ${dp.scrappedKg}`);
   }
   nonNeg('芯片库存', s.chips.inventoryW);
   const rs = s.chips.reserved;
@@ -222,6 +259,63 @@ export function checkInvariants(s: GameState): void {
   const kz = ob.kessler;
   nonNeg('级联损失率', kz.lossRatePerYear);
   if (kz.cascadeActive !== (kz.shell !== null)) throw new InvariantError(`级联状态不一致：进行中 = ${kz.cascadeActive}，壳层 = ${kz.shell}`);
+
+  // 11. （M4-K）物料仓与计算套件
+  nonNeg('物料仓的太阳翼物料', dp.panelKg); nonNeg('物料仓的散热板物料', dp.radiatorKg); nonNeg('物料仓的结构物料', dp.structureKg);
+  nonNeg('物料仓丢弃的物料', dp.scrappedKg);
+  let anyKit = dp.kits.length > 0;
+  for (const m of dp.kits) {
+    nonNeg('物料仓里等装配的套件数', m.count);
+    if (!m.spec.kit) throw new InvariantError('物料仓的套件清单里有不是计算套件的规格');
+    if (m.spec.earthKg !== m.spec.massKg) throw new InvariantError(`物料仓里套件的地球部分 ${m.spec.earthKg} kg ≠ 套件质量 ${m.spec.massKg} kg`);
+  }
+  // 等发射的（整星或套件）都是地球造的：地球部分 = 质量
+  for (const m of ob.manifest) {
+    if (m.spec.earthKg !== m.spec.massKg) throw new InvariantError(`待发射的地球部分 ${m.spec.earthKg} kg ≠ 质量 ${m.spec.massKg} kg`);
+    if (m.spec.kit) anyKit = true;
+  }
+  for (const m of ob.held) {
+    if (m.spec.earthKg !== m.spec.massKg) throw new InvariantError(`扣下的地球部分 ${m.spec.earthKg} kg ≠ 质量 ${m.spec.massKg} kg`);
+    if (m.spec.kit) anyKit = true;
+  }
+  // 预订：在途（manifest、held）与在仓的套件要的月面物料都在仓里（造套件时预订，上限不丢预订的部分），所以套件到轨当天就能装上，
+  // 物料仓里不会积压套件。没有套件时（阶段一、二）不用算。
+  if (anyKit) {
+    const need = kitMaterialNeed(ob);
+    if (short(dp.panelKg, need.panel) || short(dp.radiatorKg, need.radiator) || short(dp.structureKg, need.structure)) {
+      throw new InvariantError(`物料仓不够在途与在仓的套件装配：太阳翼 ${dp.panelKg} / ${need.panel}、散热板 ${dp.radiatorKg} / ${need.radiator}、结构 ${dp.structureKg} / ${need.structure} kg`);
+    }
+  }
+
+  // I-5 跨切片：月面 Optimus 的镜像（lunar 在 6b 照 optimus.stock.lunar 抄；阶段三之前两边都是 0）
+  if (s.optimus.stock.lunar !== s.lunar.optimusOnMoon) {
+    throw new InvariantError(`I-5：optimus.stock.lunar = ${s.optimus.stock.lunar} ≠ lunar.optimusOnMoon = ${s.lunar.optimusOnMoon}`);
+  }
+
+  // I-6 单日增长上限：x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升。参照在 orbital.growth（阶段 ≥ 2 每天在 stepOrbital 末尾记），
+  // 只比相邻两天的两次记录（阶段二的第一天、读档后的第一天没有“昨天”，不比）。
+  const g = ob.growth, ya = g.prev, td = g.cur;
+  if (ya.day >= 0 && td.day === ya.day + 1) {
+    const up = 1 + MAX_DAILY_GROWTH;
+    // 在轨发电：经 addCohort 入轨的（交付、月面装配）另加——机队小的时候一次交付就能让发电翻倍
+    if (over(td.powerW, ya.powerW * up + g.addedW)) {
+      throw new InvariantError(`I-6：在轨发电一天从 ${ya.powerW} W 涨到 ${td.powerW} W（当天入轨 ${g.addedW} W），超过 ×${up}`);
+    }
+    // 月壤三条产线：当天完工的产线项目（lunar.today.plantsAddedKgPerYear，三类合计）另加
+    const add = s.lunar.today.plantsAddedKgPerYear;
+    if (over(td.panelKgPerYear, ya.panelKgPerYear * up + add) || over(td.radiatorKgPerYear, ya.radiatorKgPerYear * up + add)
+      || over(td.structureKgPerYear, ya.structureKgPerYear * up + add)) {
+      throw new InvariantError(`I-6：月壤产线一天从 ${ya.panelKgPerYear} / ${ya.radiatorKgPerYear} / ${ya.structureKgPerYear} 涨到 `
+        + `${td.panelKgPerYear} / ${td.radiatorKgPerYear} / ${td.structureKgPerYear} kg/年（当天完工 ${add} kg/年），超过 ×${up}`);
+    }
+    // Optimus 年产：产线投产、召回结束、科技提高单线上限都是一次性跃升，跳到铭牌产能（Σ 产线满产产能 × optimusLineCap）以内都算正常
+    let plate = 0;
+    for (const l of s.optimus.lines) plate += l.capacityPerYear;
+    plate *= techEffect(s, 'optimusLineCap');
+    if (over(td.optimusPerYear, Math.max(ya.optimusPerYear * up, plate))) {
+      throw new InvariantError(`I-6：Optimus 年产一天从 ${ya.optimusPerYear} 涨到 ${td.optimusPerYear} 台/年，超过 ×${up} 与铭牌产能 ${plate}`);
+    }
+  }
 
   // M4-C：体力两类（第 4 条扩到体力市场）与“岗位交给 Grok”
   checkPhysMarketsM4C(s);

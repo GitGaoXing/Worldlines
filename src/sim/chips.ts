@@ -51,7 +51,7 @@
 import {
   CHIP_DEMAND_HORIZON_YEARS, CHIP_INVENTORY_MAX_DAYS, CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, CHIP_QUOTA_GROWTH_PER_YEAR,
   CHIP_RESERVE_HOLD_DAYS, CHIP_SPACE_GRADE_PREMIUM, CHIP_SPACE_GRADE_SHARE_MAX, CHIP_SPLIT_START, CHIP_W_PER_WAFER, DAYS_PER_YEAR,
-  SAT_BUS_MASS_SHARE, TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR, TERAFAB_RAMP_DAYS,
+  SAT_BUS_MASS_SHARE_BY_CLASS, TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR, TERAFAB_RAMP_DAYS,
   TERAFAB_TESLA_SHARE, TERAFAB_UNIT_COST_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE, TERAFAB_YIELD_BOOST_SPEEDUP, TERAFAB_YIELD_DECISION_AT,
   TERAFAB_YIELD_START,
 } from '../data/balance';
@@ -297,10 +297,12 @@ function terafabCompletedToday(s: GameState): boolean {
 /**
  * 单颗当前设计卫星的芯片功率，W（与 orbital.satSpec 同式：计算载荷质量 × 计算载荷比功率；不分配内存）。
  * 比功率含科技效果 satComputeWPerKg（M4 地基修正了漏读，效果为 1 时逐位不变）。
+ * M4-K：平台占比按规格档（balance 的 SAT_BUS_MASS_SHARE_BY_CLASS，与 orbital.busShareOf 同一张表；不 import orbital，免得成环）；
+ * ai1 的值就是 SAT_BUS_MASS_SHARE，逐位不变。
  */
 function satChipW(s: GameState): number {
   const d = s.orbital.design;
-  return d.massKg * (1 - SAT_BUS_MASS_SHARE) * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
+  return d.massKg * (1 - SAT_BUS_MASS_SHARE_BY_CLASS[d.sizeClass]) * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
 /** （M4-B）把一期单体字段抄进第 0 号模块 tf0（没有就新建）。一期的爬坡是按天数算的，进度由良率反推。 */

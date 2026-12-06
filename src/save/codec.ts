@@ -19,7 +19,7 @@ import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
 import { initOptimus, optimusUnitCostUsd, seedBuiltByYear } from '../sim/optimus';
 import { initLunar } from '../sim/lunar';
-import { shellDoseRadPerYear } from '../sim/orbital';
+import { initDepot, initGrowth, shellDoseRadPerYear } from '../sim/orbital';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -210,6 +210,7 @@ function migrate3to4(o: Json): Json {
  *   （与 satSpec 在阶段一给的值相同，同结构照样合并）；shells.sso.sats = 在轨颗数，其余为 0；kessler 不在进行（shell = null）；
  *   metrics 的 backhaulBps、sellableFlops 为 0，specificPowerWPerKg = 有效功率 / 在轨质量（与 summarizeOrbital 同式），出力系数 1；
  *   M4-A 的新字段取初值：cumRemovedMoonKg = 0、held = []、stagedSpaceChipW = 0、stormSafeUntilDay = -1。
+ *   M4-K：规格补 earthKg = massKg、kit = false（地球整星）；depot（物料仓）、growth（不变量 I-6 的参照）取 initDepot / initGrowth 的初值。
  *   chips.modules：Terafab 一期已投产的记成第 0 号模块 tf0（片/月记 0；M4-B 起带 rampProgress / boosted / asked，新开局投产时 chips.syncPhaseOneModule 写成同样的形状），否则为空；chips.grade：库存全部算标准级。
  *   compute.backhaulLimited = false、soldFlops = 0。launch：载荷补 lunarCargo = 0（当天与累计），padAnnualCap 按发射台数取 FAA 上限，
  *   payloadClassKg = { 存档里的单次运力, 0 }，cislunarMultiplier = LUNAR_CARGO_FLIGHTS_PER_DELIVERY。
@@ -257,8 +258,10 @@ function migrate4to5(o: Json): Json {
   const om = orbital.metrics as Json;
   const tempK = START.engineering.radiatorTempAi1.value;
   const doseSso = shellDoseRadPerYear('sso'); // = satSpec 在 sso、没有加固时给的年剂量
+  // M4-K：第 4 版的卫星都是地球整星，earthKg = massKg、kit = false（与 satSpec 给的值相同）
   const specV5 = (sp: unknown): Json => ({
     ...(sp as Json), radiatorTempK: tempK, linkBps: 0, radiationRadPerYear: doseSso, shell: 'sso', spaceGradeShare: 0,
+    earthKg: (sp as Json).massKg as number, kit: false,
   });
   const omMassKg = om.massKg as number, omEffW = om.effectiveW as number;
   const orbitalV5: Json = {
@@ -275,6 +278,9 @@ function migrate4to5(o: Json): Json {
     held: [],
     stagedSpaceChipW: 0,
     stormSafeUntilDay: -1,
+    // M4-K：物料仓与 I-6 的参照取初值（阶段一里一直是初值）
+    depot: initDepot(),
+    growth: initGrowth(),
   };
 
   // ---- 芯片

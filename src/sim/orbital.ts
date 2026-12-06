@@ -4,10 +4,11 @@
 // 读：launch.today（当天送入轨道 / 损失的算力卫星质量），chips（调 takeChips('orbital', …) 造星；领之前读 chips.grade.space），
 // projects.completedToday（satelliteLine 完工 → 产能增加），tech（效果键、加成键），phase.current（阶段二起的机制）。
 //
-// 【质量守恒】（invariants.ts 检查）
-//   cumBuiltKg = 待发射质量（manifest + held，manifestKg）+ launch.cum.deliveredKg.orbitalCompute + launch.cum.lostKg.orbitalCompute
-//   launch.cum.deliveredKg.orbitalCompute = 地球来源的在轨批次质量合计 + cumRemovedKg
-//   月球来源的批次（实现包 K 接上）另成一条链：月球来源批次质量 + cumRemovedMoonKg；移除时按批次来源记到两个累计量之一。
+// 【质量守恒】（invariants.ts 检查；M4-K 起按来源拆成两条链，设计第 12 节 I-3）
+//   地球链：cumBuiltKg（整星 + 计算套件）= 待发射质量（manifest + held，manifestKg）+ launch.cum.deliveredKg.orbitalCompute + launch.cum.lostKg.orbitalCompute
+//           launch.cum.deliveredKg.orbitalCompute = Σ 在轨批次的地球部分（地球整星的 massKg、月面装配卫星的 earthKg）+ 物料仓里的套件 + cumRemovedKg
+//   月球链：lunar.cum.launchedKg = Σ 月面装配卫星的月面部分（massKg − earthKg）+ 物料仓里的月面物料 + cumRemovedMoonKg + depot.scrappedKg
+//   移除（退化、离轨、级联、风暴）时，月球来源批次的质量按 earthKg 拆成两份分别记进 cumRemovedKg、cumRemovedMoonKg。
 //
 // 【M2 的行为】
 // - 产线：产能 lineCapacityPerYear = 已完工的卫星产线项目的规模之和（开局 0，0 时不造星）。第一条产线完工时，
@@ -68,12 +69,32 @@
 //   瓦后空间级部分 = min(领之前的空间级库存, got)，累计在 stagedSpaceChipW；造星时 spec.spaceGradeShare = stagedSpaceChipW / stagedChipW，
 //   备料按比例扣。本包的工作树里 grade.space 恒为 0。
 // 【不归 A】回传带宽（spec.linkBps、metrics.backhaulBps / sellableFlops 恒为 0，F 包接）；月面物料装配（K 包，用 addCohort(…, 'moon')）。
+//
+// 【M4 实现包 K：月面物料上轨道装配（设计 6.2、6.3 的轨道一侧）】阶段 < 3 什么都不做（逐位不变）。阶段三起：
+// - 物料仓 depot：每天把 lunar.today.toOrbitKg（kg，三类，已扣投射损失）收进 panelKg / radiatorKg / structureKg。
+// - 计算套件（地球只送芯片）：规格见 moonKitSpec——同一设计按“功能等效”换成月面物料：太阳翼按当前地球比功率要的发电换成
+//   LUNAR_PANEL_W_PER_KG 的月壤太阳翼，散热板按同样面积换成 LUNAR_RADIATOR_KG_PER_M2，平台里 LUNAR_KIT_CORE_BUS_SHARE 的电子与机电件
+//   从地球带、其余结构月面造（× LUNAR_STRUCTURE_MASS_FACTOR）。所以发电、散热、芯片三约束（以及壳层、剂量、板温）与同设计的地球整星相同，
+//   整星更重、发射质量只有套件。spec.kit = true 时 massKg = earthKg = 计算载荷 + 地球平台件（launch 按它装船），panelKg、radiatorKg
+//   和 busKg 里的月面结构是装配时要从物料仓领的。芯片照旧只从地球库存领（takeChips('orbital')）；平台钱按套件质量付（Wright 律同一条曲线，
+//   计入累计造星数），月面物料不另收钱（钱花在月面项目上了）。
+// - 造套件还是整星：每造一颗时看物料仓里“还没被在途、在仓的套件预订”的物料够不够装一颗（三类都够）——够就造套件，不够就造整星。
+//   不设开关：套件的单星性能与整星相同、发射质量约 1/5、平台钱只付套件那部分，没有不用的理由。
+// - 装配：套件到轨进 depot.kits；物料够就当天装成 source = 'moon' 的批次（addCohort(…, 'moon')，整星质量 = 各部件之和，earthKg = 套件质量），
+//   不够的等物料（预订规则保证在途套件到轨时物料一定在仓里，正常 depot.kits 当天清空）。
+// - 上限：每类物料最多留“在途与在仓套件要的 + 产线 LUNAR_DEPOT_BUFFER_DAYS 天要的”，多的当天丢弃（离轨处理，记 depot.scrappedKg，
+//   进月球质量链）。投射多了又没有套件（没有产线、缺芯片）时物料就这样丢掉，读数 scrappedKg 会涨。
+// - 配比：depot.perKitKg = 当天一颗套件要的三类物料；月面投射器第二天按它的比例分三类（lunar.ts 的最小改动，原来按地球整星的质量
+//   配比投，散热板只够约六成，其余四成到轨就得丢）。
+// - I-6 的参照 growth：阶段 ≥ 2 每天在 stepOrbital 末尾 prev ← cur、cur ← 当天的在轨发电、月壤三条产线、Optimus 年产；addCohort 记下
+//   入轨的发电（交付与装配，I-6 的白名单）。阶段一停在初值（第 4 版存档迁移后与没存过档的一局逐键相同）。
 
 import {
   CHIP_SPACE_GRADE_DOSE_FACTOR, DAYS_PER_WEEK, DAYS_PER_YEAR, FCC_WARN_LEAD_DAYS, KESSLER_CASCADE_DAYS, KESSLER_CASCADE_DEBRIS,
   KESSLER_CASCADE_LOSS_PER_YEAR, KESSLER_DEBRIS_MAX, KESSLER_DEORBIT_RESPONSE_SHARE, KESSLER_HARD_CAP_SLACK, KESSLER_RATE_PER_YEAR,
-  KESSLER_WARN_UTILIZATION, MAX_COHORTS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE, SAT_DEGRADATION_PER_YEAR,
-  SAT_DOSE_FACTOR_MAX, SAT_DOSE_FACTOR_MIN, SAT_DOSE_SENSITIVITY, SAT_HEAVY_BUS_MASS_SHARE, SAT_HEAVY_MASS_KG, SAT_MIN_SHARE, SHELL_DEFS,
+  KESSLER_WARN_UTILIZATION, LUNAR_DEPOT_BUFFER_DAYS, LUNAR_KIT_CORE_BUS_SHARE, LUNAR_PANEL_W_PER_KG, LUNAR_PHASE, LUNAR_RADIATOR_KG_PER_M2,
+  LUNAR_STRUCTURE_MASS_FACTOR, MAX_COHORTS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE, SAT_BUS_MASS_SHARE_BY_CLASS,
+  SAT_DEGRADATION_PER_YEAR, SAT_DOSE_FACTOR_MAX, SAT_DOSE_FACTOR_MIN, SAT_DOSE_SENSITIVITY, SAT_HEAVY_MASS_KG, SAT_MIN_SHARE, SHELL_DEFS,
   SOLAR_STORM_P_PER_YEAR, SOLAR_STORM_RIDE_LOSS_SHARE, SOLAR_STORM_SAFE_DAYS, SOLAR_STORM_SAFE_OUTPUT_LOSS,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -145,6 +166,16 @@ export interface SatSpec {
   shell: ShellId;
   /** （M4-A）芯片里空间级（耐辐射）的份额，0–1（造星时冻结）。 */
   spaceGradeShare: number;
+  /**
+   * （M4-K）massKg 里从地球发射的部分，kg：地球整星 = massKg；计算套件 = massKg（套件本身）；月面装配的卫星 = 套件质量
+   * （其余 massKg − earthKg 是月面物料）。
+   */
+  earthKg: number;
+  /**
+   * （M4-K）是还没装配的计算套件（在 manifest / held 里等发射，或在物料仓 depot.kits 里等物料）。为真时 massKg = earthKg =
+   * 计算载荷 + 地球平台件（发射质量），panelKg、radiatorKg 与 busKg 里的月面结构是装配时要领的月面物料，powerW / heatW / chipW 是装配后的值。
+   */
+  kit: boolean;
 }
 
 /** 在轨批次。 */
@@ -166,6 +197,55 @@ export interface Cohort {
 export interface ManifestItem {
   count: number;
   spec: SatSpec;
+}
+
+/** （M4-K）三类月面物料，kg。 */
+export interface MoonKg {
+  panel: number;
+  radiator: number;
+  structure: number;
+}
+
+/** （M4-K）在轨物料仓。 */
+export interface OrbitalDepot {
+  /** 月面投射来、还没装上卫星的三类物料，kg。 */
+  panelKg: number;
+  radiatorKg: number;
+  structureKg: number;
+  /** 到轨等装配的计算套件（同结构合并；物料够就当天装完，正常为空）。 */
+  kits: ManifestItem[];
+  /** 超过上限当天丢弃（离轨处理）的月面物料累计，kg（月球质量链的一项）。 */
+  scrappedKg: number;
+  /**
+   * 当前设计的一颗计算套件装配要的三类月面物料，kg（阶段三每天收盘按当前设计与技术更新，之前为 0）。月面投射器第二天按它的比例
+   * 分配三类物料（lunar.ts 读；为 0 时按在轨设计的质量配比），策略与界面也可以拿它配三条产线的比例。
+   */
+  perKitKg: MoonKg;
+}
+
+/** （M4-K）不变量 I-6 的一组读数（stepOrbital 末尾记）。 */
+export interface GrowthSample {
+  /** 记录那天的 s.day（没有记录为 -1）。 */
+  day: number;
+  /** orbital.metrics.powerW，W。 */
+  powerW: number;
+  /** lunar.plants 三条产线，kg/年。 */
+  panelKgPerYear: number;
+  radiatorKgPerYear: number;
+  structureKgPerYear: number;
+  /** optimus.perYear，台/年。 */
+  optimusPerYear: number;
+}
+
+/** （M4-K）不变量 I-6 的参照。 */
+export interface GrowthRef {
+  /** 检查时的“昨天”（再上一次记录）与“今天”（上一次记录）。 */
+  prev: GrowthSample;
+  cur: GrowthSample;
+  /** prev 到 cur 之间经 addCohort 入轨的发电，W（交付与装配，I-6 的白名单）。 */
+  addedW: number;
+  /** cur 之后（还没记下一次）经 addCohort 入轨的发电，W。 */
+  pendingAddedW: number;
 }
 
 export interface OrbitalState {
@@ -222,6 +302,10 @@ export interface OrbitalState {
   /** （M4-A）太阳风暴安全模式持续到哪天（不含这一天；没有为 -1）。 */
   stormSafeUntilDay: number;
   pressure: Pressure;
+  /** （M4-K）在轨物料仓（阶段三起才有东西）。 */
+  depot: OrbitalDepot;
+  /** （M4-K）不变量 I-6 的参照（阶段 ≥ 2 由 stepOrbital 维护；阶段一停在初值）。 */
+  growth: GrowthRef;
 }
 
 /** 当前技术（M2 读 START；M3 起研究会改写这些量）。 */
@@ -295,9 +379,9 @@ export function sizeClassMassKg(c: SatSizeClass): number {
   return c === 'heavy' ? SAT_HEAVY_MASS_KG : AI1.massKg;
 }
 
-/** 规格档的平台质量占比（芯片包、策略包估算单星芯片功率时也该用它）。 */
+/** 规格档的平台质量占比（芯片包、策略包估算单星芯片功率时也该用它；表在 balance 的 SAT_BUS_MASS_SHARE_BY_CLASS，chips 直接读表）。 */
 export function busShareOf(c: SatSizeClass): number {
-  return c === 'heavy' ? SAT_HEAVY_BUS_MASS_SHARE : SAT_BUS_MASS_SHARE;
+  return SAT_BUS_MASS_SHARE_BY_CLASS[c];
 }
 
 /** 壳层的年剂量（没有加固），rad(Si)/年。 */
@@ -335,7 +419,42 @@ export function satSpec(d: SatDesign, tech: SatTech): SatSpec {
     radiationRadPerYear: shellDoseRadPerYear(d.shell) / tech.radHardening,
     shell: d.shell,
     spaceGradeShare: 0,
+    earthKg: d.massKg,
+    kit: false,
   };
+}
+
+/**
+ * （M4-K）当前设计的计算套件（设计 6.2：地球只送芯片）。月面装配按“功能等效”换算：先照 satSpec 算同设计的地球整星，再把三样
+ * 月面造的部件换成月面物料的质量——
+ *   太阳翼 = 地球太阳翼 × 当前地球比功率 / LUNAR_PANEL_W_PER_KG（同样的标称发电）；
+ *   散热板 = 同样的面积 × LUNAR_RADIATOR_KG_PER_M2（同样的散热能力）；
+ *   平台   = 地球平台件（平台 × LUNAR_KIT_CORE_BUS_SHARE，在套件里）+ 月面结构（其余 × LUNAR_STRUCTURE_MASS_FACTOR）。
+ * 发电、散热、芯片、板温、剂量、壳层都与地球整星相同（发电 = 月壤太阳翼质量 × LUNAR_PANEL_W_PER_KG × 日距修正 × 可用系数 × 日照倍数，
+ * 只差舍入），所以策略按地球技术配平的设计对月面装配同样配平。kit = true，massKg = earthKg = 计算载荷 + 地球平台件（发射质量）。
+ * 由 satSpec 改出来：F 包往 satSpec 里加的字段（linkBps 等）自动带上。
+ */
+export function moonKitSpec(d: SatDesign, tech: SatTech): SatSpec {
+  const x = satSpec(d, tech);
+  const areaM2 = x.radiatorKg / tech.radiatorKgPerM2;
+  const coreKg = x.busKg * LUNAR_KIT_CORE_BUS_SHARE;
+  x.panelKg = (x.panelKg * tech.panelWPerKg) / LUNAR_PANEL_W_PER_KG;
+  x.radiatorKg = areaM2 * LUNAR_RADIATOR_KG_PER_M2;
+  x.busKg = coreKg + (x.busKg - coreKg) * LUNAR_STRUCTURE_MASS_FACTOR;
+  x.massKg = x.computeKg + coreKg;
+  x.earthKg = x.massKg;
+  x.kit = true;
+  return x;
+}
+
+/** （M4-K）计算套件装配时要的月面结构件，kg/颗（平台里不在套件中的部分）。月面装配的卫星同式给出它的月面结构。 */
+export function kitStructureKg(x: SatSpec): number {
+  return x.busKg + x.computeKg - x.earthKg;
+}
+
+/** （M4-K）计算套件装配成卫星的规格：整星质量 = 各部件之和，earthKg 仍是套件质量。 */
+function assembledSpec(k: SatSpec): SatSpec {
+  return { ...k, kit: false, massKg: k.panelKg + k.radiatorKg + k.computeKg + k.busKg };
 }
 
 /** 单星有效功率 min(发电, 散热, 芯片)，W。 */
@@ -415,7 +534,23 @@ export function initOrbital(_ctx: InitContext): OrbitalState {
     stagedSpaceChipW: 0,
     stormSafeUntilDay: -1,
     pressure: makePressure(),
+    depot: initDepot(),
+    growth: initGrowth(),
   };
+}
+
+/** （M4-K）空的物料仓（开局与第 4 版存档迁移共用）。 */
+export function initDepot(): OrbitalDepot {
+  return { panelKg: 0, radiatorKg: 0, structureKg: 0, kits: [], scrappedKg: 0, perKitKg: { panel: 0, radiator: 0, structure: 0 } };
+}
+
+function emptyGrowthSample(): GrowthSample {
+  return { day: -1, powerW: 0, panelKgPerYear: 0, radiatorKgPerYear: 0, structureKgPerYear: 0, optimusPerYear: 0 };
+}
+
+/** （M4-K）I-6 参照的初值：没有记录（开局与第 4 版存档迁移共用；阶段一一直停在这里）。 */
+export function initGrowth(): GrowthRef {
+  return { prev: emptyGrowthSample(), cur: emptyGrowthSample(), addedW: 0, pendingAddedW: 0 };
 }
 
 /** 重算 metrics 和各壳层颗数（不分配内存）。有效功率和算力乘出力系数 metrics.availability。 */
@@ -448,6 +583,58 @@ export function heldCount(o: OrbitalState): number {
   let n = 0;
   for (let i = 0; i < o.held.length; i++) n += o.held[i].count;
   return n;
+}
+
+/** （M4-K）物料仓里等装配的计算套件：颗数。 */
+export function depotKitCount(o: OrbitalState): number {
+  let n = 0;
+  for (let i = 0; i < o.depot.kits.length; i++) n += o.depot.kits[i].count;
+  return n;
+}
+
+/** （M4-K）物料仓里等装配的计算套件：质量（地球发射的），kg。 */
+export function depotKitsKg(o: OrbitalState): number {
+  let m = 0;
+  for (let i = 0; i < o.depot.kits.length; i++) m += o.depot.kits[i].count * o.depot.kits[i].spec.massKg;
+  return m;
+}
+
+/** （M4-K）物料仓里的月面物料合计，kg。 */
+export function depotMaterialKg(o: OrbitalState): number {
+  const d = o.depot;
+  return d.panelKg + d.radiatorKg + d.structureKg;
+}
+
+/** （M4-K）月面装配的在轨卫星（source = 'moon'）的合计：颗数、整星质量、其中的月面物料、发电、有效功率（不乘出力系数）。分配内存，界面与报告用。 */
+export function moonCohortTotals(o: OrbitalState): { satellites: number; massKg: number; moonKg: number; powerW: number; effectiveW: number } {
+  let n = 0, m = 0, mm = 0, p = 0, e = 0;
+  for (let i = 0; i < o.cohorts.length; i++) {
+    const k = o.cohorts[i];
+    if (k.source !== 'moon') continue;
+    const x = k.spec;
+    n += k.count; m += k.count * x.massKg; mm += k.count * (x.massKg - x.earthKg); p += k.count * x.powerW; e += k.count * specEffectiveW(x);
+  }
+  return { satellites: n, massKg: m, moonKg: mm, powerW: p, effectiveW: e };
+}
+
+/** （M4-K）在途（manifest、held）与在仓（depot.kits）的计算套件装配时要的月面物料，kg（累加到 out 上）。 */
+function addKitNeed(list: ManifestItem[], out: MoonKg): void {
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i], x = m.spec;
+    if (!x.kit) continue;
+    out.panel += m.count * x.panelKg;
+    out.radiator += m.count * x.radiatorKg;
+    out.structure += m.count * kitStructureKg(x);
+  }
+}
+
+/** （M4-K）在途与在仓的计算套件预订的月面物料，kg（分配一个小对象）。 */
+export function kitMaterialNeed(o: OrbitalState): MoonKg {
+  const need: MoonKg = { panel: 0, radiator: 0, structure: 0 };
+  addKitNeed(o.manifest, need);
+  addKitNeed(o.held, need);
+  addKitNeed(o.depot.kits, need);
+  return need;
 }
 
 // ============================================================================
@@ -509,12 +696,15 @@ function designChipW(s: GameState): number {
   return rest * d.computeShare * (START.engineering.computePayloadSpecificPower.value * techEffect(s, 'satComputeWPerKg'));
 }
 
-/** 同结构（能效 flopsPerJ 和空间级份额不算结构：合并时加权）。壳层算结构。 */
+/**
+ * 同结构（能效 flopsPerJ 和空间级份额不算结构：合并时加权）。壳层算结构。M4-K：地球部分 earthKg 与“是不是计算套件”也算结构
+ * （地球整星的 earthKg 恒等于 massKg、kit 恒为 false，所以阶段一的合并不变）。
+ */
 function sameStructure(a: SatSpec, b: SatSpec): boolean {
   return a.massKg === b.massKg && a.panelKg === b.panelKg && a.radiatorKg === b.radiatorKg && a.computeKg === b.computeKg
     && a.busKg === b.busKg && a.powerW === b.powerW && a.heatW === b.heatW && a.chipW === b.chipW
     && a.radiatorTempK === b.radiatorTempK && a.linkBps === b.linkBps && a.radiationRadPerYear === b.radiationRadPerYear
-    && a.shell === b.shell;
+    && a.shell === b.shell && a.earthKg === b.earthKg && a.kit === b.kit;
 }
 
 /** 把 count 颗 spec 并进同结构的 into（能效、空间级份额按颗数加权；默认情形份额都是 0，不做运算）。 */
@@ -548,22 +738,31 @@ function appendItem(list: ManifestItem[], item: ManifestItem): void {
   else list.push(item);
 }
 
-/** 移除质量记账：按批次来源记进地球或月球的移除量。 */
-function addRemoved(o: OrbitalState, source: MassSource, kg: number): void {
-  if (source === 'earth') o.cumRemovedKg += kg;
-  else o.cumRemovedMoonKg += kg;
+/**
+ * 移除质量记账（批次 k 移除 count 颗）：地球来源全记进 cumRemovedKg；月球来源（月面装配）按 earthKg 拆成两份——套件那部分记进
+ * cumRemovedKg（地球链），其余月面物料记进 cumRemovedMoonKg（月球链）。M4-K 改正：原来把月球来源的整星质量全记到月球侧。
+ */
+function addRemoved(o: OrbitalState, k: Cohort, count: number): void {
+  const x = k.spec;
+  if (k.source === 'earth') o.cumRemovedKg += count * x.massKg;
+  else {
+    o.cumRemovedKg += count * x.earthKg;
+    o.cumRemovedMoonKg += count * (x.massKg - x.earthKg);
+  }
 }
 
 /**
  * 并入在轨批次：并进同来源、同壳层的最后一个批次（同结构才并；能效、空间级份额、累计剂量按颗数加权），否则新开一个批次
  * （累计剂量从 0 起）。批次数超过 MAX_COHORTS 时合并最旧的（mergeOldestCohorts）。地球发射的卫星由入轨记账调用；
  * 月面装配的批次（实现包 K）传 source = 'moon'，质量链各自记账。
+ * M4-K：阶段 ≥ 2 时把入轨的发电记进 growth.pendingAddedW（I-6 的白名单：交付与装配是一次性跃升）。
  */
 export function addCohort(s: GameState, count: number, spec: SatSpec, source: MassSource = 'earth'): void {
   const o = s.orbital;
   if (o.cohorts.length === 0) {
     logEvent(s, 'orbital', `第一批算力卫星入轨：${+count.toFixed(1)} 颗，每颗有效功率 ${Math.round(specEffectiveW(spec) / 1e3)} kW`, 'good');
   }
+  if (s.phase.current >= 2) o.growth.pendingAddedW += count * spec.powerW;
   const shell = spec.shell;
   let last: Cohort | null = null;
   for (let i = o.cohorts.length - 1; i >= 0; i--) {
@@ -621,6 +820,8 @@ function mergeCohortInto(a: Cohort, b: Cohort): void {
   const shareCount = (na * x.spaceGradeShare + nb * y.spaceGradeShare) / n;
   const fpjCount = (na * x.flopsPerJ + nb * y.flopsPerJ) / n;
   x.massKg = (na * x.massKg + nb * y.massKg) / n;
+  // M4-K：地球部分按颗数平均（Σ 颗数 × earthKg 守恒，月面部分 massKg − earthKg 也就守恒；地球来源两批 earthKg = massKg，结果也相等）
+  x.earthKg = (na * x.earthKg + nb * y.earthKg) / n;
   x.panelKg = (na * x.panelKg + nb * y.panelKg) / n;
   x.radiatorKg = (na * x.radiatorKg + nb * y.radiatorKg) / n;
   x.computeKg = (na * x.computeKg + nb * y.computeKg) / n;
@@ -642,7 +843,7 @@ function mergeCohortInto(a: Cohort, b: Cohort): void {
   a.count = n;
 }
 
-/** 从 manifest 头部按质量取出 kg；deliver 为真时并入在轨批次。 */
+/** 从 manifest 头部按质量取出 kg；deliver 为真时并入在轨批次（M4-K：计算套件进物料仓 depot.kits 等装配）。 */
 function takeFromManifest(s: GameState, kg: number, deliver: boolean): void {
   const o = s.orbital;
   while (kg > MASS_EPS_KG && o.manifest.length > 0) {
@@ -652,15 +853,22 @@ function takeFromManifest(s: GameState, kg: number, deliver: boolean): void {
     let take: number;
     if (kg >= itemKg * (1 - 1e-12)) { take = item.count; kg -= itemKg; o.manifest.shift(); }
     else { take = kg / m; item.count -= take; kg = 0; }
-    if (deliver && take > 0) addCohort(s, take, item.spec);
+    if (deliver && take > 0) {
+      if (item.spec.kit) appendItem(o.depot.kits, { count: take, spec: { ...item.spec } });
+      else addCohort(s, take, item.spec);
+    }
   }
 }
 
 /** 质量比较的绝对容差，kg（浮点累加误差；远小于一颗卫星）。 */
 const MASS_EPS_KG = 1e-6;
 
-/** 试着造一颗：凑芯片（记下其中空间级的部分）、付平台成本。成功返回 true。 */
-function tryBuildOne(s: GameState): boolean {
+/**
+ * 试着造一颗：凑芯片（记下其中空间级的部分）、付平台成本。成功返回 true。
+ * M4-K：free 是物料仓里还没被预订的月面物料，moonKit 是当天的套件规格（都是阶段三才给，否则 null）。free 够装一颗（三类都够）
+ * 就造计算套件——平台钱按套件质量付，并从 free 里预订这颗要的物料；不够就造整星。芯片两种都一样（同一设计的计算载荷）。
+ */
+function tryBuildOne(s: GameState, free: MoonKg | null, moonKit: SatSpec | null): boolean {
   const o = s.orbital;
   const need = designChipW(s);
   if (o.stagedChipW < need) {
@@ -671,9 +879,17 @@ function tryBuildOne(s: GameState): boolean {
     if (got > 0 && spaceBefore > 0) o.stagedSpaceChipW += spaceBefore < got ? spaceBefore : got;
   }
   if (o.stagedChipW < need * (1 - 1e-12)) return false;
-  const bus = satBusCostUsd(o.design.massKg, o.satsBuilt + 1) * techEffect(s, 'satBusCost');
+  let kit: SatSpec | null = null;
+  if (free !== null && moonKit !== null) {
+    const k = moonKit, st = kitStructureKg(k);
+    if (free.panel >= k.panelKg && free.radiator >= k.radiatorKg && free.structure >= st) kit = { ...k };
+  }
+  const bus = satBusCostUsd(kit !== null ? kit.massKg : o.design.massKg, o.satsBuilt + 1) * techEffect(s, 'satBusCost');
   if (!trySpendExact(s, 'spacex', bus, 'orbitalCapex')) return false;
-  const spec = satSpec(o.design, currentSatTech(s));
+  const spec = kit !== null ? kit : satSpec(o.design, currentSatTech(s));
+  if (kit !== null && free !== null) {
+    free.panel -= kit.panelKg; free.radiator -= kit.radiatorKg; free.structure -= kitStructureKg(kit);
+  }
   spec.flopsPerJ = s.chips.inventoryFlopsPerJ;
   if (o.stagedSpaceChipW > 0) {
     const share = o.stagedSpaceChipW >= o.stagedChipW ? 1 : o.stagedSpaceChipW / o.stagedChipW;
@@ -843,14 +1059,17 @@ function weeklyOrbitRisks(s: GameState): void {
 
 /**
  * 按壳层扣下 / 放回待发射卫星（阶段 ≥ 2 每天收盘、以及改投壳层后调用）：暂停交付的壳层一颗不留在 manifest；其余壳层 manifest 里
- * 最多留 floor(容量 × KESSLER_HARD_CAP_SLACK − 在轨颗数) 颗，多的从清单尾部移到 held，有空位时从 held 头部按先后放回。
+ * 最多留 floor(容量 × KESSLER_HARD_CAP_SLACK − 在轨颗数 − 物料仓里等装配的套件) 颗，多的从清单尾部移到 held，有空位时从 held 头部按先后放回。
+ * （M4-K：在仓的套件已经入轨、装上就是卫星，占位置；正常当天装完，这一项为 0。）
  */
 export function applyShellHolds(s: GameState): void {
   const o = s.orbital;
   for (let si = 0; si < SHELL_IDS.length; si++) {
     const id = SHELL_IDS[si];
     const paused = o.kessler.cascadeActive && o.kessler.shell === id;
-    let room = paused ? 0 : Math.floor(shellCapacity(s, id) * KESSLER_HARD_CAP_SLACK - o.shells[id].sats);
+    let waiting = 0;
+    for (let i = 0; i < o.depot.kits.length; i++) if (o.depot.kits[i].spec.shell === id) waiting += o.depot.kits[i].count;
+    let room = paused ? 0 : Math.floor(shellCapacity(s, id) * KESSLER_HARD_CAP_SLACK - o.shells[id].sats - waiting);
     if (!(room > 0)) room = 0;
     let queued = 0;
     for (let i = 0; i < o.manifest.length; i++) if (o.manifest[i].spec.shell === id) queued += o.manifest[i].count;
@@ -887,13 +1106,14 @@ function retargetWaiting(s: GameState, from: ShellId, to: ShellId): void {
   };
   for (const m of o.manifest) conv(m.spec);
   for (const h of o.held) conv(h.spec);
+  for (const k of o.depot.kits) conv(k.spec); // M4-K：在仓等装配的套件一起改投
   applyShellHolds(s);
 }
 
 /** 移走第 i 个批次（整批离轨）：质量记进移除量。 */
 function removeCohortAt(o: OrbitalState, i: number): Cohort {
   const k = o.cohorts[i];
-  addRemoved(o, k.source, k.count * k.spec.massKg);
+  addRemoved(o, k, k.count);
   o.cohorts.splice(i, 1);
   return k;
 }
@@ -906,7 +1126,7 @@ function deorbitOldestShare(s: GameState, id: ShellId, share: number): number {
     const k = o.cohorts[i];
     if (k.shell !== id) { i++; continue; }
     if (k.count <= target) { target -= k.count; removed += k.count; removeCohortAt(o, i); }
-    else { addRemoved(o, k.source, target * k.spec.massKg); k.count -= target; removed += target; target = 0; }
+    else { addRemoved(o, k, target); k.count -= target; removed += target; target = 0; }
   }
   summarizeOrbital(o);
   return removed;
@@ -920,25 +1140,128 @@ function stormLosses(s: GameState): number {
     const k = o.cohorts[i];
     const dc = k.count * SOLAR_STORM_RIDE_LOSS_SHARE;
     k.count -= dc;
-    addRemoved(o, k.source, dc * k.spec.massKg);
+    addRemoved(o, k, dc);
     lost += dc;
   }
   summarizeOrbital(o);
   return lost;
 }
 
+// ---------------------------------------------------------------- 阶段三：物料仓与装配（内部，M4-K）
+
+/** 装配时浮点尾数的容差（相对颗数）：差这么一点点物料也算够，整组装完（多领的部分不超过舍入误差）。 */
+const KIT_DUST = 1e-12;
+
+/** 收下今天投射上来的月面物料（lunar 在 6b 写的发件箱，kg），再装配在仓的套件。 */
+function receiveMoonMaterial(s: GameState): void {
+  const dp = s.orbital.depot, to = s.lunar.today.toOrbitKg;
+  dp.panelKg += to.panel;
+  dp.radiatorKg += to.radiator;
+  dp.structureKg += to.structure;
+  if (dp.kits.length > 0) assembleKits(s);
+}
+
+/**
+ * 在仓的计算套件按先后装配：每组装得了的颗数 = min(颗数, 各类物料 / 每颗要的)，装成 source = 'moon' 的批次（同结构合并）。
+ * 物料不够的那组留着等（预订规则保证正常不会发生）。
+ */
+function assembleKits(s: GameState): void {
+  const o = s.orbital, dp = o.depot, ks = dp.kits;
+  let i = 0;
+  while (i < ks.length) {
+    const it = ks[i], x = it.spec;
+    const p = x.panelKg, r = x.radiatorKg, st = kitStructureKg(x);
+    let n = it.count;
+    if (p > 0 && dp.panelKg < n * p) n = dp.panelKg / p;
+    if (r > 0 && dp.radiatorKg < n * r) n = dp.radiatorKg / r;
+    if (st > 0 && dp.structureKg < n * st) n = dp.structureKg / st;
+    if (n >= it.count * (1 - KIT_DUST)) n = it.count;
+    if (!(n > 0)) { i++; continue; }
+    dp.panelKg = Math.max(0, dp.panelKg - n * p);
+    dp.radiatorKg = Math.max(0, dp.radiatorKg - n * r);
+    dp.structureKg = Math.max(0, dp.structureKg - n * st);
+    const sat = assembledSpec(x);
+    let first = true;
+    for (let j = 0; j < o.cohorts.length; j++) if (o.cohorts[j].source === 'moon') { first = false; break; }
+    if (first) {
+      logEvent(s, 'orbital', `第一批月面物料装配的算力卫星入轨：${+n.toFixed(1)} 颗，每颗地球只送 ${+(sat.earthKg / 1e3).toFixed(2)} 吨套件，`
+        + `其余 ${+((sat.massKg - sat.earthKg) / 1e3).toFixed(2)} 吨是月面造的太阳翼、散热板和结构`, 'good');
+    }
+    addCohort(s, n, sat, 'moon');
+    if (n === it.count) ks.splice(i, 1);
+    else { it.count -= n; i++; }
+  }
+}
+
+/** 物料仓里还没被在途、在仓的套件预订的物料，kg（每天造星前算一次；可以是负数）。 */
+function depotFree(o: OrbitalState): MoonKg {
+  const need = kitMaterialNeed(o), dp = o.depot;
+  need.panel = dp.panelKg - need.panel;
+  need.radiator = dp.radiatorKg - need.radiator;
+  need.structure = dp.structureKg - need.structure;
+  return need;
+}
+
+/**
+ * 物料仓上限（每天收盘）：每类最多留“在途与在仓套件要的 + 产线 LUNAR_DEPOT_BUFFER_DAYS 天要的（当天的套件规格 k）”，多出来的丢弃
+ * （离轨处理），记进 depot.scrappedKg。没有产线（年产 0）时只留套件要的。
+ */
+function capDepot(s: GameState, perYear: number, k: SatSpec): void {
+  const o = s.orbital, dp = o.depot;
+  if (!(dp.panelKg + dp.radiatorKg + dp.structureKg > 0)) return;
+  const keep = kitMaterialNeed(o);
+  if (perYear > 0) {
+    const n = (perYear / DAYS_PER_YEAR) * LUNAR_DEPOT_BUFFER_DAYS;
+    keep.panel += n * k.panelKg;
+    keep.radiator += n * k.radiatorKg;
+    keep.structure += n * kitStructureKg(k);
+  }
+  let cut = 0;
+  if (dp.panelKg > keep.panel) { cut += dp.panelKg - keep.panel; dp.panelKg = keep.panel; }
+  if (dp.radiatorKg > keep.radiator) { cut += dp.radiatorKg - keep.radiator; dp.radiatorKg = keep.radiator; }
+  if (dp.structureKg > keep.structure) { cut += dp.structureKg - keep.structure; dp.structureKg = keep.structure; }
+  if (cut > 0) dp.scrappedKg += cut;
+}
+
+/** 记下当天套件规格要的三类月面物料（depot.perKitKg，月面投射器第二天读）。 */
+function recordPerKit(dp: OrbitalDepot, k: SatSpec): void {
+  dp.perKitKg.panel = k.panelKg;
+  dp.perKitKg.radiator = k.radiatorKg;
+  dp.perKitKg.structure = kitStructureKg(k);
+}
+
+/** I-6 的参照（阶段 ≥ 2，每天收盘）：prev ← cur、cur ← 今天的五个量；addedW ← 这段时间入轨的发电，pendingAddedW 清零。不分配内存。 */
+function recordGrowth(s: GameState): void {
+  const g = s.orbital.growth, a = g.prev, b = g.cur, pl = s.lunar.plants;
+  a.day = b.day; a.powerW = b.powerW; a.panelKgPerYear = b.panelKgPerYear; a.radiatorKgPerYear = b.radiatorKgPerYear;
+  a.structureKgPerYear = b.structureKgPerYear; a.optimusPerYear = b.optimusPerYear;
+  b.day = s.day; b.powerW = s.orbital.metrics.powerW; b.panelKgPerYear = pl.panelKgPerYear; b.radiatorKgPerYear = pl.radiatorKgPerYear;
+  b.structureKgPerYear = pl.structureKgPerYear; b.optimusPerYear = s.optimus.perYear;
+  g.addedW = g.pendingAddedW;
+  g.pendingAddedW = 0;
+}
+
 // ---------------------------------------------------------------- 每日步进
 
-/** 每日在轨算力（tick 顺序 7）：完工效果、入轨记账、退化（含辐射老化、级联损失）、造星、提醒、阶段二的风险与扣放、metrics、压力。 */
+/**
+ * 每日在轨算力（tick 顺序 7）：完工效果、入轨记账、（阶段三）收月面物料与装配、退化（含辐射老化、级联损失）、造星（阶段三：整星或套件）、
+ * 提醒、阶段二的风险与扣放、（阶段三）物料仓上限、metrics、压力、（阶段 ≥ 2）I-6 的参照。
+ */
 export function stepOrbital(s: GameState): void {
   const o = s.orbital;
   const p2 = s.phase.current >= 2;
+  const p3 = s.phase.current >= LUNAR_PHASE;
   applyCompletions(s);
+  // 阶段三：当天的计算套件规格（设计与技术在一天之内不变；造星、物料仓上限、perKitKg 共用）
+  const moonKit = p3 ? moonKitSpec(o.design, currentSatTech(s)) : null;
 
-  // 入轨与损失（launch 今天装走的，都从 manifest 头部取）
+  // 入轨与损失（launch 今天装走的，都从 manifest 头部取；计算套件进物料仓）
   const t = s.launch.today;
   if (t.deliveredKg.orbitalCompute > 0) takeFromManifest(s, t.deliveredKg.orbitalCompute, true);
   if (t.lostKg.orbitalCompute > 0) takeFromManifest(s, t.lostKg.orbitalCompute, false);
+
+  // 阶段三：今天投射上来的月面物料进物料仓，物料够的套件装配成 moon 批次
+  if (p3) receiveMoonMaterial(s);
 
   // 级联到期 / 损失率（阶段二）
   if (p2) updateCascade(s);
@@ -957,17 +1280,19 @@ export function stepOrbital(s: GameState): void {
     if (k.shell === cascadeShell) r += cascadeRate;
     const dc = k.count * r;
     k.count -= dc;
+    // 移除记账（同 addRemoved，内联免函数调用）：月球来源按 earthKg 拆成地球、月面两份
     if (k.source === 'earth') o.cumRemovedKg += dc * x.massKg;
-    else o.cumRemovedMoonKg += dc * x.massKg;
+    else { o.cumRemovedKg += dc * x.earthKg; o.cumRemovedMoonKg += dc * (x.massKg - x.earthKg); }
   }
 
-  // 造星
+  // 造星（阶段三：物料仓里没被预订的物料够一颗就造计算套件，否则造整星）
   const perYear = o.productionPerYear < o.lineCapacityPerYear ? o.productionPerYear : o.lineCapacityPerYear;
   let built = 0;
   if (perYear > 0) {
     const daily = perYear / DAYS_PER_YEAR;
     o.buildProgress += daily;
-    while (o.buildProgress >= 1 && tryBuildOne(s)) { o.buildProgress -= 1; built++; }
+    const free = moonKit !== null && o.buildProgress >= 1 ? depotFree(o) : null;
+    while (o.buildProgress >= 1 && tryBuildOne(s, free, moonKit)) { o.buildProgress -= 1; built++; }
     if (o.buildProgress > 1) o.buildProgress = 1; // 停工时最多攒一颗，恢复后不集中补造
   }
   o.buildRateSmooth += (built * DAYS_PER_YEAR - o.buildRateSmooth) / ORBITAL_BUILD_SMOOTH_DAYS;
@@ -990,10 +1315,19 @@ export function stepOrbital(s: GameState): void {
   }
   o.metrics.availability = p2 && s.day < o.stormSafeUntilDay ? 1 - SOLAR_STORM_SAFE_OUTPUT_LOSS : 1;
 
+  // 阶段三：物料仓上限（多的丢弃）；记下每颗套件要的物料（月面投射器第二天按它的比例分配）
+  if (moonKit !== null) {
+    capDepot(s, perYear, moonKit);
+    recordPerKit(o.depot, moonKit);
+  }
+
   summarizeOrbital(o);
   const chipW = designChipW(s);
   o.pressure.demand = perYear * chipW;
   o.pressure.supply = o.buildRateSmooth * chipW;
+
+  // 阶段 ≥ 2：I-6 的参照（不变量检查时的“昨天”）
+  if (p2) recordGrowth(s);
 }
 
 /** 待发射的颗数（manifest；扣下的见 heldCount）。 */
