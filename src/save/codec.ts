@@ -8,7 +8,8 @@
 import { SCHEMA_VERSION, type GameState, type InitContext, type WorldReading } from '../sim/state';
 import { deriveStreamSeed, STREAM_IDS } from '../sim/random';
 import {
-  COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE, TERAFAB_YIELD_START, type ProjectTemplateId,
+  COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, OPTIMUS_CAPACITY_PER_YEAR, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE,
+  TERAFAB_YIELD_START, type ProjectTemplateId,
 } from '../data/balance';
 import { Y0_USD, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
@@ -16,7 +17,7 @@ import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS } from '../data/tech';
 import { observeWorld, type WorldState } from '../sim/world';
 import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
-import { initOptimus } from '../sim/optimus';
+import { initOptimus, optimusUnitCostUsd, seedBuiltByYear } from '../sim/optimus';
 import { initLunar } from '../sim/lunar';
 import { shellDoseRadPerYear } from '../sim/orbital';
 import type { RngStreams } from '../sim/random';
@@ -198,9 +199,10 @@ function migrate3to4(o: Json): Json {
 /**
  * 第 4 版 → 第 5 版（M4 地基；M4 设计第 3、13 节）。阶段一的新机制都是中性默认值，迁移后接着跑，旧字段与没存过档的那一局逐位相同。
  * - rng：补新增的随机流（orbit、optimus、lunar），种子由主种子和流名派生；已有的流不动。
- * - 新切片 optimus：initOptimus 的初值，再按存档里的 companies.optimus 补产量和存量（年产 > 0 时记成第 0 号产线 ol0，
- *   存量全部算在自家工厂，cumBuilt = 存量），目标取 companies.targets.optimusPerYear。companies.optimus 和那个目标保留不动——
- *   地基里 Optimus 的产量仍由 companies 推进（见 optimus.ts 文件头），搬家由调度方安排。
+ * - 新切片 optimus（M4-C 把 Optimus 从 companies 搬了过来）：initOptimus 的初值，再按存档里的 companies.optimus 补：
+ *   开局产线 ol0 = { 满产 OPTIMUS_CAPACITY_PER_YEAR、当前年产 = 存档的年产、产能没付过钱 }（与新开局同一形状，接着按 M3 的扩产规则爬），
+ *   存量全部算在自家工厂，cumBuilt = 存量，年龄环按匀速生产摊进各年（optimus.seedBuiltByYear），目标取 companies.targets.optimusPerYear。
+ *   搬完删掉 companies.optimus 和 targets.optimusPerYear（Optimus 只在 optimus 切片推进），迁移后接着跑与没存过档的那一局逐位相同。
  * - 新切片 lunar：initLunar 的初值（全零）。
  * - 既有切片的新字段，取阶段一行为不变的值：
  *   orbital.design.shell = 'sso'、sizeClass = 'ai1'；在轨批次 source = 'earth'、shell = 'sso'、cumDoseRad = 0；批次与待发射清单的
@@ -223,18 +225,29 @@ function migrate4to5(o: Json): Json {
   const world = o.world as Json;
   const ctx: InitContext = { rng: rng as unknown as RngStreams, params: world.params as WorldParams, reading: world.reading as WorldReading };
 
-  // ---- 新切片
+  // ---- 新切片（M4-C：Optimus 从 companies 搬进 optimus 切片，搬完删掉 companies.optimus 与 targets.optimusPerYear）
   const companies = o.companies as Json;
-  const co = companies.optimus as Json;
-  const perYear = co.perYear as number, stock = co.stock as number;
-  const target = (companies.targets as Json).optimusPerYear;
+  const co = companies.optimus as Json | undefined;
+  const targets: Json = { ...(companies.targets as Json) };
+  const target = targets.optimusPerYear;
+  delete targets.optimusPerYear;
+  const companiesV5: Json = { ...companies, boring: { ...(companies.boring as Json), lunarTunnelMPerWeek: 0 }, targets };
+  delete companiesV5.optimus;
   const optimus = initOptimus(ctx);
-  optimus.lines = perYear > 0 ? [{ id: 'ol0', capacityPerYear: perYear, onlineDay: 0, yieldFactor: 1 }] : [];
-  optimus.perYear = perYear;
-  optimus.targetPerYear = typeof target === 'number' ? target : null;
-  optimus.stock = { factory: stock, external: 0, lunar: 0, idle: 0 };
-  optimus.cumBuilt = stock;
-  optimus.cumRetired = 0;
+  if (co !== undefined && co !== null) {
+    const perYear = co.perYear as number, stock = co.stock as number;
+    optimus.lines = [{ id: 'ol0', capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear, prepaid: false }];
+    optimus.perYear = perYear;
+    optimus.targetPerYear = typeof target === 'number' ? target : null;
+    optimus.stock = { factory: stock, external: 0, lunar: 0, idle: 0 };
+    optimus.cumBuilt = stock;
+    optimus.cumRetired = 0;
+    optimus.builtByYear = seedBuiltByYear(o.day as number, stock);
+    optimus.unitCostUsd = optimusUnitCostUsd(stock);
+  } else if (o.optimus !== undefined && o.optimus !== null) {
+    // 真实的第 4 版存档都有 companies.optimus。没有它的只会是测试从当前状态降级造的旧存档：那里已经带着新形状的 optimus 切片，照用。
+    Object.assign(optimus, o.optimus as Json);
+  }
   const lunar = initLunar(ctx);
 
   // ---- 在轨（M4-A：规格补壳层、空间级份额和 sso 的年剂量；比功率读数按存档时的 metrics 算；新状态取初值）
@@ -301,7 +314,7 @@ function migrate4to5(o: Json): Json {
   return {
     ...o,
     rng,
-    companies: { ...companies, boring: { ...(companies.boring as Json), lunarTunnelMPerWeek: 0 } },
+    companies: companiesV5,
     launch: launchV5,
     chips: { ...chips, modules, grade: { standard: chips.inventoryW as number, space: 0 } },
     orbital: orbitalV5,

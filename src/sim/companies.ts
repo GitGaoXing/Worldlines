@@ -27,8 +27,14 @@
 //   （自己记上次读到的值），一颗 V3 的质量 = 单次运力 / 满载颗数。所以 Starlink 要长大，得把 Starship 的运力分给它。
 //   每户月均收入随规模下降：ARPU = 起点 ARPU ×（用户数 / 起点用户数）^弹性，弹性由 HISTORY 的 ARPU 与订户序列拟合（约 −0.2）。
 //   没有另设需求上限（已知偏乐观：用户数只受容量限制，收入的递减只靠这条弹性）。setUnitTarget 设了目标时，用户增长到目标为止。
-//   Cybercab、Optimus 产量朝目标爬坡（每年最多 × UNIT_RAMP_FACTOR_PER_YEAR，不超过产能），扩产的资本开支 Tesla 付；
-//   没设目标时维持现产量。Cybercab 产量进 Robotaxi 车队；Optimus 产量进存量。FSD 订阅按设定的年增长率增长。
+//   Cybercab 产量朝目标爬坡（每年最多 × UNIT_RAMP_FACTOR_PER_YEAR，不超过产能 cybercabCapacityPerYear：START 的设计产能，
+//   阶段二起再乘 techEffect('cybercabLineCap')），扩产的资本开支 Tesla 付；没设目标时维持现产量。Cybercab 产量进 Robotaxi 车队。
+//   FSD 订阅按设定的年增长率增长。
+//   （M4-C）Optimus 搬到了 optimus.ts（切片 state.optimus）：产量、存量、目标都在那里推进，本模块只导出爬坡函数 rampOneDay / expand
+//   给它用（开局产线 ol0 的扩产与 M3 同一条式子），薪酬档读 optimus.cumBuilt。
+//   （M4-C）Robotaxi 收入：阶段一照旧在这里记（只记超出起点车队的增量）；阶段二起改由 markets.ts 卖进结构化体力市场、先占那个市场的
+//   上限再记 'robotaxi'（调度方 R-6），这里不再记，免得重复计账。销售能力 robotaxiSalesPerYear 两边共用。
+//   （M4-C）经营成本里认知类人力那一份按“岗位交给 Grok”打折：economy.staffAdjustedOpex（份额 0 时原样返回）。
 // - 薪酬方案 12 档：解锁档数 = min(达到的市值门槛数, 达到的经营目标数)（经营目标是 4 个产品目标 + 8 个 EBITDA 门槛的池子）。
 //   新解锁时 adjustCredibility(+COMP_TIER_CREDIBILITY_GAIN)，记日志。第 11、12 档的 CEO 继任条件 M2 不建模。
 // - 合并：选“合并”时从 'merger' 流按 MERGER_REVIEW_DAYS 抽审查期（隐藏）；期满调 economy.mergePools，status = 'merged'，记日志。
@@ -37,7 +43,7 @@
 import {
   COMP_TIER_CREDIBILITY_GAIN, CYBERCAB_CAPEX_PER_UNIT_YEAR, DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, FSD_PRICE_USD_PER_MONTH, FSD_SUBSCRIBER_GROWTH_PER_YEAR,
   LUNAR_PHASE, LUNAR_TUNNEL_FACTOR,
-  MERGER_REVIEW_DAYS, NEURALINK_START_LEVEL, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, ROBOTAXI_REVENUE_PER_VEHICLE_YEAR,
+  MERGER_REVIEW_DAYS, NEURALINK_START_LEVEL, ROBOTAXI_REVENUE_PER_VEHICLE_YEAR,
   UNIT_RAMP_FACTOR_PER_YEAR,
 } from '../data/balance';
 import { START, TESLA_COMP_PLAN } from '../data/start2027';
@@ -45,7 +51,7 @@ import { HISTORY, type HistoryPoint } from '../data/history';
 import { makePressure, type Pressure } from './ids';
 import { logEvent, type Decision, type DecisionDraft } from './events';
 import { lognormalRange } from './random';
-import { earn, entityDebtRate, formatUsdZh, lenderAddBack, mergePools, ocfPerYear, startBase, trySpend } from './economy';
+import { earn, entityDebtRate, formatUsdZh, lenderAddBack, mergePools, ocfPerYear, staffAdjustedOpex, startBase, trySpend } from './economy';
 import { adjustCredibility, startExpensedBurnPerYear } from './projects';
 import { starshipStartFlightSpendPerYear } from './launch';
 import { techEffect } from './tech';
@@ -81,12 +87,7 @@ export interface CompaniesState {
     /** 上次读到的 launch.cum.deliveredKg.starlink，kg。 */
     lastDeliveredKg: number;
   };
-  optimus: {
-    /** 年产，台/年。 */
-    perYear: number;
-    /** 存量，台。 */
-    stock: number;
-  };
+  // （M4-C）Optimus 的年产与存量搬到了 state.optimus（optimus.ts）。
   neuralink: {
     implants: number;
     /** 人机带宽，bit/s。 */
@@ -102,8 +103,8 @@ export interface CompaniesState {
     /** （M4）月面掘进速度，m/周（M4 实现包 D 维护；地基为 0）。 */
     lunarTunnelMPerWeek: number;
   };
-  /** 各单元的扩张目标（setUnitTarget），单位同对应字段；null = 维持。 */
-  targets: { starlinkSubscribers: number | null; cybercabPerYear: number | null; optimusPerYear: number | null };
+  /** 各单元的扩张目标（setUnitTarget），单位同对应字段；null = 维持。Optimus 的目标在 state.optimus.targetPerYear（M4-C）。 */
+  targets: { starlinkSubscribers: number | null; cybercabPerYear: number | null };
   governance: {
     merger: { status: MergerStatus; decidedDay: number | null; /** 【隐藏】审查期结束日。 */ reviewEndDay: number | null };
     compTiersUnlocked: number;
@@ -124,10 +125,9 @@ export function initCompanies(_ctx: InitContext): CompaniesState {
       cumDeliveries: 0,
     },
     starlink: { subscribers: X.starlinkSubscribers.value, arpuUsdPerMonth: X.starlinkArpu.value, satellites: X.starlinkOperating.value, v3Satellites: 0, lastDeliveredKg: 0 },
-    optimus: { perYear: T.optimusProduction.value, stock: 0 },
     neuralink: { implants: START.neuralink.implants.value, bandwidthBitS: START.neuralink.bandwidth.value, level: NEURALINK_START_LEVEL },
     boring: { tunnelingMPerWeek: START.boring.tunnelingSpeed.value, tunnelM: START.boring.vegasLoopLength.value, lunarTunnelMPerWeek: 0 },
-    targets: { starlinkSubscribers: null, cybercabPerYear: null, optimusPerYear: null },
+    targets: { starlinkSubscribers: null, cybercabPerYear: null },
     governance: { merger: { status: 'undecided', decidedDay: null, reviewEndDay: null }, compTiersUnlocked: T.compPlanTiersUnlocked.value },
     labour: makePressure(),
   };
@@ -315,6 +315,20 @@ export function teslaCostRate(): number {
   return (b.tesla.total - b.ocfPerYear.tesla - b.interestPerYear.tesla) / b.tesla.total;
 }
 
+/**
+ * Robotaxi 的销售能力，美元/年 = 超出起点车队的车数 × ROBOTAXI_REVENUE_PER_VEHICLE_YEAR（起点车队的收入已含在汽车线里）。
+ * 阶段一由本模块按它记 'robotaxi'；阶段二起 markets.ts 拿它卖进结构化体力市场，先占那个市场的上限（调度方 R-6）。
+ */
+export function robotaxiSalesPerYear(s: GameState): number {
+  return Math.max(0, s.companies.auto.robotaxiFleet - START.tesla.robotaxiFleet.value) * ROBOTAXI_REVENUE_PER_VEHICLE_YEAR;
+}
+
+/** Cybercab 的产能上限，辆/年：START 的设计产能；阶段二起乘 techEffect('cybercabLineCap')（cybercabMass 是阶段一节点，读点处判阶段）。 */
+export function cybercabCapacityPerYear(s: GameState): number {
+  const cap = START.tesla.cybercabDesignCapacity.value;
+  return s.phase.current >= 2 ? cap * techEffect(s, 'cybercabLineCap') : cap;
+}
+
 /** 计算当前状态下本模块各条线的年化金额（美元/年），写进 out 并返回它。 */
 export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlows {
   const b = startBase(), c = s.companies, T = START.tesla, X = START.spacex;
@@ -322,9 +336,10 @@ export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlo
   out.teslaAuto = c.auto.deliveriesPerYear * T.autoRevenuePerVehicle.value;
   out.teslaStorage = c.auto.storageWhPerYear * T.energyRevenuePerWh.value;
   out.teslaOther = b.tesla.other;
-  out.teslaRobotaxi = Math.max(0, c.auto.robotaxiFleet - T.robotaxiFleet.value) * ROBOTAXI_REVENUE_PER_VEHICLE_YEAR;
+  // 阶段二起 Robotaxi 由 markets.ts 记（先占结构化体力市场的上限），这里为 0。
+  out.teslaRobotaxi = s.phase.current >= 2 ? 0 : robotaxiSalesPerYear(s);
   out.teslaFsd = Math.max(0, c.auto.fsdSubscribers - T.fsdSubscribers.value) * FSD_PRICE_USD_PER_MONTH * 12;
-  out.teslaOpex = teslaCostRate() * (out.teslaAuto + out.teslaStorage + out.teslaOther);
+  out.teslaOpex = staffAdjustedOpex(s, teslaCostRate() * (out.teslaAuto + out.teslaStorage + out.teslaOther));
   // SpaceX
   out.spacexStarlink = c.starlink.subscribers * c.starlink.arpuUsdPerMonth * 12;
   out.spacexOther = b.spacex.otherComms * (out.spacexStarlink / b.spacex.starlink) + b.spacex.ads;
@@ -338,7 +353,7 @@ export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlo
   const commsAll0 = opexAll0 * (mine0 / b.spacex.total);
   const commsOpex0 = commsAll0 - spacexStartProgramSpendPerYear();
   const aiOpex0 = opexAll0 - commsAll0 - GROK_RESEARCH_USD_PER_YEAR_START;
-  out.spacexOpex = commsOpex0 * (mine / mine0) + aiOpex0;
+  out.spacexOpex = staffAdjustedOpex(s, commsOpex0 * (mine / mine0) + aiOpex0);
   return out;
 }
 
@@ -349,13 +364,17 @@ export function spacexStartProgramSpendPerYear(): number {
 
 const FLOWS = makeCompanyFlows();
 
-/** 薪酬方案：达到的经营目标数（4 个产品目标 + 8 个 EBITDA 门槛）。EBITDA 用 年化经营现金流 + 利息 + 资本开支指引 近似。 */
+/**
+ * 薪酬方案：达到的经营目标数（4 个产品目标 + 8 个 EBITDA 门槛）。EBITDA 用 年化经营现金流 + 利息 + 资本开支指引 近似。
+ * “交付机器人”读 optimus.cumBuilt（2027 年以来累计造出，与 M3 的 companies.optimus.stock 同一个数；M4-C 搬家后在 tick 第 4b 步更新，
+ * 这里在第 2 步读到的是昨天的值，见 optimus.ts 文件头）。
+ */
 export function compOperationalGoalsMet(s: GameState): number {
   const c = s.companies, g = TESLA_COMP_PLAN.productGoals;
   let n = 0;
   if (c.auto.cumDeliveries >= g.vehiclesDelivered) n++;
   if (c.auto.fsdSubscribers >= g.fsdSubscriptions) n++;
-  if (c.optimus.stock >= g.botsDelivered) n++;
+  if (s.optimus.cumBuilt >= g.botsDelivered) n++;
   if (c.auto.robotaxiFleet >= g.robotaxisOperating) n++;
   const ebitda = compEbitdaPerYear(s);
   const m = TESLA_COMP_PLAN.adjustedEbitdaMilestonesUsd;
@@ -417,8 +436,8 @@ export function resolveCompanyDecision(s: GameState, d: Decision, optionId: stri
 // 每日步进与行动
 // ============================================================================
 
-/** 产量朝目标爬一天：返回新的年产量（不超过产能；目标低于现产量时立刻降到目标）。 */
-function rampOneDay(current: number, target: number | null, capacity: number): number {
+/** 产量朝目标爬一天：返回新的年产量（不超过产能；目标低于现产量时立刻降到目标）。Cybercab 与 Optimus 各产线共用（M4-C 导出）。 */
+export function rampOneDay(current: number, target: number | null, capacity: number): number {
   if (target === null) return current;
   const goal = target < capacity ? target : capacity;
   if (goal <= current) return goal;
@@ -426,8 +445,11 @@ function rampOneDay(current: number, target: number | null, capacity: number): n
   return next < goal ? next : goal;
 }
 
-/** 扩产：按目标爬坡，扩产的资本开支由 Tesla 付（'projects'）；钱不够时只扩付得起的那部分。返回新产量。 */
-function expand(s: GameState, current: number, target: number | null, capacity: number, capexPerUnitYear: number): number {
+/**
+ * 扩产：按目标爬坡，扩产的资本开支由 Tesla 付（'projects'）；钱不够时只扩付得起的那部分。返回新产量。
+ * Cybercab 与 Optimus 的开局产线 ol0 共用（M4-C 导出，optimus.ts 调）。
+ */
+export function expand(s: GameState, current: number, target: number | null, capacity: number, capexPerUnitYear: number): number {
   const want = rampOneDay(current, target, capacity);
   if (want <= current) return want;
   const cost = (want - current) * capexPerUnitYear;
@@ -471,15 +493,12 @@ export function stepCompanies(s: GameState): void {
   st.subscribers = subs;
   st.arpuUsdPerMonth = starlinkArpuAt(subs, sp);
 
-  // Tesla：交付、FSD、Cybercab → Robotaxi、Optimus
+  // Tesla：交付、FSD、Cybercab → Robotaxi（Optimus 在 optimus.stepOptimus，tick 第 4b 步）
   const a = c.auto;
   a.cumDeliveries += a.deliveriesPerYear / D;
   a.fsdSubscribers *= Math.exp(FSD_SUBSCRIBER_GROWTH_PER_YEAR / D);
-  a.cybercabPerYear = expand(s, a.cybercabPerYear, c.targets.cybercabPerYear, START.tesla.cybercabDesignCapacity.value, CYBERCAB_CAPEX_PER_UNIT_YEAR);
+  a.cybercabPerYear = expand(s, a.cybercabPerYear, c.targets.cybercabPerYear, cybercabCapacityPerYear(s), CYBERCAB_CAPEX_PER_UNIT_YEAR);
   a.robotaxiFleet += a.cybercabPerYear / D;
-  const o = c.optimus;
-  o.perYear = expand(s, o.perYear, c.targets.optimusPerYear, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR);
-  o.stock += o.perYear / D;
 
   // （M4-D）Boring 月面掘进速度，m/周：阶段三起、月面基地建成后 = START 掘进速度 × 月面折减 × 自主度（设计 6.1；
   // labourFactor 等 C 包接上）；否则为 0。lunar.ts 读它掘掩体。
@@ -498,9 +517,12 @@ export function stepCompanies(s: GameState): void {
   }
 }
 
-/** 设定扩张目标。校验数值，写入 targets（爬坡由 stepCompanies 实现）。 */
+/**
+ * 设定扩张目标。校验数值，写入 targets（爬坡由 stepCompanies 实现）。
+ * Optimus 的目标归 optimus.ts（actions.ts 把 setUnitTarget('optimus') 转给 optimus.setOptimusTarget，不经过这里）。
+ */
 export function handleCompanyAction(s: GameState, a: CompanyAction): ActionResult {
-  const key = a.target === 'starlink' ? 'starlinkSubscribers' : a.target === 'cybercab' ? 'cybercabPerYear' : 'optimusPerYear';
-  s.companies.targets[key] = a.value;
+  if (a.target === 'optimus') return { ok: false, code: 'invalid', message: 'Optimus 的年产目标归 Optimus 模块' };
+  s.companies.targets[a.target === 'starlink' ? 'starlinkSubscribers' : 'cybercabPerYear'] = a.value;
   return { ok: true };
 }

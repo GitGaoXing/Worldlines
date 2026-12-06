@@ -72,6 +72,11 @@ import {
   ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, GROK_RESEARCH_USD_PER_YEAR_START, MARKET_PHYS_CHANNELS, TECH_QUEUE_MAX,
 } from '../data/balance';
 
+// M4-C：Optimus 搬进 optimus 切片后的读取路径（只换路径、不改行为）
+import { cybercabCapacityPerYear } from './companies';
+import { optimusStockTotal } from './optimus';
+import { OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_LINE_START_SHARE } from '../data/balance';
+
 // ============================================================================
 // 状态栏
 // ============================================================================
@@ -335,7 +340,7 @@ function unitMetrics(s: GameState, u: UnitId): MetricView[] {
       { label: 'Robotaxi 车队', value: c.auto.robotaxiFleet, unit: '辆' },
       { label: 'Cybercab 年产', value: c.auto.cybercabPerYear, unit: '辆/年' },
     ];
-    case 'optimus': return [{ label: '年产', value: c.optimus.perYear, unit: '台/年' }, { label: '存量', value: c.optimus.stock, unit: '台' }];
+    case 'optimus': return [{ label: '年产', value: s.optimus.perYear, unit: '台/年' }, { label: '存量', value: optimusStockTotal(s.optimus), unit: '台' }];
     case 'terafab': return [
       { label: '产能', value: s.chips.terafab.capacityWPerYear, unit: 'W/年' },
       { label: '良率', value: s.chips.terafab.yieldFactor, unit: '' },
@@ -354,11 +359,11 @@ function unitTarget(s: GameState, u: UnitId): UnitTargetView | null {
     };
     case 'auto': return {
       target: 'cybercab', label: 'Cybercab 年产目标', unit: '辆/年', current: c.auto.cybercabPerYear, value: t.cybercabPerYear,
-      capacity: START.tesla.cybercabDesignCapacity.value,
+      capacity: cybercabCapacityPerYear(s),
       effect: '每年最多扩到原来的几倍；扩产的资本开支由 Tesla 付（按新增的每辆/年计）。',
     };
     case 'optimus': return {
-      target: 'optimus', label: '年产目标', unit: '台/年', current: c.optimus.perYear, value: t.optimusPerYear, capacity: null,
+      target: 'optimus', label: '年产目标', unit: '台/年', current: s.optimus.perYear, value: s.optimus.targetPerYear, capacity: null,
       effect: '朝目标爬坡，扩产的资本开支由 Tesla 付（按新增的每台/年计）。',
     };
     default: return null;
@@ -578,6 +583,9 @@ const TEMPLATE_NOTES: Readonly<Record<ProjectTemplateId, string>> = {
   lunarSolarField: '月面电源（规模是功率）。极地站址常年日照但面积有限，超出的部分在非极地，要过 14 天月夜。',
   lunarStorage: '月面储能（规模是电量）：让非极地的设备在 14 天月夜里不停工。',
   massDriver: '质量投射器（规模是台数）：把月面物料投上轨道，一台每年百万吨级；很耗电，要先有足够的月面电源。',
+  // M4-C（规模单位、阶段锁定的显示归界面包）
+  optimusLine: `Optimus 产线：规模是满产时每年造多少台（单条最多 ${OPTIMUS_CAPACITY_PER_YEAR / 1e4} 万台/年），阶段二起才能立项。`
+    + `投产后从满产的 ${Math.round(OPTIMUS_LINE_START_SHARE * 100)}% 起步，朝年产目标爬坡；多造的每台还要单位成本和机载芯片。`,
 };
 
 export function selectProjectTemplates(s: GameState): ProjectTemplateView[] {

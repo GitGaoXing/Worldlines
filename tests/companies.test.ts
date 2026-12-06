@@ -9,6 +9,7 @@ import {
 } from '../src/sim/companies';
 import { entityDebtRate, startBase, type FlowLine } from '../src/sim/economy';
 import { applyAction } from '../src/sim/actions';
+import { stepOptimus } from '../src/sim/optimus';
 
 const SEED = 777;
 
@@ -219,10 +220,11 @@ describe('Cybercab、Optimus 爬坡', () => {
     expect(s.finance.books.today.robotaxi).toBeGreaterThan(0);
   });
   it('目标低于现产量时立刻降到目标', () => {
+    // M4-C：Optimus 的产量从 companies 搬进 optimus 切片（调度方批准），由 stepOptimus 推进，读 s.optimus.perYear。
     const s = fresh();
     applyAction(s, { type: 'setUnitTarget', target: 'optimus', value: 100 });
-    compDay(s);
-    expect(s.companies.optimus.perYear).toBe(100);
+    stepOptimus(s);
+    expect(s.optimus.perYear).toBe(100);
   });
 });
 

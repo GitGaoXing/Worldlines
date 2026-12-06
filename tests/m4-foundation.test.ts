@@ -10,7 +10,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  BASE_DAYS_PER_MINUTE, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, OPTIMUS_FIRST_UNIT_COST_USD, PHASE_SPEED_FACTOR, SPEED_MULTIPLIERS,
+  BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_FIRST_UNIT_COST_USD, PHASE_SPEED_FACTOR,
+  SPEED_MULTIPLIERS,
 } from '../src/data/balance';
 import type { WorldParams } from '../src/data/priors';
 import { START } from '../src/data/start2027';
@@ -87,14 +88,15 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
     const s = createInitialState(1);
     expect(SCHEMA_VERSION).toBe(5);
     expect(s.schema).toBe(5);
-    // optimus：年产与 companies 的开局值相同（地基里产量仍由 companies 推进），存量 0
+    // optimus：年产 = START，存量 0。M4-C：Optimus 从 companies 搬进了 optimus 切片（companies 里没有了）；开局产线 ol0 的满产
+    // = M3 的产能上限 OPTIMUS_CAPACITY_PER_YEAR，当前年产单独记（逐位照 M3 扩产），产能没付过钱；召回多一个处理方式 mode。
     expect(s.optimus.perYear).toBe(START.tesla.optimusProduction.value);
-    expect(s.optimus.perYear).toBe(s.companies.optimus.perYear);
-    expect(s.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: s.optimus.perYear, onlineDay: 0, yieldFactor: 1 }]);
+    expect('optimus' in s.companies).toBe(false);
+    expect(s.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear: s.optimus.perYear, prepaid: false }]);
     expect(s.optimus.stock).toEqual({ factory: 0, external: 0, lunar: 0, idle: 0 });
     expect(s.optimus.targetPerYear).toBeNull();
     expect(s.optimus.unitCostUsd).toBe(OPTIMUS_FIRST_UNIT_COST_USD);
-    expect(s.optimus.recall).toEqual({ active: false, untilDay: -1, severity: 0 });
+    expect(s.optimus.recall).toEqual({ active: false, untilDay: -1, severity: 0, mode: 'none' });
     // lunar：全零（极地起步：polarShare = 1），阶段三的两个读数
     expect(s.lunar.base).toEqual({ built: false, onlineDay: -1, powerW: 0, storageWh: 0, polarShare: 1 });
     expect(s.lunar.drivers).toEqual([]);
@@ -157,11 +159,15 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
     const s = createInitialState(3);
     advance(s, 900, { policy: defaultPolicy, ctx: { checkInvariants: true } });
     const before = json(s);
-    stepOptimus(s);
     stepLunar(s);
     expect(json(s)).toBe(before);
     const ctx: InitContext = { rng: s.rng, params: s.world.params, reading: s.world.reading };
-    expect(s.optimus).toEqual(initOptimus(ctx));
+    // M4-C：Optimus 不再是桩（产量从 companies 搬了过来，阶段一照 M3 的式子推进）：年产停在开局值，累计每天加 年产 / 364，全在工厂。
+    expect(s.phase.current).toBe(1);
+    expect(s.optimus.perYear).toBe(START.tesla.optimusProduction.value);
+    expect(s.optimus.cumBuilt).toBeCloseTo((900 * START.tesla.optimusProduction.value) / DAYS_PER_YEAR, 6);
+    expect(s.optimus.stock).toEqual({ factory: s.optimus.cumBuilt, external: 0, lunar: 0, idle: 0 });
+    expect(s.optimus.cumRetired).toBe(0);
     expect(s.lunar).toEqual(initLunar(ctx));
     expect(s.orbital.cohorts.length).toBeGreaterThan(0);
     for (const c of s.orbital.cohorts) {
@@ -175,6 +181,10 @@ describe('M4 地基：新切片与新字段的初值（阶段一行为不变）'
     expect(s.launch.cum.deliveredKg.lunarCargo).toBe(0);
     expect(s.oversight.jobsToGrok).toEqual({ share: 0, appliedDay: -1 });
     expect(s.markets.phys.physStructured.revenueUsdPerYear + s.markets.phys.physUnstructured.revenueUsdPerYear).toBe(0);
+    // M4-C：stepOptimus 推进一天 = M3 的 companies 那一行（stock += perYear / 364）
+    const cum0 = s.optimus.cumBuilt;
+    stepOptimus(s);
+    expect(s.optimus.cumBuilt).toBe(cum0 + START.tesla.optimusProduction.value / DAYS_PER_YEAR);
   });
 });
 
@@ -221,11 +231,16 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(withoutDerivedStubs(m)).toEqual(withoutDerivedStubs(freshAt800()));
     const old = v4.state;
     expect(m.optimus.perYear).toBe(old.companies.optimus.perYear);
-    expect(m.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: old.companies.optimus.perYear, onlineDay: 0, yieldFactor: 1 }]);
+    // M4-C：ol0 的形状同新开局（满产 = M3 的产能上限，当前年产单独记）；搬完删掉 companies.optimus 与 targets.optimusPerYear，
+    // 迁移来的 Optimus 与当前代码从头玩到同一天的逐位相同（年龄环按匀速摊，是近似，不比）。
+    expect(m.optimus.lines).toEqual([{ id: 'ol0', capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear: old.companies.optimus.perYear, prepaid: false }]);
     expect(m.optimus.stock).toEqual({ factory: old.companies.optimus.stock, external: 0, lunar: 0, idle: 0 });
     expect([m.optimus.cumBuilt, m.optimus.cumRetired]).toEqual([old.companies.optimus.stock, 0]);
     expect(m.optimus.targetPerYear).toBe(old.companies.targets.optimusPerYear);
-    expect(m.companies.optimus).toEqual(old.companies.optimus);
+    expect('optimus' in m.companies).toBe(false);
+    expect('optimusPerYear' in m.companies.targets).toBe(false);
+    const f = freshAt800().optimus;
+    expect([m.optimus.perYear, m.optimus.cumBuilt, m.optimus.stock, m.optimus.lines, m.optimus.unitCostUsd]).toEqual([f.perYear, f.cumBuilt, f.stock, f.lines, f.unitCostUsd]);
     expect(m.chips.grade).toEqual({ standard: old.chips.inventoryW, space: 0 });
     expect(m.orbital.shells).toEqual({ sso: { sats: old.orbital.metrics.satellites, debrisIndex: 0 }, dawnDusk: { sats: 0, debrisIndex: 0 } });
     expect(m.lunar).toEqual(createInitialState(1).lunar);
@@ -250,8 +265,10 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(s.launch.starship.flightsGame).toBe(cont.flightsGame);
     expect(s.grok.G).toBe(cont.grokG);
     expect(s.projects.credibility).toBe(cont.credibility);
-    expect(s.companies.optimus.perYear).toBe(cont.optimusPerYear);
-    expect(s.companies.optimus.stock).toBe(cont.optimusStock);
+    // M4-C：Optimus 搬进了 optimus 切片：年产读 optimus.perYear；M3 的存量（累计造出）= optimus.cumBuilt，阶段一没有退役，也 = 工厂存量
+    expect(s.optimus.perYear).toBe(cont.optimusPerYear);
+    expect(s.optimus.cumBuilt).toBe(cont.optimusStock);
+    expect(s.optimus.stock.factory).toBe(cont.optimusStock);
     expect(s.tech.done).toEqual(cont.techDone);
     expect(s.stats).toEqual(cont.stats);
     const oldRng = cont.rng as Record<string, number>;
@@ -317,20 +334,21 @@ describe('M4 地基：新行动与新决策种类（桩）', () => {
     for (const a of bad) expect(validateShape(a)?.ok, json(a)).toBe(false);
   });
 
-  it('五个新行动还没开放：返回 unsupported，状态和行动计数都不变', () => {
+  it('还没开放的新行动返回 unsupported，状态和行动计数都不变（M4-C 开放了 setJobsToGrok、setOptimusDeployment，见 tests/m4-optimus.test.ts）', () => {
     const s = createInitialState(2);
     const before = json(s);
     // M4-A：三个在轨行动已实现，阶段一返回 blocked（要到阶段二）
     const phase2Only = new Set(['setSatelliteShell', 'setSatelliteSizeClass', 'deorbitCohort']);
-    for (const a of stubs) {
+    for (const a of stubs.filter((x) => x.type !== 'setJobsToGrok' && x.type !== 'setOptimusDeployment')) {
       const r = applyAction(s, a);
       expect(r.ok ? 'ok' : r.code, a.type).toBe(phase2Only.has(a.type) ? 'blocked' : 'unsupported');
     }
     expect(json(s)).toBe(before);
   });
 
-  it('四种新决策已注册到所属模块的处理函数；桩接受选项、不改状态（地基里不会出现）', () => {
-    const kinds: DecisionKind[] = ['kesslerCascade', 'solarStorm', 'terafabYield', 'optimusRecall'];
+  it('新决策已注册到所属模块的处理函数；桩接受选项、不改状态（地基里不会出现；M4-C 实现了 optimusRecall，见 tests/m4-optimus.test.ts）', () => {
+    expect(DECISION_HANDLERS.optimusRecall).toBeTypeOf('function');
+    const kinds: DecisionKind[] = ['kesslerCascade', 'solarStorm', 'terafabYield'];
     const s = createInitialState(2);
     const before = json(s);
     for (const kind of kinds) {

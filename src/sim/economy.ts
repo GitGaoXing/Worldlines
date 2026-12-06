@@ -39,7 +39,7 @@ import {
   EQUITY_OVERHANG_DAYS, EQUITY_OVERHANG_FLOOR, EQUITY_PRICE_IMPACT, FUNDING_SMOOTH_DAYS, MARKET_CAP_SMOOTH_DAYS, OCF_SMOOTH_DAYS,
   PRIVATE_ROUND_MAX_SHARE, RELATED_PARTY_CREDIBILITY_HIT, RELATED_PARTY_FINE_SHARE, RELATED_PARTY_LIMIT_USD_PER_YEAR,
   REVENUE_SMOOTH_DAYS, STANCE_LABELS, STANCE_RESERVE_DRAW_PER_YEAR, VALUATION_CRED_FLOOR, WINTER_DEBT_SPREAD,
-  WINTER_EQUITY_EXTRA_DISCOUNT, WINTER_VALUATION_FACTOR,
+  WINTER_EQUITY_EXTRA_DISCOUNT, WINTER_VALUATION_FACTOR, JOBS_TO_GROK_STAFF_OPEX_SHARE,
   type CapitalStance,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -48,6 +48,7 @@ import { ENTITY_IDS, ENTITY_LABELS, POOL_IDS, makePressure, type EntityId, type 
 import { isWinter, logEvent } from './events';
 import { adjustCredibility, valuationBoost } from './projects';
 import { isMergerReview, spacexStartProgramSpendPerYear } from './companies';
+import { staffCostFactor } from './oversight';
 import type { ActionResult, EconomyAction } from './actions';
 import type { Decision, DecisionDraft, DecisionOption } from './events';
 import type { GameState, InitContext } from './state';
@@ -576,6 +577,16 @@ function governedOcfDaily(s: GameState): number {
 export function dailyBudgetFor(s: GameState, stance: CapitalStance): number {
   const cash = s.finance.pools[governedPool(s)];
   return Math.max(0, governedOcfDaily(s) + cash * STANCE_RESERVE_DRAW_PER_YEAR[stance] / DAYS_PER_YEAR);
+}
+
+/**
+ * M4-C：“岗位交给 Grok”对经营成本的折扣（staffCostFactor 的唯一乘入点；companies 记 Tesla、SpaceX 的 'opex' 前调用）。
+ * 只有认知类人力那一份（JOBS_TO_GROK_STAFF_OPEX_SHARE）打折：opex × (1 − 人力份额 × (1 − staffCostFactor))。
+ * 份额为 0 时原样返回同一个数（不做任何乘法），阶段一和不用这个设置的局逐位不变。
+ */
+export function staffAdjustedOpex(s: GameState, opexUsd: number): number {
+  if (!(s.oversight.jobsToGrok.share > 0)) return opexUsd;
+  return opexUsd * (1 - JOBS_TO_GROK_STAFF_OPEX_SHARE * (1 - staffCostFactor(s)));
 }
 
 /** 经营现金流（收入减支出，不含融资），美元，取自某本账。 */

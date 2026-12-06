@@ -413,6 +413,7 @@ describe('质量窗口与不变量（整条 tick 跑阶段三）', () => {
     const s = phase3(seed);
     s.events.announced.push('ms:ROB');
     s.optimus.stock.lunar = 1e5;
+    s.optimus.cumBuilt += 1e5; // 合并 C 后：Optimus 账（四处存量 = 累计造出 − 退役）要平
     s.lunar.cargo.stockKg = 1e7;
     s.lunar.cargo.cumInKg = 1e7;
     for (const [t, size] of [

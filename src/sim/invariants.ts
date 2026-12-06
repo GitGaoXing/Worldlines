@@ -15,6 +15,7 @@
 //  10. （M4-A）在轨：各壳层颗数之和 = 在轨颗数、每个壳层不超过容量 × 硬上限余量（I-8）、碎片指数有界、批次数 ≤ MAX_COHORTS、
 //      累计剂量有限、空间级份额在 0–1、扣下的卫星与空间级备料不为负、出力系数在 (0, 1]、级联状态自洽。第 1 条的“metrics 与批次一致”
 //      乘出力系数。
+//      （M4-C，文件末尾）体力两类的收入 ≤ 销售能力、markets.phys 是 cats 的镜像、Robotaxi 不重复记账；岗位交给 Grok 的份额在 0–1。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
@@ -27,6 +28,7 @@ import { manifestKg, shellCapacity, SHELL_IDS, specEffectiveW } from './orbital'
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
 import { checkLunarInvariants } from './lunar';
+import { companyFlowsPerYear, makeCompanyFlows } from './companies';
 import type { GameState } from './state';
 
 export class InvariantError extends Error {
@@ -220,6 +222,38 @@ export function checkInvariants(s: GameState): void {
   const kz = ob.kessler;
   nonNeg('级联损失率', kz.lossRatePerYear);
   if (kz.cascadeActive !== (kz.shell !== null)) throw new InvariantError(`级联状态不一致：进行中 = ${kz.cascadeActive}，壳层 = ${kz.shell}`);
+
+  // M4-C：体力两类（第 4 条扩到体力市场）与“岗位交给 Grok”
+  checkPhysMarketsM4C(s);
+  const jg = s.oversight.jobsToGrok;
+  if (!(jg.share >= 0 && jg.share <= 1)) throw new InvariantError(`岗位交给 Grok 的份额 = ${jg.share}`);
+  if (!Number.isInteger(jg.appliedDay) || jg.appliedDay < -1) throw new InvariantError(`岗位交给 Grok 的生效日 = ${jg.appliedDay}`);
+}
+
+// ---- M4-C ----
+const M4C_FLOWS = makeCompanyFlows();
+
+/**
+ * 体力两类：收入 ≤ 销售能力（上限与需求已在第 4 条查过）。阶段一体力市场没有收入、markets.phys 停在全零（Robotaxi 由 companies 记）；
+ * 阶段二起 Robotaxi 只由体力市场记账（companies 那边为 0），phys 写过以后与 cats 逐位相同（cats 为准，phys 是镜像；
+ * 跨进阶段二的那一天 stepMarkets 还按阶段一跑，镜像第二天才有值，所以按“写过没有”判断）。两条合起来保证 'robotaxi' 不会两边都记。
+ */
+function checkPhysMarketsM4C(s: GameState): void {
+  const p2 = s.phase.current >= 2;
+  for (const m of s.markets.cats) {
+    if (m.key !== 'physStructured' && m.key !== 'physUnstructured') continue;
+    const ph = s.markets.phys[m.key];
+    nonNeg(`体力市场 ${m.key} 销售能力`, ph.salesUsdPerYear);
+    if (!p2 && (m.revenuePerYear !== 0 || ph.capUsdPerYear !== 0 || ph.salesUsdPerYear !== 0 || ph.revenueUsdPerYear !== 0)) {
+      throw new InvariantError(`阶段一体力市场 ${m.key} 应没有收入、镜像停在全零：收入 ${m.revenuePerYear}，镜像上限 ${ph.capUsdPerYear}`);
+    }
+    const written = ph.capUsdPerYear !== 0 || ph.salesUsdPerYear !== 0 || ph.revenueUsdPerYear !== 0;
+    if (written && (ph.capUsdPerYear !== m.capPerYear || ph.revenueUsdPerYear !== m.revenuePerYear)) {
+      throw new InvariantError(`体力市场 ${m.key} 的镜像与 cats 不一致：上限 ${ph.capUsdPerYear} / ${m.capPerYear}，收入 ${ph.revenueUsdPerYear} / ${m.revenuePerYear}`);
+    }
+    if (m.revenuePerYear > ph.salesUsdPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`体力市场 ${m.key} 收入 ${m.revenuePerYear} 超过销售能力 ${ph.salesUsdPerYear}`);
+  }
+  if (p2 && companyFlowsPerYear(s, M4C_FLOWS).teslaRobotaxi !== 0) throw new InvariantError('阶段二起 Robotaxi 应只经结构化体力市场记账');
 }
 
 function maxSiteEff(s: GameState): number {

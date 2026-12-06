@@ -68,10 +68,7 @@ describe('阶段二以后', () => {
     expect(s.optimus.perYear).toBeLessThan(PHASE2_OPTIMUS_PER_YEAR);
     stepPhases(s);
     expect(s.phase.current).toBe(2);
-    // 旧的 companies.optimus 不再是门槛读的量
-    s.companies.optimus.perYear = PHASE2_OPTIMUS_PER_YEAR;
-    stepPhases(s);
-    expect(s.phase.current).toBe(2);
+    // （M4-C 删掉了“旧的 companies.optimus 不再是门槛读的量”这一段：companies.optimus 已经搬进 optimus 切片，字段不存在了。）
     s.day = 2000;
     s.optimus.perYear = PHASE2_OPTIMUS_PER_YEAR;
     expect(phaseThresholds(s).every((t) => t.done)).toBe(true);

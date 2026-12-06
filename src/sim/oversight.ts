@@ -47,6 +47,15 @@
 //
 // 【调度员的业务域】DELEGATION_DOMAINS（下面）。每个域的“代做”是 policy.ts 里按域拆出的纯函数（DOMAIN_POLICIES），
 // 只允许发出 DOMAIN_ACTION_TYPES 里列的行动类型（dispatcher.ts 强制）。
+// 【岗位交给 Grok】（M4 设计 5.7，M4 实现包 C；调度方 R-9：是设置 oversight.jobsToGrok，不是业务域）
+//   份额 share（0–1）= 交给 Grok 的认知类岗位。占监督容量 jobsToGrokSlots = share × JOBS_TO_GROK_SLOTS_FULL 格（按份额线性，
+//   同自动研究限速按比例少占），和业务域一起进占用：无人看管时照样按 alignmentRiskRate 累积风险；出事时它也可能是“出事的一方”
+//   （按占用加权抽，严重度 JOBS_TO_GROK_INCIDENT_SEVERITY），“收回”选项把份额归零。
+//   效果：staffCostFactor = 1 − share × JOBS_TO_GROK_SAVING_MAX，乘进 Tesla、SpaceX 经营成本里认知类人力那一份
+//   （economy.staffAdjustedOpex）；新立的常规类项目的 slip 乘 jobsToGrokSlipFactor = 1 − share × JOBS_TO_GROK_SLIP_GAIN（projects）。
+//   门槛（只管调高；调低、归零总是允许）：阶段二起，且玩家自己的 grok.G 下认知四类按工资加权的可卖份额 > JOBS_TO_GROK_MIN_COG_SHARE
+//   （markets.playerCognitiveShare，读公开的 capTarget，不读隐藏的 G_AGI）。
+//   share = 0 时以上全部不生效（不加占用、不乘成本、不改 slip、不多抽随机数），与没有这个设置逐位相同。
 // 【不许碰】别的切片；DELEGATION_DOMAINS 的成员（改要先和调度方商量）。
 
 import {
@@ -55,11 +64,13 @@ import {
   GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_REVENUE_DAYS, INCIDENT_AUDIT_RISK_DROP, INCIDENT_CREDIBILITY_LOSS,
   INCIDENT_LOSS_REVENUE_DAYS, INCIDENT_MISDIRECT_P, INCIDENT_REVOKE_RISK_DROP, INCIDENT_SEVERITY_BY_AUTONOMY, INCIDENT_THROTTLE_RISK_DROP,
   INCIDENT_THROTTLE_TO, NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
+  JOBS_TO_GROK_INCIDENT_SEVERITY, JOBS_TO_GROK_MIN_COG_SHARE, JOBS_TO_GROK_SAVING_MAX, JOBS_TO_GROK_SLIP_GAIN, JOBS_TO_GROK_SLOTS_FULL,
 } from '../data/balance';
 import { AMDAHL_AT_AR } from '../data/priors';
 import { isWorldStepDay } from './calendar';
 import { formatUsdZh, trySpend, trySpendExact } from './economy';
 import { logEvent, openDecision } from './events';
+import { playerCognitiveShare } from './markets';
 import { adjustCredibility } from './projects';
 import { uniform } from './random';
 import { autoResearchMultiplier, playerResearchMultiplier } from './research';
@@ -139,8 +150,8 @@ export interface OversightState {
   lostControl: boolean;
   lostControlDay: number | null;
   /**
-   * （M4）“岗位交给 Grok”的设置（调度方 R-9：是设置，不是业务域）：交出去的认知类岗位份额 0–1、最近一次生效的游戏日（没设过为 -1）。
-   * M4 实现包 C 实现（占监督容量、降人力成本）；地基里 setJobsToGrok 还没有开放，恒为 0。
+   * （M4）“岗位交给 Grok”的设置（调度方 R-9：是设置，不是业务域）：交出去的认知类岗位份额 0–1、最近一次改动的游戏日（没设过为 -1）。
+   * 占监督容量、降人力成本、常规项目快一点（见文件头）。
    */
   jobsToGrok: { share: number; appliedDay: number };
 }
@@ -243,11 +254,55 @@ export function domainSlots(s: GameState, d: DelegationDomain): number {
   return domainSlotsAt(s, d, s.oversight.delegations[d].autonomy);
 }
 
-/** 当前的监督占用，格（各已委托业务域之和）。 */
+/** 当前的监督占用，格（各已委托业务域之和，加上“岗位交给 Grok”占的格；份额为 0 时不加）。 */
 export function oversightUsage(s: GameState): number {
   let u = 0;
   for (let i = 0; i < DELEGATION_DOMAINS.length; i++) u += domainSlots(s, DELEGATION_DOMAINS[i]);
+  const j = jobsToGrokSlots(s);
+  if (j > 0) u += j;
   return u;
+}
+
+// ============================================================================
+// 岗位交给 Grok（M4-C；见文件头）
+// ============================================================================
+
+/** “岗位交给 Grok”在界面、日志里的名字。 */
+export const JOBS_TO_GROK_LABEL = '岗位交给 Grok';
+
+/** 份额为 share（默认现在的）时占几格监督容量：share × JOBS_TO_GROK_SLOTS_FULL（份额 0 为 0）。界面预览也用它。 */
+export function jobsToGrokSlots(s: GameState, share: number = s.oversight.jobsToGrok.share): number {
+  return share > 0 ? share * JOBS_TO_GROK_SLOTS_FULL : 0;
+}
+
+/**
+ * 不能调高份额的原因（不带句号）；可以时为 null。阶段二起，且玩家自己的 grok.G 下认知四类按工资加权的可卖份额
+ * （markets.playerCognitiveShare）> JOBS_TO_GROK_MIN_COG_SHARE。调低、归零不受它限制。
+ */
+export function jobsToGrokBlockedReason(s: GameState): string | null {
+  if (s.phase.current < 2) return '要到阶段二才能把岗位交给 Grok';
+  const c = playerCognitiveShare(s, s.grok.G);
+  if (!(c > JOBS_TO_GROK_MIN_COG_SHARE)) {
+    return `Grok 现在能做的认知类工作约 ${pct(c)}，要超过 ${pct(JOBS_TO_GROK_MIN_COG_SHARE)} 才能把岗位交给它`;
+  }
+  return null;
+}
+
+/** 现在能不能调高“岗位交给 Grok”的份额（见 jobsToGrokBlockedReason）。 */
+export function jobsToGrokAllowed(s: GameState): boolean {
+  return jobsToGrokBlockedReason(s) === null;
+}
+
+/** 人力成本系数：1 − share × JOBS_TO_GROK_SAVING_MAX（份额 0 为 1）。economy.staffAdjustedOpex 乘进经营成本里人力那一份。 */
+export function staffCostFactor(s: GameState): number {
+  const sh = s.oversight.jobsToGrok.share;
+  return sh > 0 ? 1 - sh * JOBS_TO_GROK_SAVING_MAX : 1;
+}
+
+/** 新立的常规类项目 slip 的倍数：1 − share × JOBS_TO_GROK_SLIP_GAIN（份额 0 为 1；projects.startProject 读）。 */
+export function jobsToGrokSlipFactor(s: GameState): number {
+  const sh = s.oversight.jobsToGrok.share;
+  return sh > 0 ? 1 - sh * JOBS_TO_GROK_SLIP_GAIN : 1;
 }
 
 /** 某个业务域是否已委托（自主程度 > 0）。 */
@@ -272,11 +327,19 @@ export type IncidentKind = 'misdirect' | 'metricGaming';
 
 const INCIDENT_KIND_LABELS: Readonly<Record<IncidentKind, string>> = { misdirect: '错发指令', metricGaming: '指标造假' };
 
+/** 出事的一方：一个业务域，或（M4-C）交给 Grok 的岗位。决策的 ref 存它。 */
+export type IncidentCulprit = DelegationDomain | 'jobsToGrok';
+
+/** 出事一方的名字。 */
+function culpritLabel(c: IncidentCulprit): string {
+  return c === 'jobsToGrok' ? JOBS_TO_GROK_LABEL : DELEGATION_DOMAIN_LABELS[c];
+}
+
 /** 一次对齐事故（出事时由 stepOversight 抽好、扣完损失，交给决策草稿写说明）。 */
 export interface IncidentInfo {
   kind: IncidentKind;
-  /** 出事的业务域；没有委托时为 null。 */
-  domain: DelegationDomain | null;
+  /** 出事的业务域（或交给 Grok 的岗位）；没有委托时为 null。 */
+  domain: IncidentCulprit | null;
   /** 已经扣掉的现金，美元。 */
   lossUsd: number;
   /** 已经扣掉的信誉，分。 */
@@ -316,13 +379,18 @@ function canThrottle(s: GameState): boolean {
   return isDelegated(s, 'autoResearch') && s.oversight.researchThrottle > INCIDENT_THROTTLE_TO;
 }
 
-/** 没有抽样信息时（测试、界面预览）的事故：出事的域取占用最多的已委托域（并列取界面顺序靠前的），类型取错发指令，没有损失。 */
+/**
+ * 没有抽样信息时（测试、界面预览）的事故：出事的域取占用最多的已委托域（并列取界面顺序靠前的；交给 Grok 的岗位排在各域之后），
+ * 类型取错发指令，没有损失。
+ */
 function previewIncident(s: GameState): IncidentInfo {
-  let domain: DelegationDomain | null = null, best = 0;
+  let domain: IncidentCulprit | null = null, best = 0;
   for (const d of DELEGATION_DOMAINS) {
     const x = domainSlots(s, d);
     if (isDelegated(s, d) && (domain === null || x > best)) { domain = d; best = x; }
   }
+  const j = jobsToGrokSlots(s);
+  if (j > 0 && (domain === null || j > best)) domain = 'jobsToGrok';
   return { kind: 'misdirect', domain, lossUsd: 0, credibilityLoss: 0 };
 }
 
@@ -332,7 +400,7 @@ export function makeAlignmentIncidentDecision(s: GameState, info?: IncidentInfo)
   const o = s.oversight;
   const cap = oversightCapacity(s), used = oversightUsage(s);
   const unsup = used > cap ? used - cap : 0;
-  const name = inc.domain !== null ? `「${DELEGATION_DOMAIN_LABELS[inc.domain]}」的调度员` : '无人看管的自动化';
+  const name = inc.domain === 'jobsToGrok' ? '接手岗位的 Grok' : inc.domain !== null ? `「${DELEGATION_DOMAIN_LABELS[inc.domain]}」的调度员` : '无人看管的自动化';
   let what: string;
   if (inc.kind === 'misdirect') {
     what = `${name}错发了一批指令，返工和停工损失 ${formatUsdZh(inc.lossUsd)}`
@@ -345,7 +413,12 @@ export function makeAlignmentIncidentDecision(s: GameState, info?: IncidentInfo)
     + (unsup > 0 ? `其中 ${slots(unsup)} 格无人看管。` : '眼下都有人看着。') + '风险在 50% 以上时还会再出事。';
 
   const options: DecisionOption[] = [];
-  if (inc.domain !== null) {
+  if (inc.domain === 'jobsToGrok') {
+    options.push({
+      id: 'revoke', label: '收回交给 Grok 的岗位',
+      detail: `岗位交还人工（份额归零），不再占监督容量，人力成本的节省也没了；对齐风险 −${pct(INCIDENT_REVOKE_RISK_DROP)}。`,
+    });
+  } else if (inc.domain !== null) {
     options.push({
       id: 'revoke', label: '收回这项委托',
       detail: `「${DELEGATION_DOMAIN_LABELS[inc.domain]}」交还人工，不再占监督容量；对齐风险 −${pct(INCIDENT_REVOKE_RISK_DROP)}。`,
@@ -378,16 +451,25 @@ export function makeAlignmentIncidentDecision(s: GameState, info?: IncidentInfo)
   };
 }
 
-/** 按各业务域的占用加权抽出事的域（'oversight' 流；used 是总占用，> 0）。 */
-function drawCulprit(s: GameState, used: number): DelegationDomain {
+/**
+ * 按各业务域的占用加权抽出事的一方（'oversight' 流；used 是总占用，> 0）。交给 Grok 的岗位排在各域之后（份额 0 时不参与，
+ * 抽法与 M3 逐位相同）。
+ */
+function drawCulprit(s: GameState, used: number): IncidentCulprit {
   const u = uniform(s.rng, 'oversight') * used;
-  let acc = 0, last: DelegationDomain = DELEGATION_DOMAINS[0];
+  let acc = 0, last: IncidentCulprit = DELEGATION_DOMAINS[0];
   for (const d of DELEGATION_DOMAINS) {
     const x = domainSlots(s, d);
     if (!(x > 0)) continue;
     last = d;
     acc += x;
     if (u < acc) return d;
+  }
+  const j = jobsToGrokSlots(s);
+  if (j > 0) {
+    last = 'jobsToGrok';
+    acc += j;
+    if (u < acc) return last;
   }
   return last;
 }
@@ -397,11 +479,12 @@ function triggerIncident(s: GameState, used: number): void {
   const o = s.oversight;
   const domain = drawCulprit(s, used);
   const kind: IncidentKind = uniform(s.rng, 'oversight') < INCIDENT_MISDIRECT_P ? 'misdirect' : 'metricGaming';
-  const severity = (INCIDENT_SEVERITY_BY_AUTONOMY[o.delegations[domain].autonomy] ?? 1) * (o.risk / ALIGNMENT_INCIDENT_RISK);
+  const base = domain === 'jobsToGrok' ? JOBS_TO_GROK_INCIDENT_SEVERITY : (INCIDENT_SEVERITY_BY_AUTONOMY[o.delegations[domain].autonomy] ?? 1);
+  const severity = base * (o.risk / ALIGNMENT_INCIDENT_RISK);
   const lossUsd = trySpend(s, 'spacex', INCIDENT_LOSS_REVENUE_DAYS[kind] * severity * revenuePerDay(s), 'opex');
   const cred = INCIDENT_CREDIBILITY_LOSS[kind] * severity;
   o.incidents++;
-  logEvent(s, 'oversight', `对齐事故（${INCIDENT_KIND_LABELS[kind]}）：「${DELEGATION_DOMAIN_LABELS[domain]}」出了问题，损失 ${formatUsdZh(lossUsd)}`, 'bad');
+  logEvent(s, 'oversight', `对齐事故（${INCIDENT_KIND_LABELS[kind]}）：「${culpritLabel(domain)}」出了问题，损失 ${formatUsdZh(lossUsd)}`, 'bad');
   adjustCredibility(s, -cred, `对齐事故（${INCIDENT_KIND_LABELS[kind]}）`);
   openDecision(s, makeAlignmentIncidentDecision(s, { kind, domain, lossUsd, credibilityLoss: cred }));
 }
@@ -458,12 +541,19 @@ export function stepOversight(s: GameState): void {
   }
 }
 
-/** 'alignmentIncident' 决策的处理（d.ref = 出事的业务域）。 */
+/** 'alignmentIncident' 决策的处理（d.ref = 出事的业务域，或 'jobsToGrok'）。 */
 export function resolveOversightDecision(s: GameState, d: Decision, optionId: string): ActionResult {
   const o = s.oversight;
   const drop = (x: number): void => { o.risk = Math.max(0, o.risk - x); };
   switch (optionId) {
     case 'revoke': {
+      if (d.ref === 'jobsToGrok') {
+        o.jobsToGrok.share = 0;
+        o.jobsToGrok.appliedDay = s.day;
+        drop(INCIDENT_REVOKE_RISK_DROP);
+        logEvent(s, 'oversight', '收回交给 Grok 的岗位：份额归零，交还人工', 'info');
+        return { ok: true };
+      }
       const dom = d.ref !== null && (DELEGATION_DOMAINS as readonly string[]).includes(d.ref) ? (d.ref as DelegationDomain) : null;
       if (dom !== null) {
         const dl = o.delegations[dom];
@@ -498,7 +588,7 @@ export function resolveOversightDecision(s: GameState, d: Decision, optionId: st
   }
 }
 
-/** setDelegation / setOversightBudget / setResearchThrottle 的业务校验与存取。 */
+/** setDelegation / setOversightBudget / setResearchThrottle / setJobsToGrok 的业务校验与存取。 */
 export function handleOversightAction(s: GameState, a: OversightAction): ActionResult {
   const o = s.oversight;
   switch (a.type) {
@@ -519,8 +609,15 @@ export function handleOversightAction(s: GameState, a: OversightAction): ActionR
     case 'setResearchThrottle':
       o.researchThrottle = a.throttle;
       return { ok: true };
-    case 'setJobsToGrok':
-      // M4 地基：只有桩（M4 实现包 C 实现）。
-      return { ok: false, code: 'unsupported', message: '“岗位交给 Grok”还没有开放' };
+    case 'setJobsToGrok': {
+      // 调高要过门槛（jobsToGrokBlockedReason）；调低、归零总是允许。份额没变时什么都不写。
+      const j = o.jobsToGrok;
+      if (a.share > j.share) {
+        const why = jobsToGrokBlockedReason(s);
+        if (why !== null) return { ok: false, code: 'blocked', message: why };
+      }
+      if (a.share !== j.share) { j.share = a.share; j.appliedDay = s.day; }
+      return { ok: true };
+    }
   }
 }

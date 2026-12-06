@@ -169,7 +169,8 @@ export type ProjectTemplateId =
   | 'regolithStructurePlant' // 月壤结构件产线（size = kg/年）
   | 'lunarSolarField'        // 月面电源（size = W，可重复；超过极地上限的部分要过月夜）
   | 'lunarStorage'           // 月面储能（size = Wh，可重复；单价锚 START 的 Megapack 价格）
-  | 'massDriver';            // 质量投射器（size = 台，可重复；单台锚 START 的 1975 年暑期研究）
+  | 'massDriver'             // 质量投射器（size = 台，可重复；单台锚 START 的 1975 年暑期研究）
+  | 'optimusLine';       // M4-C：Optimus 产线（size = 满产年产能，台/年；阶段二起）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -233,6 +234,9 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   lunarSolarField: { label: '月面电源', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
   lunarStorage: { label: '月面储能', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
   massDriver: { label: '质量投射器', slip: 'mature', costLine: 'projects', plannedDays: 240, costUsd: null, costPerSize: 3e9, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  // M4-C：Optimus 产线。费用按规模 × OPTIMUS_CAPEX_PER_UNIT_YEAR（在 projects.templateCostUsd 里算：那个常数定义在本文件后面，
+  // 这里引用会撞上暂时性死区）；计划工期 180 天是节奏常数；第一条按 mature 拖期，之后 routine（与卫星产线同一套规则）。
+  optimusLine: { label: 'Optimus 产线', slip: 'mature', costLine: 'projects', plannedDays: 180, costUsd: null, costPerSize: null, repeatable: true, unit: 'optimus', minPhase: 2, expensed: false },
 };
 
 /**
@@ -636,8 +640,11 @@ export const POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS = 100;
 export const MARKET_SALEABLE_FLOOR = 0;
 // 服务价格占被替代工资的比例 P 不写死：markets.ts 用起点数据校准（开局认知四类的需求合计 = SERVE_DEMAND_HEADROOM_START × 起点服务收入，
 // 沿用 M2 的需求余量），得 P ≈ 0.31（前沿价；玩家再按落后量级打折）。要调开局的需求余量，改 SERVE_DEMAND_HEADROOM_START。
-/** 市场列表在 UI 和日志里的顺序同 priors.CATS；体力两类的销售渠道（M4 才接产量）。 */
-export const MARKET_PHYS_CHANNELS = { physStructured: 'optimus', physUnstructured: 'cybercab' } as const;
+/**
+ * 市场列表在 UI 和日志里的顺序同 priors.CATS；体力两类的销售渠道（M4 起接产量，markets.ts 记账）。
+ * M4-C 按调度方 R-5 改正：驾驶是结构化体力（Cybercab / Robotaxi 车队），人形机器人卖进非结构化体力（Optimus）。
+ */
+export const MARKET_PHYS_CHANNELS = { physStructured: 'cybercab', physUnstructured: 'optimus' } as const;
 
 // ---- M3-B：信号面板与年终预测题（signals.ts、forecast/signalPanel.ts）----
 // 读数的噪声大小是现实参数，不在这里，见 data/observations.ts 的 SIGNAL_NOISE。
@@ -1007,6 +1014,69 @@ export const TERAFAB_YIELD_DECISION_AT = 0.5;
 
 /** Optimus 首台单位成本，美元/台（Wright 律的第一台成本；optimus 切片 unitCostUsd 的初值）。设定值，待核：见 M4 研究清单 R-1。 */
 export const OPTIMUS_FIRST_UNIT_COST_USD = 1e5;
+// 单线上限沿用上面「S1」小节的 OPTIMUS_CAPACITY_PER_YEAR（100 万台/年，设计 5.5 提议改名 OPTIMUS_LINE_MAX_PER_YEAR；没改名，
+// 免得动别处）：开局产线 ol0 与每条新产线的满产产能都不超过它 × techEffect('optimusLineCap')（阶段二起）。
+/**
+ * Wright 律的参照累计产量，台：单位成本 = 首台成本 × ((参照 + 2027 年以来累计) / 参照)^(−log2(1/(1 − 学习率)))，
+ * 开局时正好是 OPTIMUS_FIRST_UNIT_COST_USD。“首台”读成开局那一批（取开局年产 2 万台）：直接当第 1 台用的话，
+ * 开局前已经造的上万台会让开局单价只剩几千美元。设定值，待核：见 M4 研究清单 R-1。
+ */
+export const OPTIMUS_WRIGHT_REF_UNITS = 2e4;
+/** Optimus 的学习率（累计产量每翻一倍单位成本降的比例）：设计 5.5 借锂电池的 0.20 当量产电驱产品的代理。设定值，待核：见 M4 研究清单 R-1。 */
+export const OPTIMUS_LEARNING_RATE = 0.2;
+/** 每台 Optimus 的机载算力功耗，W/台：阶段二起超出开局产量的每台从地面芯片领这么多。设定值，待核：M4_DATA.json 第 2 项（二手，区间 100–800 W）。 */
+export const OPTIMUS_CHIP_W_PER_UNIT = 500;
+/**
+ * 每台工厂 Optimus 顶替的人力，人年/年（能力系数为 1 时）：设计 5.5 取 2.0（三班但有停机，低于世界层口径的 2.5）。
+ * 设定值，待核：M4_DATA.json 第 3 项（二手估算约 3 人年/台，按双班、满功能折算，是上限）。
+ */
+export const OPTIMUS_PERSON_YEARS_PER_UNIT = 2.0;
+/** 每台对外部署的 Optimus 一年能卖的服务收入，美元/台/年（非结构化体力市场的销售能力）。设定值，待核：M4_DATA.json 第 4 项（二手，区间 6,000–180,000）。 */
+export const OPTIMUS_REVENUE_PER_UNIT_YEAR = 3e4;
+/** 每台 Optimus 的质量，kg（运上月面的运费 = 质量 × 入轨成本 × 地月架次倍数）。设定值，待核：不在 M4 研究清单里（二手：第一代约 73 kg，第二代据称轻 10 kg）。 */
+export const OPTIMUS_MASS_KG = 63;
+/** 新产线投产时的起步年产 = 满产产能 × 这个比例，之后按 UNIT_RAMP_FACTOR_PER_YEAR 爬坡（与开局产线 2 万 / 100 万同比例）。设定值。 */
+export const OPTIMUS_LINE_START_SHARE = 0.02;
+/** 最多几条 Optimus 产线（含开局的 ol0 和在建的产线项目；状态有上限）。 */
+export const OPTIMUS_MAX_LINES = 24;
+/**
+ * 能力系数 = clamp((玩家 G − 参考世界线的结构化体力门槛) / OPTIMUS_CAPABILITY_RAMP_OOM + 1, OPTIMUS_CAPABILITY_FLOOR, 1)：
+ * 玩家 Grok 追到参考门槛时为 1，每低一个量级降 1/RAMP，最低 FLOOR（设计 5.5 的 clamp((G − G_struct)/1, 0.25, 1)）。设定值。
+ */
+export const OPTIMUS_CAPABILITY_FLOOR = 0.25;
+export const OPTIMUS_CAPABILITY_RAMP_OOM = 1;
+/** 召回（阶段二起）：累计产量每翻一倍出一次召回的概率；按当天累计产量的 log2 增量折成当天的概率，再乘 techEffect('optimusRecallRate')。设定值。 */
+export const OPTIMUS_RECALL_P_PER_DOUBLING = 0.25;
+/** 召回的严重度在 [这个值, 1] 里均匀抽（'optimus' 流）。设定值。 */
+export const OPTIMUS_RECALL_SEVERITY_MIN = 0.3;
+/** 停产整改：全部产线停 这么多天 × 严重度（不出新机器人，产线也不爬坡）。设定值。 */
+export const OPTIMUS_RECALL_HALT_DAYS = 90;
+/** 带病发货：信誉 −（这个值 × 严重度）；这么多天 × 严重度 之内非结构化体力市场的上限 × OPTIMUS_RECALL_SHIP_CAP_FACTOR。设定值。 */
+export const OPTIMUS_RECALL_CREDIBILITY_LOSS = 6;
+export const OPTIMUS_RECALL_SHIP_DAYS = 180;
+export const OPTIMUS_RECALL_SHIP_CAP_FACTOR = 0.8;
+/**
+ * 人手（阶段二起；projects 的推进速度乘 labourFactor = clamp(供给 / 需求, LABOUR_MIN_FACTOR, 1)，阶段一恒为 1）：
+ * 需求 = 在建项目的年化花费 × PROJECT_LABOUR_PERSON_YEARS_PER_USD；供给 = 人类 × (1 + 承诺带来的招聘提速) + 工厂 Optimus。
+ * 人类 15 万人年/年约是 Tesla + SpaceX 的员工总数；每美元 3×10⁻⁶ 人年 ≈ 人工占项目花费三成、每人年 10 万美元。
+ * 默认节奏（阶段二初每年约 260–350 亿美元项目花费）不卡人手；只靠人类时花费到约 500 亿美元/年以上就卡。设定值。
+ */
+export const LABOUR_HUMAN_PERSON_YEARS_PER_YEAR = 1.5e5;
+export const PROJECT_LABOUR_PERSON_YEARS_PER_USD = 3e-6;
+export const LABOUR_MIN_FACTOR = 0.25;
+/**
+ * 岗位交给 Grok（调度方 R-9：oversight 里的一个设置，不是业务域）。交出去的认知类岗位份额 share（0–1）：
+ * - 占监督容量 share × JOBS_TO_GROK_SLOTS_FULL 格；被抽中出事时按 JOBS_TO_GROK_INCIDENT_SEVERITY 算后果（= “常规自主”档）；
+ * - 经营成本里认知类人力那一份（JOBS_TO_GROK_STAFF_OPEX_SHARE）乘 staffCostFactor = 1 − share × JOBS_TO_GROK_SAVING_MAX；
+ * - 新立项的 routine 类项目，拖期系数乘 1 − share × JOBS_TO_GROK_SLIP_GAIN（协调变快）；
+ * - 阶段二起、玩家自己的 G 下认知四类按工资加权的可卖份额 > JOBS_TO_GROK_MIN_COG_SHARE 时才能调高（调低、交还随时可以）。设定值。
+ */
+export const JOBS_TO_GROK_SLOTS_FULL = 2;
+export const JOBS_TO_GROK_SAVING_MAX = 0.6;
+export const JOBS_TO_GROK_STAFF_OPEX_SHARE = 0.15;
+export const JOBS_TO_GROK_SLIP_GAIN = 0.05;
+export const JOBS_TO_GROK_MIN_COG_SHARE = 0.5;
+export const JOBS_TO_GROK_INCIDENT_SEVERITY = 1;
 
 // ---- M4-D：月面工业（lunar.ts；companies.ts 的月面掘进；projects.ts 的月面项目模板）----
 // 归实现包 D（掩体与屏蔽、月壤造太阳翼/散热板/结构、质量投射器、遥操作与 ROB、月夜、阶段三的质量窗口）。

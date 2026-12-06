@@ -22,7 +22,7 @@ import { handleComputeAction, resolveComputeDecision } from './compute';
 import { handleResearchAction, resolveResearchDecision } from './research';
 import { handleTechAction } from './tech';
 import { DELEGATION_DOMAINS, MAX_AUTONOMY, handleOversightAction, resolveOversightDecision, type Autonomy, type DelegationDomain } from './oversight';
-import { handleOptimusAction, resolveOptimusDecision } from './optimus';
+import { handleOptimusAction, resolveOptimusDecision, setOptimusTarget } from './optimus';
 import { resolveForecastAnswer, resolveSignalsDecision } from './signals';
 import { resolveEventDecision } from './events';
 import { closePending, type Decision, type DecisionKind } from './events';
@@ -81,14 +81,14 @@ export type OversightAction =
   | { type: 'setDelegation'; domain: DelegationDomain; autonomy: Autonomy }
   | { type: 'setOversightBudget'; governanceUsdPerYear: number; safetyUsdPerYear: number }
   | { type: 'setResearchThrottle'; throttle: number }
-  // M4 地基新增（只有桩，M4 实现包 C 实现）：“岗位交给 Grok”的份额 0–1（调度方 R-9：是设置，不是业务域）。
+  // M4 地基新增，M4 实现包 C 实现：“岗位交给 Grok”的份额 0–1（调度方 R-9：是设置，不是业务域）。
   | { type: 'setJobsToGrok'; share: number };
 
 // ---- M4 新增 ----
 
 /**
- * Optimus 的部署：存量按份额分到自家工厂、对外（体力市场）、月面、闲置，四项之和为 1。归 optimus.ts。
- * 地基只有桩（还没有开放）；形状是地基定的，M4 实现包 C 实现。
+ * Optimus 的部署：存量按份额分到自家工厂、对外（体力市场）、月面、闲置，四项之和为 1。归 optimus.ts（M4 实现包 C）。
+ * 月面要 lunar.base.built；运上去的不运回。
  */
 export type OptimusAction = { type: 'setOptimusDeployment'; factory: number; external: number; lunar: number; idle: number };
 
@@ -234,6 +234,7 @@ export const DECISION_HANDLERS: Readonly<Record<DecisionKind, DecisionHandler>> 
   kesslerCascade: resolveOrbitalDecision,
   solarStorm: resolveOrbitalDecision,
   terafabYield: resolveChipsDecision,
+  // M4-C：Optimus 召回（阶段二起由 optimus.stepOptimus 开）。
   optimusRecall: resolveOptimusDecision,
 };
 
@@ -285,7 +286,8 @@ export function applyAction(s: GameState, a: Action): ActionResult {
       r = handleOrbitalAction(s, a); break;
     case 'setChipOrders': r = handleChipsAction(s, a); break;
     case 'setComputeAllocation': r = handleComputeAction(s, a); break;
-    case 'setUnitTarget': r = handleCompanyAction(s, a); break;
+    // M4-C：Optimus 的目标归 optimus.ts（产量、存量、目标都在 state.optimus），其余单元归 companies.ts。
+    case 'setUnitTarget': r = a.target === 'optimus' ? setOptimusTarget(s, a.value) : handleCompanyAction(s, a); break;
     case 'answerForecast': r = answerForecast(s, a); break;
     case 'setResearchSpend': r = handleResearchAction(s, a); break;
     case 'setResearchQueue': r = handleTechAction(s, a); break;

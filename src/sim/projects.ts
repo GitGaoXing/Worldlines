@@ -34,6 +34,10 @@
 //   (a) 有未到期的承诺而公开区间的上沿已经晚于承诺日：维持 / 加急抢工期 / 推迟承诺（确定地扣一点信誉）；
 //   (b) 一次性的关键项目（不可重复的模板）还没有承诺：不承诺 / 按公开区间中点承诺 / 加急。
 //   其他项目不弹。
+// - （M4-C）人手：进度再乘 optimus.labourFactor(s)（阶段一恒为 1；阶段二起 = clamp(人手供给 / 需求, LABOUR_MIN_FACTOR, 1)，
+//   读昨天 stepOptimus 算好的人手压力）。岗位交给 Grok：新立的常规类项目抽到的 slip 再乘 oversight.jobsToGrokSlipFactor(s)
+//   （份额 0 时为 1，不乘）。Optimus 产线（模板 optimusLine）：计划费用 = 规模 × OPTIMUS_CAPEX_PER_UNIT_YEAR，
+//   立项另查 optimus.optimusLineBlockedReason（单线规模、产线条数上限）；完工效果（新产线）在 optimus.ts。
 
 import {
   CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MATERIAL_COST_USD, COMMIT_MIN_LEAD_DAYS,
@@ -41,7 +45,7 @@ import {
   CREDIBILITY_ON_TIME_GAIN, CREDIBILITY_START, DAYS_PER_YEAR, ETA_MIN_WIDTH_DAYS, ETA_STAGE_FIRST, ETA_STAGE_SHRINK, ETA_STAGE_STEP,
   FUNDING_COST, FUNDING_SPEED, LUNAR_STORAGE_COST_FACTOR,
   MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES,
-  SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE,
+  SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, OPTIMUS_CAPEX_PER_UNIT_YEAR,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -50,6 +54,8 @@ import { logEvent, openDecision, regulatorySlowdownFactor } from './events';
 import { phaseName } from './phases';
 import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
 import { teslaCostRate } from './companies';
+import { labourFactor, optimusLineBlockedReason } from './optimus';
+import { jobsToGrokSlipFactor } from './oversight';
 import { drawSeed, hashUnit, lognormalRange } from './random';
 import { formatGameDate } from './calendar';
 import type { ActionResult, ProjectAction } from './actions';
@@ -210,6 +216,8 @@ export function templateCostUsd(t: ProjectTemplateId, size: number, powerSource:
     case 'terafab': return START.tesla.terafabPhaseOneInvestment.value;
     // M4-D：月面储能（size = Wh）锚 START 的 Megapack 每 Wh 价格，乘月面就地造的倍数。
     case 'lunarStorage': return START.world.megapackPricePerWh.value * LUNAR_STORAGE_COST_FACTOR * size;
+    // M4-C：Optimus 产线按满产年产能付（balance 里 OPTIMUS_CAPEX_PER_UNIT_YEAR 声明在模板表之后，所以在这里算）。
+    case 'optimusLine': return OPTIMUS_CAPEX_PER_UNIT_YEAR * size;
     default: throw new Error(`projects: 模板 ${t} 没有费用定义`);
   }
 }
@@ -430,19 +438,21 @@ function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 
     case 'lunarSolarField': return `${base} ${fmtW(size)}`;
     case 'lunarStorage': return `${base} ${fmtWh(size)}`;
     case 'massDriver': return `${base} ${+size.toFixed(1)} 台`;
+    case 'optimusLine': return `${base} ${size >= 1e4 ? `${+(size / 1e4).toFixed(1)} 万` : Math.round(size)} 台/年`; // M4-C
     default: return base;
   }
 }
 
+/** slipMul：抽到的拖期系数再乘的倍数（M4-C：岗位交给 Grok 让常规类项目快一点；默认 1，乘 1 不改变数值）。 */
 function makeProject(
   st: ProjectsState, rng: RngStreams, t: ProjectTemplateId, size: number, powerSource: 'grid' | 'self' | null,
-  day: number, cls: SlipClass,
+  day: number, cls: SlipClass, slipMul = 1,
 ): Project {
   const tb = PROJECT_TEMPLATES[t];
   const sz = tb.costUsd !== null ? 1 : size;
   const ps = t === 'groundDataCenter' ? (powerSource ?? 'grid') : null;
   const [lo, hi] = slipRange(cls);
-  const slip = Math.max(SLIP_FLOOR, lognormalRange(rng, 'projects', lo, hi));
+  const slip = Math.max(SLIP_FLOOR, lognormalRange(rng, 'projects', lo, hi) * slipMul);
   const etaSeed = drawSeed(rng, 'eta');
   const plannedDays = templatePlannedDays(t);
   return {
@@ -571,6 +581,7 @@ export function stepProjects(s: GameState): void {
   if (st.completedToday.length > 0) st.completedToday.length = 0;
   const list = st.list;
   const reg = regulatorySlowdownFactor(s); // 监管减速：项目推进速度的倍数（钱照花，进度变慢）
+  const lab = labourFactor(s);             // M4-C 人手系数（阶段一恒为 1；乘 1 不改变数值）
   for (let i = 0; i < list.length; i++) {
     const p = list[i];
     if (p.status !== 'active') continue;
@@ -580,7 +591,7 @@ export function stepProjects(s: GameState): void {
       const got = want > 0 ? payProject(s, p, want) : 0;
       if (got > 0) {
         p.spentUsd += got;
-        p.workDays += FUNDING_SPEED[p.funding] * (got / want) * reg;
+        p.workDays += FUNDING_SPEED[p.funding] * (got / want) * reg * lab;
         const sh = storageShareOfCost(p);
         if (sh > 0) creditRelatedSupply(s, 'tesla', got * sh, 'storage', teslaCostRate());
       }
@@ -619,7 +630,7 @@ function findProject(s: GameState, id: string): Project | null {
 /** 立一个新项目（校验已由调用方做完）。返回项目。 */
 export function startProject(s: GameState, t: ProjectTemplateId, size: number, powerSource: 'grid' | 'self' | null): Project {
   const cls = slipClassFor(s.projects.list, t);
-  const p = makeProject(s.projects, s.rng, t, size, powerSource, s.day, cls);
+  const p = makeProject(s.projects, s.rng, t, size, powerSource, s.day, cls, cls === 'routine' ? jobsToGrokSlipFactor(s) : 1);
   s.projects.list.push(p);
   logEvent(s, 'project', `立项「${p.label}」：计划 ${p.plannedDays} 天，正常档预算 ${fmtUsd(p.costUsd)}`, 'info');
   return p;
@@ -655,6 +666,10 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
         }
         if (!done1) return fail('blocked', '要等 Terafab 一期完工，才能追加模块');
         if (mods >= TERAFAB_MAX_MODULES) return fail('blocked', `Terafab 模块已达上限 ${TERAFAB_MAX_MODULES} 个`);
+      }
+      if (a.template === 'optimusLine') { // M4-C：单线规模、产线条数上限
+        const why = optimusLineBlockedReason(s, a.size);
+        if (why !== null) return fail('blocked', why);
       }
       if (a.template === 'groundDataCenter' && a.powerSource === null) return fail('invalid', '地面数据中心要选择供电方式：并网或自建电源');
       const cost = templateCostUsd(a.template, tb.costUsd !== null ? 1 : a.size, a.template === 'groundDataCenter' ? a.powerSource : null);
