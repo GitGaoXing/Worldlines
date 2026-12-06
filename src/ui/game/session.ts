@@ -1,0 +1,145 @@
+// session.ts — 浏览器里的游戏会话：唯一的仓库实例、存档管理器、读档前的检查、Preact 钩子、开发模式的调试入口。
+//
+// 用法（组件里）：
+//   const bar = useGame(selectStatusBar);       // 没开局时为 null；选择器必须是模块级的稳定函数（缓存按函数身份）
+//   const meta = useGameMeta();                 // 流速、是否被决策挡住、最近一次行动的错误
+//   gameStore.dispatch(action)                  // 或用 ActionButton / useAction（自动显示错误）
+//
+// 重渲染节流：模拟每推进一天仓库就通知一次；这里把 'tick' 通知合并成每 RENDER_INTERVAL_MS 最多一次，
+// 行动、换速、读档立即刷新。同一次刷新里，同一个选择器只算一次（多个组件共用结果）。
+
+import { useEffect, useReducer } from 'preact/hooks';
+import { createGameStore, type ChangeReason, type GameStore, type Speed, type ActionError } from './store';
+import { createSaveManager, type SaveManager } from '../../save/storage';
+import type { LoadResult } from '../../save/codec';
+import type { GameState } from '../../sim/state';
+import * as selectors from '../../sim/selectors';
+
+/** 运行中两次重渲染之间的最短间隔，毫秒（每秒最多 4 次）。 */
+export const RENDER_INTERVAL_MS = 250;
+
+/** 开发模式下模块热更新时沿用原来的仓库，不把正在玩的局丢掉（生产构建里 import.meta.hot 不存在）。 */
+const hotData = import.meta.hot?.data as { store?: GameStore } | undefined;
+export const gameStore: GameStore = hotData?.store ?? createGameStore();
+if (hotData) hotData.store = gameStore;
+
+export const saves: SaveManager = createSaveManager({ getState: () => gameStore.state });
+
+// ---------------------------------------------------------------------------
+// 节流的界面版本号
+// ---------------------------------------------------------------------------
+
+let uiVersion = 0;
+let lastFlush = 0;
+let timer: ReturnType<typeof setTimeout> | null = null;
+const uiListeners = new Set<() => void>();
+
+function flush(): void {
+  if (timer !== null) { clearTimeout(timer); timer = null; }
+  lastFlush = performance.now();
+  uiVersion++;
+  for (const f of uiListeners) f();
+}
+
+gameStore.subscribe((reason: ChangeReason) => {
+  if (reason !== 'tick') { flush(); return; }
+  const wait = RENDER_INTERVAL_MS - (performance.now() - lastFlush);
+  if (wait <= 0) flush();
+  else if (timer === null) timer = setTimeout(flush, wait);
+});
+
+/** 订阅节流后的刷新；返回当前界面版本号。 */
+export function useUiVersion(): number {
+  const [, force] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => {
+    const f = () => force(0);
+    uiListeners.add(f);
+    return () => { uiListeners.delete(f); };
+  }, []);
+  return uiVersion;
+}
+
+interface CacheEntry { v: number; state: GameState | null; value: unknown }
+const selectorCache = new WeakMap<object, CacheEntry>();
+
+/** 用选择器读当前局。同一次刷新里结果被缓存；没开局时返回 null。 */
+export function useGame<T>(selector: (s: GameState) => T): T | null {
+  const v = useUiVersion();
+  const s = gameStore.state;
+  let c = selectorCache.get(selector);
+  if (!c || c.v !== v || c.state !== s) {
+    c = { v, state: s, value: s ? selector(s) : null };
+    selectorCache.set(selector, c);
+  }
+  return c.value as T | null;
+}
+
+export interface GameMeta {
+  hasGame: boolean;
+  speed: Speed;
+  blocked: boolean;
+  lastError: ActionError | null;
+  /** 模拟层出错时的说明（见 store.fault）。 */
+  fault: string | null;
+}
+
+export function useGameMeta(): GameMeta {
+  useUiVersion();
+  return { hasGame: gameStore.state !== null, speed: gameStore.speed, blocked: gameStore.isBlocked(), lastError: gameStore.lastError, fault: gameStore.fault };
+}
+
+// ---------------------------------------------------------------------------
+// 读档
+// ---------------------------------------------------------------------------
+
+/** 读档前把界面要用的选择器都跑一遍：存档内容残缺时在这里失败，不会把现有的局换掉。 */
+export function checkLoadable(s: GameState): string | null {
+  try {
+    selectors.selectStatusBar(s);
+    selectors.selectPhase(s);
+    selectors.selectPendingDecision(s);
+    selectors.selectEventLog(s);
+    selectors.selectCompanyTab(s);
+    selectors.selectLaunchTab(s);
+    selectors.selectBuildTab(s);
+    return null;
+  } catch (e) {
+    return `存档内容不完整，读不出来（${(e as Error).message}）`;
+  }
+}
+
+/** 把一个读档结果换成当前局。失败时现有的局不变，返回中文原因；成功返回 null。 */
+export function adoptLoad(r: LoadResult): string | null {
+  if (!r.ok) return r.error;
+  const bad = checkLoadable(r.state);
+  if (bad) return bad;
+  gameStore.loadState(r.state);
+  return null;
+}
+
+/** 界面层生成的随机种子（不进模拟层的随机数流；只作为 createInitialState 的输入）。 */
+export function randomSeed(): number {
+  const a = new Uint32Array(1);
+  crypto.getRandomValues(a);
+  return a[0] % 2_147_483_647;
+}
+
+// ---------------------------------------------------------------------------
+// 调试入口：开发模式下挂到 window.__ems（生产构建里这段被整体去掉）
+// ---------------------------------------------------------------------------
+
+if (import.meta.env.DEV && typeof window !== 'undefined') {
+  (window as unknown as { __ems: unknown }).__ems = {
+    store: gameStore,
+    saves,
+    selectors,
+    /** 快进 n 天（遇到决策停下）。 */
+    ff: (n: number) => gameStore.advanceDays(n),
+    /** 用默认选项回答当前决策。 */
+    answerDefault: () => {
+      const d = gameStore.state?.events.pending;
+      return d ? gameStore.dispatch({ type: 'answerDecision', decisionId: d.id, optionId: d.defaultOptionId }) : null;
+    },
+    status: () => (gameStore.state ? selectors.selectStatusBar(gameStore.state) : null),
+  };
+}

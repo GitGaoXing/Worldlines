@@ -126,7 +126,8 @@ describe('世界层与游戏日历对齐', () => {
     const s = createInitialState(SEED);
     applyAction(s, { type: 'answerDecision', decisionId: s.events.pending!.id, optionId: 'decline' });
     const w = initWorld(s.world.params);
-    expect(advance(s, DAYS_PER_YEAR).daysStepped).toBe(DAYS_PER_YEAR);
+    // 途中会有决策（项目节点、季度董事会）；用默认策略回答默认选项。第一年没有在轨算力、Grok 也没到前沿，世界层不受玩家影响。
+    expect(advance(s, DAYS_PER_YEAR, { policy: defaultPolicy }).daysStepped).toBe(DAYS_PER_YEAR);
     expect(s.world.steps).toBe(52);
     expect(s.world.state.t).toBeCloseTo(dayToYear(s.day), 9);
     expect(s.world.reading.t).toBeCloseTo(2028, 9);

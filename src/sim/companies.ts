@@ -3,22 +3,50 @@
 // 【所有权】切片 state.companies。发射（launch.ts）、芯片/Terafab（chips.ts）、Grok（research.ts、compute.ts）
 // 各有自己的切片；本模块不碰它们。
 //
-// 【M2 应有的行为】（实现者：companies 包）
-// - 每日经营：四条现金流里的三条在这里（Starlink 订阅 = 用户 × ARPU；汽车与储能 = 交付 × 单价 + 储能；
-//   Robotaxi = 车队 × 每车年收入），调 economy.earn；经营成本调 economy.trySpend(…, 'opex')。
-//   起点年营收要对上 START（Tesla revenueAnnual / freeCashFlowAnnual；SpaceX revenueAnnualized 扣掉 Starlink、
-//   租金和 Grok 服务后的余额记为 launchServices + otherRevenue）。
-// - 增长：Starlink 用户、Cybercab 产量、Optimus 产量按 setUnitTarget 设定的目标爬坡（不超过产能，扩产走项目）。
-// - 薪酬方案 12 档（compPlanTiersUnlocked）：市值和经营目标达到时解锁，adjustCredibility 加分，记日志。
-// - 合并（开局决策 'merger'）：选“合并”进入审查期（MERGER_REVIEW_DAYS，用 'events' 流抽），期间
-//   isMergerReview(s) 为真（economy 禁止增发和并购）；审查期满调 economy.mergePools，status = 'merged'。
-//   选“不合并”保留两个资金池，关联交易受限（economy 处理）。
-// - 人手压力 labour：M2 只做占位（Optimus 和员工的供需，M4 才真正绑定）。
+// 【M2 的行为】
+// - 每日经营现金流（全部由 START 推出，见 economy.startBase；年化量 / 364 = 日量）：
+//   Tesla：汽车 = 年交付 × 每车营收（'auto'）；储能 = 年部署 × 每 Wh 营收（'storage'）；服务及其他 = 年营收 − 前两项
+//     （'otherRevenue'，维持起点值）；Robotaxi、FSD 只记超出起点的增量（起点收入已含在汽车线里）。
+//     经营成本（'opex'）= 起点成本率 × (汽车 + 储能 + 其他)，起点成本率使起点自由现金流 = freeCashFlowAnnual（成本里含 Tesla
+//     自己的资本开支与利息之外的一切；利息由 economy 另记）。Robotaxi、FSD 的增量按净收入记，不另摊成本。
+//   SpaceX（本模块管四条，租金与 Grok 服务由 compute 记）：Starlink 订阅 = 用户 × ARPU × 12（'starlink'）；
+//     其他通信（终端、企业与政府）随 Starlink 订阅收入同比例变化，加 AI 广告（维持起点值），记 'otherRevenue'；发射与航天维持起点值
+//     （'launchServices'）。经营成本：起点 经营成本 + 利息 = (1 − operatingCashMargin) × 起点总营收（693 亿）。
+//     现实的经营成本里有三笔钱在游戏里由别的模块另记：Grok 的研究支出（research.ts，起点 GROK_RESEARCH_USD_PER_YEAR_START）、
+//     Starship 的试飞（launch.ts 每次飞行付钱，起点节奏 6 次/年）、开局在建的研发类项目（projects.ts，飞船复飞与在轨加注）。
+//     所以起点 经营成本 + 研究 + Starship 飞行 + 研发类项目 + 利息 = 0.52 × 营收，本模块记的经营成本要把这三笔扣掉。
+//     之后的规则：起点（经营成本 + 这三笔）按本模块四条线占起点总营收的比例拆成两块，研究整笔从 AI 块扣掉，
+//     Starship 飞行与研发类项目从通信与发射块扣掉 ——
+//       通信与发射块 ∝ 本模块四条线的当前年化收入 / 起点值；
+//       AI 块固定在起点值（xAI 的人员与现有机房的运行，是固定成本）。新机房、新卫星的每瓦运行成本（电费、运维）不在这里：
+//       它随算力规模走，应由 ground / compute 按有效功率记 'opex'（避免两边重复记）。不按地面功率放大 AI 块的原因：
+//       AI 块折合约 11 美元/W/年，比 START 的数据中心年化总成本（8.5 美元/W/年，含折旧）还高，按它放大会让每座新机房一建成就亏钱。
+// - 增长：Starlink 用户按 starlinkSubscriberStep（逻辑斯谛，参数由历史序列拟合，上限随网络容量缩放）。
+//   网络容量按存量卫星的等效颗数计（starlinkCapacitySats）：开局的在运行卫星由 Falcon 9 补网维持不变（不建模），
+//   Starship 送上去的每颗 V3 折成 START.starlinkV3CapacityVsV2 颗；V3 颗数读 launch.cum.deliveredKg.starlink 的增量
+//   （自己记上次读到的值），一颗 V3 的质量 = 单次运力 / 满载颗数。所以 Starlink 要长大，得把 Starship 的运力分给它。
+//   每户月均收入随规模下降：ARPU = 起点 ARPU ×（用户数 / 起点用户数）^弹性，弹性由 HISTORY 的 ARPU 与订户序列拟合（约 −0.2）。
+//   没有另设需求上限（已知偏乐观：用户数只受容量限制，收入的递减只靠这条弹性）。setUnitTarget 设了目标时，用户增长到目标为止。
+//   Cybercab、Optimus 产量朝目标爬坡（每年最多 × UNIT_RAMP_FACTOR_PER_YEAR，不超过产能），扩产的资本开支 Tesla 付；
+//   没设目标时维持现产量。Cybercab 产量进 Robotaxi 车队；Optimus 产量进存量。FSD 订阅按设定的年增长率增长。
+// - 薪酬方案 12 档：解锁档数 = min(达到的市值门槛数, 达到的经营目标数)（经营目标是 4 个产品目标 + 8 个 EBITDA 门槛的池子）。
+//   新解锁时 adjustCredibility(+COMP_TIER_CREDIBILITY_GAIN)，记日志。第 11、12 档的 CEO 继任条件 M2 不建模。
+// - 合并：选“合并”时从 'events' 流按 MERGER_REVIEW_DAYS 抽审查期（隐藏）；期满调 economy.mergePools，status = 'merged'，记日志。
+// - 人手压力 labour：M2 只做占位。
 
-import { NEURALINK_START_LEVEL } from '../data/balance';
-import { START } from '../data/start2027';
+import {
+  COMP_TIER_CREDIBILITY_GAIN, CYBERCAB_CAPEX_PER_UNIT_YEAR, DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, FSD_PRICE_USD_PER_MONTH, FSD_SUBSCRIBER_GROWTH_PER_YEAR,
+  MERGER_REVIEW_DAYS, NEURALINK_START_LEVEL, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, ROBOTAXI_REVENUE_PER_VEHICLE_YEAR,
+  UNIT_RAMP_FACTOR_PER_YEAR,
+} from '../data/balance';
+import { START, TESLA_COMP_PLAN } from '../data/start2027';
+import { HISTORY, type HistoryPoint } from '../data/history';
 import { makePressure, type Pressure } from './ids';
 import { logEvent, type Decision, type DecisionDraft } from './events';
+import { lognormalRange } from './random';
+import { earn, entityDebtRate, formatUsdZh, lenderAddBack, mergePools, ocfPerYear, startBase, trySpend } from './economy';
+import { adjustCredibility, startExpensedBurnPerYear } from './projects';
+import { starshipStartFlightSpendPerYear } from './launch';
 import type { ActionResult, CompanyAction } from './actions';
 import type { GameState, InitContext } from './state';
 
@@ -45,6 +73,10 @@ export interface CompaniesState {
     arpuUsdPerMonth: number;
     /** 在轨卫星，颗。 */
     satellites: number;
+    /** 开局之后由 Starship 送入轨道的 V3 颗数（含在 satellites 里）。 */
+    v3Satellites: number;
+    /** 上次读到的 launch.cum.deliveredKg.starlink，kg。 */
+    lastDeliveredKg: number;
   };
   optimus: {
     /** 年产，台/年。 */
@@ -86,7 +118,7 @@ export function initCompanies(_ctx: InitContext): CompaniesState {
       fsdSubscribers: T.fsdSubscribers.value,
       cumDeliveries: 0,
     },
-    starlink: { subscribers: X.starlinkSubscribers.value, arpuUsdPerMonth: X.starlinkArpu.value, satellites: X.starlinkOperating.value },
+    starlink: { subscribers: X.starlinkSubscribers.value, arpuUsdPerMonth: X.starlinkArpu.value, satellites: X.starlinkOperating.value, v3Satellites: 0, lastDeliveredKg: 0 },
     optimus: { perYear: T.optimusProduction.value, stock: 0 },
     neuralink: { implants: START.neuralink.implants.value, bandwidthBitS: START.neuralink.bandwidth.value, level: NEURALINK_START_LEVEL },
     boring: { tunnelingMPerWeek: START.boring.tunnelingSpeed.value, tunnelM: START.boring.vegasLoopLength.value },
@@ -94,6 +126,116 @@ export function initCompanies(_ctx: InitContext): CompaniesState {
     governance: { merger: { status: 'undecided', decidedDay: null, reviewEndDay: null }, compTiersUnlocked: T.compPlanTiersUnlocked.value },
     labour: makePressure(),
   };
+}
+
+// ============================================================================
+// Starlink 用户增长（纯函数，参数显式；第三波拿 2019–2026 历史回测）
+// ============================================================================
+
+export interface StarlinkGrowthParams {
+  /** 逻辑斯谛的内禀增长率，1/年。 */
+  r: number;
+  /** 每颗存量卫星（或同等容量）对应的用户上限，户/颗（上限 K = 等效卫星数 × 这个数）。 */
+  subsPerSatellite: number;
+  /** 每户月均收入对用户规模的弹性（负数）：ARPU ∝ 用户数^弹性。 */
+  arpuElasticity: number;
+}
+
+/** 序列在时刻 t 的值：相邻两点之间按对数线性插值（适合指数增长的量）；t 在序列范围之外时取端点值。 */
+export function seriesValueAt(points: readonly Pick<HistoryPoint, 't' | 'value'>[], t: number): number {
+  if (points.length === 0) throw new Error('companies: 空序列');
+  if (t <= points[0].t) return points[0].value;
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    if (t <= b.t) return a.value * Math.pow(b.value / a.value, (t - a.t) / (b.t - a.t));
+  }
+  return points[points.length - 1].value;
+}
+
+/** 幂律 y = a·x^b 的指数 b：对 (ln x, ln y) 做普通最小二乘（纯函数，不调参）。 */
+export function fitPowerLawExponent(xs: readonly number[], ys: readonly number[]): number {
+  const n = xs.length;
+  if (n < 2 || ys.length !== n) throw new Error('companies: 幂律拟合的点数不够');
+  let mx = 0, my = 0;
+  for (let i = 0; i < n; i++) { mx += Math.log(xs[i]); my += Math.log(ys[i]); }
+  mx /= n; my /= n;
+  let sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { const dx = Math.log(xs[i]) - mx; sxy += dx * (Math.log(ys[i]) - my); sxx += dx * dx; }
+  return sxy / sxx;
+}
+
+/**
+ * 由历史序列拟合逻辑斯谛 dN/dt = r·N·(1 − N/K) 的 r 和 K（纯函数，不调参）：
+ *   相邻两点的年增长率 g_i = ln(N_{i+1} / N_i) / (t_{i+1} − t_i)，对应的规模取两点的几何平均 N̄_i；
+ *   逻辑斯谛下 g = r − (r/K)·N，所以对 (N̄_i, g_i) 做普通最小二乘：截距 = r，斜率 = −r/K。
+ * 斜率不为负（序列看不出减速）时返回 K = +∞ 的替代：K = null。
+ */
+export function fitLogisticFromSeries(points: readonly Pick<HistoryPoint, 't' | 'value'>[]): { r: number; K: number | null } {
+  const xs: number[] = [], ys: number[] = [];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    if (!(b.t > a.t) || !(a.value > 0) || !(b.value > 0)) continue;
+    xs.push(Math.sqrt(a.value * b.value));
+    ys.push(Math.log(b.value / a.value) / (b.t - a.t));
+  }
+  const n = xs.length;
+  if (n < 2) throw new Error('companies: Starlink 历史序列点数不够');
+  let mx = 0, my = 0;
+  for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+  mx /= n; my /= n;
+  let sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+  const slope = sxy / sxx, r = my - slope * mx;
+  return { r, K: slope < 0 ? -r / slope : null };
+}
+
+let STARLINK_PARAMS: StarlinkGrowthParams | null = null;
+
+/**
+ * 游戏用的 Starlink 增长参数：r、K 由 HISTORY.starlinkSubscribers（2021–2026Q3 共 6 点）按 fitLogisticFromSeries 拟合；
+ * K 是拟合期末的用户上限，除以 START 的在运行卫星数（9,278 颗）得到每颗卫星的用户上限，此后上限随网络容量缩放。
+ * 拟合结果约 r ≈ 1.1/年、K ≈ 1,800 万（每颗约 2,000 户），开局时年增速约 28%。
+ * 已知偏差：拟合把历史上 K 当成常数，而 2021–2026 年卫星数在涨，所以 K 偏低、r 偏高。
+ * ARPU 弹性：HISTORY.starlinkArpu 的每个点配上同一时刻的订户数（订户序列按对数线性插值），对 (订户数, ARPU) 拟合幂律指数，约 −0.2。
+ */
+export function starlinkGrowthParams(): StarlinkGrowthParams {
+  if (STARLINK_PARAMS !== null) return STARLINK_PARAMS;
+  const fit = fitLogisticFromSeries(HISTORY.starlinkSubscribers.points);
+  if (fit.K === null) throw new Error('companies: Starlink 历史序列拟合不出上限');
+  const arpu = HISTORY.starlinkArpu.points, subs = HISTORY.starlinkSubscribers.points;
+  const arpuElasticity = fitPowerLawExponent(arpu.map((a) => seriesValueAt(subs, a.t)), arpu.map((a) => a.value));
+  if (!(arpuElasticity <= 0)) throw new Error('companies: Starlink ARPU 弹性拟合成了正数');
+  STARLINK_PARAMS = { r: fit.r, subsPerSatellite: fit.K / START.spacex.starlinkOperating.value, arpuElasticity };
+  return STARLINK_PARAMS;
+}
+
+/**
+ * Starlink 用户推进 dtYears 年（逻辑斯谛的解析解，任何步长都稳定）：
+ *   K = satellites × subsPerSatellite；N(t + dt) = K / (1 + (K/N − 1)·e^(−r·dt))。
+ * satellites 是网络容量，按存量卫星的等效颗数计（游戏里用 starlinkCapacitySats；回测里直接用历史的在运行卫星数）。
+ * N > K（容量不够）时用户向 K 回落。
+ */
+export function starlinkSubscriberStep(subscribers: number, satellites: number, p: Pick<StarlinkGrowthParams, 'r' | 'subsPerSatellite'>, dtYears: number): number {
+  const K = satellites * p.subsPerSatellite;
+  if (!(subscribers > 0) || !(K > 0)) return Math.max(0, subscribers);
+  return K / (1 + (K / subscribers - 1) * Math.exp(-p.r * dtYears));
+}
+
+/** 一颗 Starlink V3 的质量，kg：START 单次运力 / 满载颗数（推算值，约 1,700 kg；媒体估计约 2,000 kg）。 */
+export function starlinkSatelliteMassKg(): number {
+  return START.spacex.starshipPayload.value / START.spacex.starshipStarlinkV3FullLoad.value;
+}
+
+/** Starlink 网络容量，按存量卫星的等效颗数计：存量卫星 + V3 颗数 × START 的容量倍数。 */
+export function starlinkCapacitySats(st: { satellites: number; v3Satellites: number }): number {
+  return st.satellites + st.v3Satellites * (START.spacex.starlinkV3CapacityVsV2.value - 1);
+}
+
+/** Starlink 每户月均收入，美元/月：START 的 ARPU ×（用户数 / START 用户数）^弹性。 */
+export function starlinkArpuAt(subscribers: number, p: Pick<StarlinkGrowthParams, 'arpuElasticity'>): number {
+  const X = START.spacex;
+  if (!(subscribers > 0)) return X.starlinkArpu.value;
+  return X.starlinkArpu.value * Math.pow(subscribers / X.starlinkSubscribers.value, p.arpuElasticity);
 }
 
 // ============================================================================
@@ -111,6 +253,79 @@ export function starlinkRevenuePerYear(s: GameState): number {
   return st.subscribers * st.arpuUsdPerMonth * 12;
 }
 
+/** 本模块记账的年化现金流，美元/年（out 由调用方提供，热路径传模块级对象，不分配）。 */
+export interface CompanyFlows {
+  teslaAuto: number; teslaStorage: number; teslaOther: number; teslaRobotaxi: number; teslaFsd: number; teslaOpex: number;
+  spacexStarlink: number; spacexOther: number; spacexLaunchServices: number; spacexOpex: number;
+}
+
+export function makeCompanyFlows(): CompanyFlows {
+  return { teslaAuto: 0, teslaStorage: 0, teslaOther: 0, teslaRobotaxi: 0, teslaFsd: 0, teslaOpex: 0, spacexStarlink: 0, spacexOther: 0, spacexLaunchServices: 0, spacexOpex: 0 };
+}
+
+/** 计算当前状态下本模块各条线的年化金额（美元/年），写进 out 并返回它。 */
+export function companyFlowsPerYear(s: GameState, out: CompanyFlows): CompanyFlows {
+  const b = startBase(), c = s.companies, T = START.tesla, X = START.spacex;
+  // Tesla
+  out.teslaAuto = c.auto.deliveriesPerYear * T.autoRevenuePerVehicle.value;
+  out.teslaStorage = c.auto.storageWhPerYear * T.energyRevenuePerWh.value;
+  out.teslaOther = b.tesla.other;
+  out.teslaRobotaxi = Math.max(0, c.auto.robotaxiFleet - T.robotaxiFleet.value) * ROBOTAXI_REVENUE_PER_VEHICLE_YEAR;
+  out.teslaFsd = Math.max(0, c.auto.fsdSubscribers - T.fsdSubscribers.value) * FSD_PRICE_USD_PER_MONTH * 12;
+  const teslaOpex0 = b.tesla.total - b.ocfPerYear.tesla - b.interestPerYear.tesla;
+  out.teslaOpex = (teslaOpex0 / b.tesla.total) * (out.teslaAuto + out.teslaStorage + out.teslaOther);
+  // SpaceX
+  out.spacexStarlink = c.starlink.subscribers * c.starlink.arpuUsdPerMonth * 12;
+  out.spacexOther = b.spacex.otherComms * (out.spacexStarlink / b.spacex.starlink) + b.spacex.ads;
+  out.spacexLaunchServices = b.spacex.launchServices;
+  const mine0 = b.spacex.starlink + b.spacex.otherComms + b.spacex.ads + b.spacex.launchServices;
+  const mine = out.spacexStarlink + out.spacexOther + out.spacexLaunchServices;
+  // 起点：经营成本 + Grok 研究支出 + Starship 飞行 + 研发类项目 + 利息 = (1 − operatingCashMargin) × 起点总营收。
+  // 先把总额按收入比例拆成两块；研究支出整笔从 AI 块里扣掉（它是 xAI 的开支），Starship 的飞行与研发类项目从通信与发射块里
+  // 扣掉（它们由 research / launch / projects 另记），避免重复计。
+  const opexAll0 = (1 - X.operatingCashMargin.value) * b.spacex.total - b.interestPerYear.spacex;
+  const commsAll0 = opexAll0 * (mine0 / b.spacex.total);
+  const commsOpex0 = commsAll0 - spacexStartProgramSpendPerYear();
+  const aiOpex0 = opexAll0 - commsAll0 - GROK_RESEARCH_USD_PER_YEAR_START;
+  out.spacexOpex = commsOpex0 * (mine / mine0) + aiOpex0;
+  return out;
+}
+
+/** 起点时由 launch / projects 另记、现实里含在 SpaceX 经营成本中的钱，美元/年：起点节奏的 Starship 飞行 + 开局在建的研发类项目。 */
+export function spacexStartProgramSpendPerYear(): number {
+  return starshipStartFlightSpendPerYear() + startExpensedBurnPerYear('spacex');
+}
+
+const FLOWS = makeCompanyFlows();
+
+/** 薪酬方案：达到的经营目标数（4 个产品目标 + 8 个 EBITDA 门槛）。EBITDA 用 年化经营现金流 + 利息 + 资本开支指引 近似。 */
+export function compOperationalGoalsMet(s: GameState): number {
+  const c = s.companies, g = TESLA_COMP_PLAN.productGoals;
+  let n = 0;
+  if (c.auto.cumDeliveries >= g.vehiclesDelivered) n++;
+  if (c.auto.fsdSubscribers >= g.fsdSubscriptions) n++;
+  if (c.optimus.stock >= g.botsDelivered) n++;
+  if (c.auto.robotaxiFleet >= g.robotaxisOperating) n++;
+  const ebitda = compEbitdaPerYear(s);
+  const m = TESLA_COMP_PLAN.adjustedEbitdaMilestonesUsd;
+  for (let i = 0; i < m.length; i++) if (ebitda >= m[i]) n++;
+  return n;
+}
+
+/** Tesla 调整后 EBITDA 的近似，美元/年：平滑经营现金流（已扣利息和资本开支）+ 利息 + 资本开支指引（推算）。 */
+export function compEbitdaPerYear(s: GameState): number {
+  const debt = s.finance.entities.tesla.debtUsd;
+  return ocfPerYear(s, 'tesla') + debt * entityDebtRate(s, 'tesla') + lenderAddBack('tesla');
+}
+
+/** 薪酬方案：达到的市值门槛数。 */
+export function compMarketCapMet(s: GameState): number {
+  const cap = s.finance.entities.tesla.marketCapUsd, m = TESLA_COMP_PLAN.marketCapMilestonesUsd;
+  let n = 0;
+  for (let i = 0; i < m.length; i++) if (cap >= m[i]) n++;
+  return n;
+}
+
 // ============================================================================
 // 开局决策：合并
 // ============================================================================
@@ -122,28 +337,27 @@ export function makeMergerDecision(_s: GameState): DecisionDraft {
     title: 'Tesla 与 SpaceX 合并？',
     body: '双方的委员会在评估换股合并。合并后两边的资金池打通，关联交易不再受限；代价是 6–12 个月的审查期，期间不能增发和并购。不合并则保留两个资金池和两套股东。',
     options: [
-      { id: 'merge', label: '启动合并', detail: '进入审查期；期满后资金池打通。' },
-      { id: 'decline', label: '暂不合并', detail: '两家各自融资；跨公司调钱受关联交易额度限制。' },
+      { id: 'merge', label: '启动合并', detail: '进入 6–12 个月的审查期，期间两家都不能增发；期满后资金池打通，Tesla 的现金可以直接投进算力和发射。' },
+      { id: 'decline', label: '暂不合并', detail: '两家各自融资、随时可以增发；跨公司调钱每年超过额度就会被股东起诉、罚款、扣信誉。' },
     ],
     defaultOptionId: 'decline',
     ref: null,
   };
 }
 
-/**
- * 处理 companies 归属的决策（目前只有 'merger'）。
- * 【部分 STUB】记下选择和日期、写日志；审查期抽样、期满并池由实现者在 stepCompanies 里完成。
- */
+/** 处理 companies 归属的决策（目前只有 'merger'）。选“合并”时抽审查期（隐藏），期满由 stepCompanies 并池。 */
 export function resolveCompanyDecision(s: GameState, d: Decision, optionId: string): ActionResult {
   if (d.kind !== 'merger') return { ok: false, code: 'invalid', message: '这个决策不归公司模块处理' };
   const m = s.companies.governance.merger;
+  if (m.status !== 'undecided') return { ok: false, code: 'blocked', message: '合并已经决定过了' };
   m.decidedDay = s.day;
   if (optionId === 'merge') {
     m.status = 'review';
-    logEvent(s, 'decision', '启动 Tesla 与 SpaceX 合并，进入审查期', 'info');
+    m.reviewEndDay = s.day + Math.round(lognormalRange(s.rng, 'events', MERGER_REVIEW_DAYS[0], MERGER_REVIEW_DAYS[1]));
+    logEvent(s, 'decision', '启动 Tesla 与 SpaceX 合并，进入 6–12 个月的审查期；审查期内两家都不能增发', 'info');
   } else {
     m.status = 'declined';
-    logEvent(s, 'decision', '暂不合并：两家公司各自融资', 'info');
+    logEvent(s, 'decision', '暂不合并：两家公司各自融资，跨公司调钱受关联交易额度限制', 'info');
   }
   return { ok: true };
 }
@@ -152,9 +366,79 @@ export function resolveCompanyDecision(s: GameState, d: Decision, optionId: stri
 // 每日步进与行动
 // ============================================================================
 
-/** 【STUB】每日经营（tick 顺序 2）。M2 应做的见文件头。现在什么都不做。 */
-export function stepCompanies(_s: GameState): void {
-  // 实现者：收入、成本、增长、薪酬档、合并审查期。
+/** 产量朝目标爬一天：返回新的年产量（不超过产能；目标低于现产量时立刻降到目标）。 */
+function rampOneDay(current: number, target: number | null, capacity: number): number {
+  if (target === null) return current;
+  const goal = target < capacity ? target : capacity;
+  if (goal <= current) return goal;
+  const next = Math.max(current, 1) * Math.pow(UNIT_RAMP_FACTOR_PER_YEAR, 1 / DAYS_PER_YEAR);
+  return next < goal ? next : goal;
+}
+
+/** 扩产：按目标爬坡，扩产的资本开支由 Tesla 付（'projects'）；钱不够时只扩付得起的那部分。返回新产量。 */
+function expand(s: GameState, current: number, target: number | null, capacity: number, capexPerUnitYear: number): number {
+  const want = rampOneDay(current, target, capacity);
+  if (want <= current) return want;
+  const cost = (want - current) * capexPerUnitYear;
+  const paid = trySpend(s, 'tesla', cost, 'projects');
+  return current + (want - current) * (cost > 0 ? paid / cost : 1);
+}
+
+/** 每日经营（tick 顺序 2）：收入、成本、增长、薪酬档、合并审查期。 */
+export function stepCompanies(s: GameState): void {
+  const c = s.companies;
+  const D = DAYS_PER_YEAR;
+  // 合并审查期满
+  const m = c.governance.merger;
+  if (m.status === 'review' && m.reviewEndDay !== null && s.day >= m.reviewEndDay) {
+    mergePools(s);
+    m.status = 'merged';
+    logEvent(s, 'decision', `Tesla 与 SpaceX 合并完成：资金池打通，合计现金 ${formatUsdZh(s.finance.pools.group)}，关联交易不再受限`, 'good');
+  }
+
+  // 现金流
+  const f = companyFlowsPerYear(s, FLOWS);
+  earn(s, 'tesla', f.teslaAuto / D, 'auto');
+  earn(s, 'tesla', f.teslaStorage / D, 'storage');
+  earn(s, 'tesla', f.teslaOther / D, 'otherRevenue');
+  earn(s, 'tesla', f.teslaRobotaxi / D, 'robotaxi');
+  earn(s, 'tesla', f.teslaFsd / D, 'fsd');
+  trySpend(s, 'tesla', f.teslaOpex / D, 'opex');
+  earn(s, 'spacex', f.spacexStarlink / D, 'starlink');
+  earn(s, 'spacex', f.spacexOther / D, 'otherRevenue');
+  earn(s, 'spacex', f.spacexLaunchServices / D, 'launchServices');
+  trySpend(s, 'spacex', f.spacexOpex / D, 'opex');
+
+  // Starlink：卫星数（读累计送入轨道的 Starlink 质量的增量）与用户
+  const st = c.starlink;
+  const kg = s.launch.cum.deliveredKg.starlink;
+  if (kg > st.lastDeliveredKg) { const n = (kg - st.lastDeliveredKg) / starlinkSatelliteMassKg(); st.satellites += n; st.v3Satellites += n; st.lastDeliveredKg = kg; }
+  const sp = starlinkGrowthParams();
+  let subs = starlinkSubscriberStep(st.subscribers, starlinkCapacitySats(st), sp, 1 / D);
+  const tgt = c.targets.starlinkSubscribers;
+  if (tgt !== null && subs > st.subscribers) { const cap = tgt > st.subscribers ? tgt : st.subscribers; if (subs > cap) subs = cap; }
+  st.subscribers = subs;
+  st.arpuUsdPerMonth = starlinkArpuAt(subs, sp);
+
+  // Tesla：交付、FSD、Cybercab → Robotaxi、Optimus
+  const a = c.auto;
+  a.cumDeliveries += a.deliveriesPerYear / D;
+  a.fsdSubscribers *= Math.exp(FSD_SUBSCRIBER_GROWTH_PER_YEAR / D);
+  a.cybercabPerYear = expand(s, a.cybercabPerYear, c.targets.cybercabPerYear, START.tesla.cybercabDesignCapacity.value, CYBERCAB_CAPEX_PER_UNIT_YEAR);
+  a.robotaxiFleet += a.cybercabPerYear / D;
+  const o = c.optimus;
+  o.perYear = expand(s, o.perYear, c.targets.optimusPerYear, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR);
+  o.stock += o.perYear / D;
+
+  // 薪酬档
+  const g = c.governance;
+  const tiers = Math.min(compMarketCapMet(s), compOperationalGoalsMet(s), TESLA_COMP_PLAN.marketCapMilestonesUsd.length);
+  if (tiers > g.compTiersUnlocked) {
+    const added = tiers - g.compTiersUnlocked;
+    g.compTiersUnlocked = tiers;
+    logEvent(s, 'company', `Tesla 薪酬方案解锁第 ${tiers} 档（共 12 档）：市值 ${formatUsdZh(s.finance.entities.tesla.marketCapUsd)}，经营目标达成 ${compOperationalGoalsMet(s)} 项`, 'good');
+    adjustCredibility(s, COMP_TIER_CREDIBILITY_GAIN * added, '解锁 Tesla 薪酬档');
+  }
 }
 
 /** 设定扩张目标。校验数值，写入 targets（爬坡由 stepCompanies 实现）。 */

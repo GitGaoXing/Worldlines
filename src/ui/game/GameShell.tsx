@@ -1,8 +1,21 @@
-// GameShell.tsx — 游戏模式的框架：顶部状态栏、中间场景、底部六个页签。
-// M2 之前只有框架；每个区域如实写明将来放什么、哪个里程碑接入。
+// GameShell.tsx — 游戏模式的外壳：没开局时是开局页；开局后是顶部状态栏（流速、关键数、阶段门槛、新事件提示）、
+// 中间场景 + 页签内容（自己滚动）、底部六个页签、决策弹层和菜单。
+// 生命周期：有局时跑墙钟循环（loop.ts）和自动保存（每 10 秒，页面隐藏时再存一次）；离开游戏页时存一次并停下。
 
-import { Tabs, TabPanel, SegmentedControl } from '../components/Segmented';
+import { useEffect, useState } from 'preact/hooks';
+import { Tabs, TabPanel } from '../components/Segmented';
+import { Card } from '../components/Basics';
 import { navigate } from '../router';
+import { gameStore, saves, useGameMeta } from './session';
+import { startLoop } from './loop';
+import { StatusBar, PhaseProgress } from './StatusBar';
+import { DecisionSheet } from './DecisionSheet';
+import { EventLog, EventToast } from './EventLog';
+import { SaveMenu } from './SaveMenu';
+import { StartScreen } from './StartScreen';
+import { CompanyTab } from './CompanyTab';
+import { LaunchTab } from './LaunchTab';
+import { BuildTab } from './BuildTab';
 
 export type GameTab = 'company' | 'launch' | 'build' | 'research' | 'world' | 'data';
 
@@ -10,89 +23,101 @@ interface TabSpec {
   value: GameTab;
   label: string;
   title: string;
-  milestone: 'M2' | 'M3';
-  items: string[];
+  /** 还没做的部分（M3 起），按 PLAN.md「UI/UX」。 */
+  later?: string[];
 }
 
-/** 页签内容取自 PLAN.md「UI/UX」与「里程碑」。 */
 export const GAME_TABS: TabSpec[] = [
-  {
-    value: 'company', label: '公司', title: '公司', milestone: 'M2',
-    items: ['八家公司的规模与协同', '四条现金流、资本开支、融资与关联交易', '给在建项目公开承诺日期，状态栏显示最近到期的一条'],
-  },
-  {
-    value: 'launch', label: '发射', title: '发射', milestone: 'M2',
-    items: ['Starship 的复用次数与发射节奏', '发射计划与入轨成本的学习曲线'],
-  },
-  {
-    value: 'build', label: '建造', title: '建造', milestone: 'M2',
-    items: ['卫星和结构的质量配比滑杆', '地面数据中心与并网', '瓶颈提示：发电、散热还是芯片'],
-  },
-  {
-    value: 'research', label: '研究', title: '研究', milestone: 'M3',
-    items: ['科技树', 'Grok 相对前沿的位置'],
-  },
-  {
-    value: 'world', label: '世界', title: '世界', milestone: 'M3',
-    items: ['前沿对手', '六类工作的替代率', '信号面板：带噪声的观测折算成隐藏参数的可信区间'],
-  },
-  {
-    value: 'data', label: '数据', title: '数据', milestone: 'M3',
-    items: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'],
-  },
+  { value: 'company', label: '公司', title: '公司' },
+  { value: 'launch', label: '发射', title: '发射' },
+  { value: 'build', label: '建造', title: '建造' },
+  { value: 'research', label: '研究', title: '研究', later: ['科技树', 'Grok 相对前沿的位置与研究投入'] },
+  { value: 'world', label: '世界', title: '世界', later: ['前沿对手', '六类工作的替代率', '信号面板：带噪声的观测折算成隐藏参数的可信区间'] },
+  { value: 'data', label: '数据', title: '数据', later: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'] },
 ];
 
-const STATUS_FIELDS = ['资金', '信誉', '算力', '监督占用', 'Grok 能力', '卡尔达舍夫指数'];
+function LaterNote({ items }: { items: string[] }) {
+  return (
+    <div class="later">
+      <div class="game__panel-head"><span class="chip chip--neutral">M3 起可用</span></div>
+      <ul class="plain-list">{items.map((i) => <li>{i}</li>)}</ul>
+    </div>
+  );
+}
+
+function TabContent({ spec }: { spec: TabSpec }) {
+  switch (spec.value) {
+    case 'company': return <CompanyTab />;
+    case 'launch': return <LaunchTab />;
+    case 'build': return <BuildTab />;
+    case 'data': return (
+      <div class="tab-body">
+        <Card title="事件日志" subtitle="最新的在前；绿色是好消息，红色是坏消息。" level={3}>
+          <EventLog />
+        </Card>
+        <LaterNote items={spec.later ?? []} />
+      </div>
+    );
+    default: return <LaterNote items={spec.later ?? []} />;
+  }
+}
+
+/** 有局时：墙钟循环 + 自动保存；没局时什么都不跑。 */
+function useGameLifecycle(hasGame: boolean): void {
+  useEffect(() => {
+    if (!hasGame) return;
+    const stopLoop = startLoop(gameStore);
+    saves.startAutosave();
+    const onHide = () => { if (document.visibilityState === 'hidden' && gameStore.state) saves.saveNow(); };
+    const onPageHide = () => { if (gameStore.state) saves.saveNow(); };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      stopLoop();
+      saves.stopAutosave();
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+      if (gameStore.state) saves.saveNow();
+    };
+  }, [hasGame]);
+}
 
 export function GameShell({ tab }: { tab: GameTab }) {
+  const meta = useGameMeta();
+  const [menuOpen, setMenuOpen] = useState(false);
+  useGameLifecycle(meta.hasGame);
   const spec = GAME_TABS.find((t) => t.value === tab) ?? GAME_TABS[0];
+
+  if (!meta.hasGame) {
+    return (
+      <div class="game game--start">
+        <StartScreen />
+      </div>
+    );
+  }
+
   return (
     <div class="game">
       <header class="game__status" aria-label="状态栏">
-        <div class="game__status-row">
-          <div class="game__date">
-            <span class="game__date-main num">2027 年 1 月 1 日</span>
-            <span class="game__date-sub">未开局</span>
-          </div>
-          <SegmentedControl
-            size="sm" label="时间流速" value="pause" onChange={() => {}} disabled
-            options={[
-              { value: 'pause', label: '暂停' }, { value: 'x1', label: '×1' }, { value: 'x4', label: '×4' }, { value: 'x16', label: '×16' },
-            ]}
-          />
-        </div>
-        <dl class="game__metrics">
-          {STATUS_FIELDS.map((f) => (
-            <div class="game__metric">
-              <dt>{f}</dt>
-              <dd class="num">—</dd>
-            </div>
-          ))}
-        </dl>
+        <StatusBar onMenu={() => setMenuOpen(true)} />
+        <PhaseProgress />
+        <EventToast />
       </header>
 
       <div class="game__main">
-        <section class="game__scene" aria-label="场景视图">
+        <section class="game__scene" aria-label="场景视图（占位）">
           <svg class="game__scene-art" viewBox="0 0 200 120" aria-hidden="true" preserveAspectRatio="xMidYMid meet">
             <ellipse cx="100" cy="60" rx="88" ry="34" class="orbit" />
             <ellipse cx="100" cy="60" rx="58" ry="22" class="orbit" />
             <circle cx="100" cy="60" r="16" class="planet" />
           </svg>
-          <p class="game__scene-note">场景视图：从“地球 + 轨道壳层”开始，随阶段缩放到整个太阳系。M2 接入。</p>
+          <p class="game__scene-note">场景视图：地球与轨道壳层，随第二波接入。</p>
         </section>
 
         <TabPanel idPrefix="game" value={spec.value}>
           <div class="game__panel">
-            <div class="game__panel-head">
-              <h2 class="game__panel-title">{spec.title}</h2>
-              <span class="chip chip--neutral">{spec.milestone} 起可用</span>
-            </div>
-            <p class="body-text">这个页签还没有内容。游戏从 M2 开始可玩，届时这里会有：</p>
-            <ul class="plain-list">
-              {spec.items.map((i) => <li>{i}</li>)}
-            </ul>
-            <p class="fineprint">现在可以先看推演报告：同一个世界模型，不进游戏也能看各个里程碑的年份分布。</p>
-            <a class="btn btn--secondary" href="#/report">去看推演报告</a>
+            <h2 class="game__panel-title">{spec.title}</h2>
+            <TabContent spec={spec} />
           </div>
         </TabPanel>
       </div>
@@ -104,6 +129,9 @@ export function GameShell({ tab }: { tab: GameTab }) {
           onChange={(v) => navigate(`/game/${v}`)}
         />
       </nav>
+
+      <DecisionSheet />
+      <SaveMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
     </div>
   );
 }

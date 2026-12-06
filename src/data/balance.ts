@@ -117,6 +117,16 @@ export const COMMIT_MIN_LEAD_DAYS = 28;
 
 // ============================================================================
 // 项目模板（计划工期与费用的游戏性部分；现实锚点在 projects.ts 里从 START 读取）
+//
+// 费用口径：costUsd（或 costPerSize × 规模）是「计划工期内按正常档花掉的钱」，即 日费用 × 计划工期。项目拖期时按同样的
+// 日费用继续花，所以真实总花费 ≈ 计划费用 × 拖期系数（mature 中位约 2.8 倍，novel 约 10 倍，routine 约 1.4 倍）。
+// 因此计划费用要按「现实的年烧钱率 × 计划工期」来定，而不是按最终总花费来定（【待核实】，见 PROGRESS）：
+//   飞船复飞：4 亿 / 91 天 ≈ 16 亿美元/年，典型总花费约 11 亿；在轨加注：2 亿 / 61 天 ≈ 12 亿美元/年，典型总花费约 20 亿；
+//   发射台：计划 4 亿，第一座（mature）典型约 11 亿，之后（routine）约 5.6 亿；
+//   算力卫星产线：每 1 颗/年的产能计划 200 万美元，第一条典型约 560 万（约为首颗卫星平台造价 2,000 万的 1/4），之后约 280 万。
+// 地面机房与自建电源的计划费用由 projects.ts 从 START 的现实造价除以 routine 拖期的中位数得到（平均总花费对上现实造价）。
+// 投资线：研发与工厂类项目都走 'projects' 线；'launchOps' 线只付每次发射，'orbitalCapex' 只付造星，'chips' 只付买芯片——
+// 一条线上只有一种花钱的人，连续花钱的项目不会把整笔的发射、造星挤掉。机房与自建电源走 'groundCapex'。
 // ============================================================================
 
 /** 项目模板 id。新增模板只在这里和 projects.ts 里加。 */
@@ -146,16 +156,21 @@ export interface ProjectTemplateBalance {
   repeatable: boolean;
   /** 归属的经营单元。 */
   unit: 'launch' | 'grok' | 'auto' | 'terafab' | 'starlink';
+  /**
+   * 研发类项目（费用化）：现实里这笔钱记在经营成本里。开局就在建的这类项目，其年烧钱率已经含在 START 推出的 SpaceX 起点
+   * 经营成本里，companies 据此从起点成本中扣掉，避免重复计。建设类项目（机房、发射台、产线、晶圆厂）是资本开支，为 false。
+   */
+  expensed: boolean;
 }
 
 export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTemplateBalance>> = {
-  groundDataCenter: { label: '地面数据中心', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
-  selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok' },
-  starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'launchOps', plannedDays: 91, costUsd: 2e9, costPerSize: null, repeatable: false, unit: 'launch' },
-  orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'launchOps', plannedDays: 61, costUsd: 4e9, costPerSize: null, repeatable: false, unit: 'launch' },
-  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'launchOps', plannedDays: 150, costUsd: 1.5e9, costPerSize: null, repeatable: true, unit: 'launch' },
-  satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'orbitalCapex', plannedDays: 120, costUsd: null, costPerSize: 2e7, repeatable: true, unit: 'starlink' },
-  terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'chips', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab' },
+  groundDataCenter: { label: '地面数据中心', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
+  selfPower: { label: '储能配自建电源', slip: 'routine', costLine: 'groundCapex', plannedDays: 182, costUsd: null, costPerSize: null, repeatable: true, unit: 'grok', expensed: false },
+  starshipReflight: { label: '飞船复飞', slip: 'mature', costLine: 'projects', plannedDays: 91, costUsd: 4e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
+  orbitalRefueling: { label: '在轨加注', slip: 'novel', costLine: 'projects', plannedDays: 61, costUsd: 2e8, costPerSize: null, repeatable: false, unit: 'launch', expensed: true },
+  launchPad: { label: 'Starship 发射台', slip: 'mature', costLine: 'projects', plannedDays: 150, costUsd: 4e8, costPerSize: null, repeatable: true, unit: 'launch', expensed: false },
+  satelliteLine: { label: '算力卫星产线', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 2e6, repeatable: true, unit: 'starlink', expensed: false },
+  terafab: { label: 'Terafab 一期', slip: 'mature', costLine: 'projects', plannedDays: null, costUsd: null, costPerSize: null, repeatable: false, unit: 'terafab', expensed: false },
 };
 
 /**
@@ -252,12 +267,10 @@ export const GROK_GAP_SOFTWARE_SHARE = 0.5;
 export const PRICE_FACTOR_PER_OOM_BEHIND = 0.5;
 /** 车队和机器人数据把通用机器人门槛对自己降低的最大量级（PLAN「协同机制」数据飞轮）。 */
 export const DATA_FLYWHEEL_MAX_OOM = 0.5;
-/** 租约到期时续约的价格倍数选项（续约、涨价）。 */
+/** 租约到期时续约的价格倍数，都相对当时的现货价：renew = 按现货价续约；raise = 租户能接受的溢价（“要求维持高价”的接受概率见 compute.ts）。 */
 export const LEASE_RENEW_PRICE_FACTORS = { renew: 1.0, raise: 1.3 } as const;
 /** 租约到期前多少天弹出决策。 */
 export const LEASE_DECISION_LEAD_DAYS = 91;
-/** 研究投入：每美元研究支出折算的研究投入单位（与世界层 Q 同量纲的游戏化系数）。 */
-export const GROK_RESEARCH_PER_USD = 1e-9;
 
 // ============================================================================
 // 融资、合并与关联交易
@@ -267,8 +280,11 @@ export const GROK_RESEARCH_PER_USD = 1e-9;
 export const EQUITY_DISCOUNT_BASE = 0.05;
 /** 信誉每低于 100 一分，增发折价多加多少。 */
 export const EQUITY_DISCOUNT_PER_CRED_POINT = 0.002;
-/** 单季度增发上限占市值的比例。 */
-export const EQUITY_MAX_PER_QUARTER_SHARE = 0.03;
+/**
+ * 单季度增发上限占市值的比例。0.5%：SpaceX 开局一个季度约 90 亿美元、一年约 360 亿，与它一年的经营现金流同量级，
+ * 能缓一口气但撑不起全部扩张（M2 改自 3%：那样一个季度能拿 500 多亿，比全年经营现金流还多，增发成了无脑选项）。
+ */
+export const EQUITY_MAX_PER_QUARTER_SHARE = 0.005;
 /** 债务上限占市值的比例。 */
 export const DEBT_MAX_SHARE_OF_MARKET_CAP = 0.15;
 /** 私募轮（Neuralink、Boring）单轮上限占估值的比例。 */
@@ -316,8 +332,172 @@ export const BOTTLENECK_BIND_UTILIZATION = 0.9;
 
 // ---- S1：经济、公司、事件 ----
 
+/**
+ * 资本计划的花钱松紧档。每天的可支配预算 B = max(0, 平滑经营现金流 + 现金 × 动用比例 / 364)（美元/日）：
+ * 保守只花经营现金流；均衡每年动用现金储备的一半；激进每年动用 125%（现金按指数衰减，不会一步花光，但很快见底）。
+ */
+export type CapitalStance = 'conservative' | 'balanced' | 'aggressive';
+export const STANCE_RESERVE_DRAW_PER_YEAR: Readonly<Record<CapitalStance, number>> = { conservative: 0, balanced: 0.5, aggressive: 1.25 };
+export const STANCE_LABELS: Readonly<Record<CapitalStance, string>> = { conservative: '保守', balanced: '均衡', aggressive: '激进' };
+/** 开局的松紧档。 */
+export const CAPITAL_STANCE_START: CapitalStance = 'balanced';
+/**
+ * 季度董事会可选的资本计划（份额之和为 1，键同 economy.CAPEX_LINES）。份额只在钱不够分的时候起作用。
+ * 计划之间的取舍：份额决定钱紧时谁先拿到钱，松紧档决定现金储备烧得多快（激进 → 一两年内见底，之后只剩经营现金流）。
+ */
+export const CAPITAL_PLANS: Readonly<Record<string, {
+  label: string; stance: CapitalStance;
+  shares: { launch: number; ground: number; orbital: number; chips: number; research: number; projects: number };
+}>> = {
+  groundFirst: { label: '地面算力优先', stance: 'balanced', shares: { launch: 0.1, ground: 0.35, orbital: 0.1, chips: 0.25, research: 0.1, projects: 0.1 } },
+  launchFirst: { label: '发射与复用优先', stance: 'balanced', shares: { launch: 0.4, ground: 0.15, orbital: 0.15, chips: 0.1, research: 0.1, projects: 0.1 } },
+  orbitalBet: { label: '全力押注轨道', stance: 'aggressive', shares: { launch: 0.3, ground: 0.05, orbital: 0.35, chips: 0.15, research: 0.1, projects: 0.05 } },
+  conserve: { label: '收紧开支、保现金', stance: 'conservative', shares: { launch: 0.25, ground: 0.2, orbital: 0.15, chips: 0.15, research: 0.1, projects: 0.15 } },
+};
+/** 各投资线的额度桶最多攒多少天的额度（一次约 1 亿美元的发射靠它攒出来）。 */
+export const BUDGET_BUCKET_DAYS = 90;
+/** 开局时各线额度桶里预存多少天的份额额度。 */
+export const BUDGET_START_DAYS = 30;
+/** 整笔支出（trySpendExact）没付成时，记进需求的是 金额 / 这个天数（按天摊，免得每天重试把需求虚增成整笔）。 */
+export const BUDGET_LUMP_DAYS = 30;
+/** 经营现金流（预算、杠杆用）的平滑时间常数，天。 */
+export const OCF_SMOOTH_DAYS = 91;
+/** 年化营收（市值用）的平滑时间常数，天。 */
+export const REVENUE_SMOOTH_DAYS = 91;
+/** 市值向目标值靠拢的时间常数，天（避免逐日乱跳）。 */
+export const MARKET_CAP_SMOOTH_DAYS = 30;
+/** 估值倍数的信誉系数：信誉 0 时是信誉 100 时的这个比例（中间线性），再除以开局信誉处的值，使开局系数为 1。 */
+export const VALUATION_CRED_FLOOR = 0.5;
+/** 投资寒冬：估值倍数乘这个数；增发折价多加；发债利率多加。 */
+export const WINTER_VALUATION_FACTOR = 0.6;
+export const WINTER_EQUITY_EXTRA_DISCOUNT = 0.1;
+export const WINTER_DEBT_SPREAD = 0.03;
+/**
+ * 增发压价：增发金额每占市值 1%，市值的“增发压力系数”下降 这个数 %（市场把增发读成缺钱的信号），
+ * 之后按 EQUITY_OVERHANG_DAYS 的时间常数恢复。系数下限 EQUITY_OVERHANG_FLOOR。
+ */
+export const EQUITY_PRICE_IMPACT = 3;
+export const EQUITY_OVERHANG_DAYS = 182;
+export const EQUITY_OVERHANG_FLOOR = 0.5;
+/**
+ * 杠杆 = 债务 / 年化经营现金流。杠杆超过 DEBT_SPREAD_FREE_LEVERAGE 后，每多一倍利率加 DEBT_SPREAD_PER_TURN
+ * （利差加在全部债务上，按浮动利率处理），最多加 DEBT_SPREAD_MAX；发债后杠杆不能超过 DEBT_MAX_LEVERAGE。
+ * 取值让杠杆到上限 3.5 倍时、开局信誉下的利率约 12.6%，与 XAI 担保票据的 12.5% 同档。
+ */
+export const DEBT_SPREAD_FREE_LEVERAGE = 1.5;
+export const DEBT_SPREAD_PER_TURN = 0.02;
+export const DEBT_SPREAD_MAX = 0.1;
+export const DEBT_MAX_LEVERAGE = 3.5;
+
+/** 每解锁一档 Tesla 薪酬方案加的信誉。 */
+export const COMP_TIER_CREDIBILITY_GAIN = 3;
+/** Robotaxi 每辆车每年的净收入，美元/年（只对超出起点车队的增量记账）。设定值，待核实来源。 */
+export const ROBOTAXI_REVENUE_PER_VEHICLE_YEAR = 5e4;
+/** FSD 订阅月费，美元/月（只对超出起点订阅数的增量记账）。设定值，待核实来源。 */
+export const FSD_PRICE_USD_PER_MONTH = 99;
+/** FSD 活跃订阅的自然年增长率，1/年（连续复利）。设定值，待核实来源。 */
+export const FSD_SUBSCRIBER_GROWTH_PER_YEAR = 0.15;
+/** Cybercab、Optimus 产量爬坡：每年最多乘这个倍数（朝 setUnitTarget 的目标爬，没设目标时维持现产量）。 */
+export const UNIT_RAMP_FACTOR_PER_YEAR = 3;
+/** Optimus 产线的年产能上限，台/年。设定值，待核实来源（Cybercab 的上限读 START 的设计产能）。 */
+export const OPTIMUS_CAPACITY_PER_YEAR = 1e6;
+/** 扩产的资本开支：每增加 1 辆/年的 Cybercab 产能、1 台/年的 Optimus 产能，Tesla 要花多少美元。设定值，待核实来源。 */
+export const CYBERCAB_CAPEX_PER_UNIT_YEAR = 1e4;
+export const OPTIMUS_CAPEX_PER_UNIT_YEAR = 2e4;
+/** 模型发布间隔的抖动：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± 这个比例) 的均匀分布。 */
+export const MODEL_RELEASE_JITTER = 0.25;
+
 // ---- S2：项目、发射、在轨 ----
 
+/**
+ * 承诺带来的估值、招聘提升：每条未到期的承诺贡献一个权重 w = 这个值 + (1 − 这个值) × 激进系数，
+ * 多条承诺合成 1 − Π(1 − w)，再乘 COMMIT_VALUATION_BOOST_MAX / COMMIT_HIRING_BOOST_MAX（所以总提升有上限，叠加递减）。
+ */
+export const COMMIT_BOOST_BASE_WEIGHT = 0.25;
+/** 项目节点决策：按计划工作量完成到这个比例（公开进度）时，对有取舍的项目弹一次决策。 */
+export const PROJECT_MILESTONE_PROGRESS = 0.5;
+/** 项目节点决策里“推迟承诺”立刻扣的信誉（比逾期几个月便宜，但是确定的）。 */
+export const MILESTONE_DELAY_CREDIBILITY_COST = 3;
+
+/** 同时在造的 Starship 飞船 / 助推器的上限（各自计；造船不单独花钱，成本摊在每次飞行里）。设定值。 */
+export const STARSHIP_BUILD_SLOTS = 3;
+/** 回收后的飞船、助推器再次可用前的检修天数（复飞解锁后的飞船；助推器从开局就回收复用）。设定值。 */
+export const STARSHIP_VEHICLE_TURNAROUND_DAYS = 14;
+/** 机队目标：在“周期内要飞的次数”之外多备几艘。 */
+export const STARSHIP_SPARE_VEHICLES = 1;
+/** 发射压力：待发射的算力卫星按多少天发完折成年需求（kg/年）。 */
+export const LAUNCH_BACKLOG_CLEAR_DAYS = 182;
+/** 发射异常决策“加钱加快复飞”：停飞缩短到这个比例；要多付这么多次飞行的成本；之后几次飞行的失败概率乘这个数。 */
+export const ANOMALY_EXPEDITE_STANDDOWN_FACTOR = 1 / 3;
+export const ANOMALY_EXPEDITE_COST_FLIGHTS = 1;
+export const ANOMALY_EXPEDITE_RISK_MULT = 2;
+/** 发射异常决策“彻底整改”：停飞延长到这个倍数；之后几次飞行的失败概率乘这个数。 */
+export const ANOMALY_OVERHAUL_STANDDOWN_FACTOR = 2;
+export const ANOMALY_OVERHAUL_RISK_MULT = 0.5;
+/** 上面两个风险倍数持续的飞行次数。 */
+export const ANOMALY_RISK_FLIGHTS = 5;
+
+/** FCC 部署期限：提前多少天记一条提醒日志。 */
+export const FCC_WARN_LEAD_DAYS = 364;
+/** 卫星产线实际产出（压力读数用）的平滑时间常数，天。 */
+export const ORBITAL_BUILD_SMOOTH_DAYS = 30;
+
 // ---- S3：芯片、地面、算力、Grok ----
+
+/** 超出外购配额的订单：最多能多拿配额的这个比例（加价从别处挤货）。游戏性设定。 */
+export const CHIP_OVER_QUOTA_MAX_SHARE = 0.5;
+/** 超配额部分的单价倍数。游戏性设定。 */
+export const CHIP_OVER_QUOTA_PREMIUM = 1.5;
+/** 库存超过这么多天的到货量（订单 + 自产）时暂停到货（合同顺延，不再付钱），免得买来装不上的芯片把现金烧光。游戏性设定。 */
+export const CHIP_INVENTORY_MAX_DAYS = 91;
+/** 按 split 给某个目的地预留的芯片最多压多少天的到货量；超出的部分变成谁都能领（份额 > 0 的目的地）的公共库存。 */
+export const CHIP_RESERVE_HOLD_DAYS = 28;
+/** 芯片压力：已建和在建机房里还空着的机位按多少年装满折成年需求（W/年）。 */
+export const CHIP_DEMAND_HORIZON_YEARS = 1;
+/**
+ * Terafab 一期的产能折算：每 1 美元建厂投资，满良率时每年产出多少美元的芯片（按外购单价计）。
+ * 设定值，待核实来源（晶圆厂的资产周转率大致在 0.5–1.5 之间）。取 1 时一期 168 亿美元 ≈ 0.79 GW/年。
+ */
+export const TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR = 1.0;
+/** 自产芯片的单位成本相对外购单价的比例（没有供应商毛利）。设定值，待核实来源。 */
+export const TERAFAB_UNIT_COST_SHARE = 0.5;
+/**
+ * 自建电源（燃气轮机 + 储能）每年能新增的功率上限，W/年（燃气轮机供货与许可）。设定值，待核实来源。
+ * 取值让阶段一的瓶颈顺序是“先资金、后电力”：开局一年约 1 GW 的地面扩建主要受钱限制，钱松了以后撞上这个上限。
+ */
+export const SELF_POWER_MAX_W_PER_YEAR_START = 1.5e9;
+/** 自建电源年上限每年的增长倍数（涡轮机扩产）。设定值，待核实来源。 */
+export const SELF_POWER_CAP_GROWTH_PER_YEAR = 1.25;
+/** 世界层电力封顶（reading.powerCapBinds）时，新进并网队列的排队时长乘这个数。游戏性设定。 */
+export const GRID_QUEUE_POWERCAP_FACTOR = 1.5;
+/** 现货租金 = START 年化总成本 × 稀缺加成。起点的稀缺加成（设定值，PLAN/M2 说明给的约 1.75）。 */
+export const SPOT_SCARCITY_BASE = 1.75;
+/** 世界层电力封顶时，稀缺加成再乘这个数。游戏性设定。 */
+export const SPOT_SCARCITY_POWERCAP_FACTOR = 1.3;
+/** 投资寒冬时，现货租金乘这个数。游戏性设定。 */
+export const SPOT_WINTER_FACTOR = 0.6;
+/**
+ * 现货市场能吃下的玩家算力：全球 AI 用电（读数 aiPowerGW）的这个比例，W。设定值。
+ * 依据（二手转述，待核实）：2026 年专做算力出租的几家（CoreWeave 约 1.7 GW、Crusoe 约 1 GW 等）在运合计约 3 GW，
+ * 约占全球 AI 用电（35 GW）的一成；这里取玩家最多能在不压价的情况下拿到其中三成。
+ */
+export const SPOT_MARKET_SHARE_OF_WORLD_AI_POWER = 0.03;
+/** Grok 服务的需求上限：起点时是起点服务收入的这个倍数（开局服务算力不够用）。游戏性设定。 */
+export const SERVE_DEMAND_HEADROOM_START = 1.5;
+/** 续约（或涨价成功）后新合同的期限，天。游戏性设定。 */
+export const LEASE_RENEW_TERM_DAYS = 728;
+/**
+ * “要求维持高价”时租户接受的概率 = min(LEASE_RAISE_ACCEPT_MAX, (现货价 × LEASE_RENEW_PRICE_FACTORS.raise / 要价)^这个指数)。
+ * 要价 = max(旧合同单价, 现货价 × raise)。游戏性设定。
+ */
+export const LEASE_RAISE_ELASTICITY = 2;
+export const LEASE_RAISE_ACCEPT_MAX = 0.9;
+/** Grok 研究支出的起点值，美元/年（研究人员与研究算力以外的开销）。设定值，待核实来源。 */
+export const GROK_RESEARCH_USD_PER_YEAR_START = 5e9;
+/** 训练算力的平滑时间常数，天（模型能力反映一轮训练累积的算力，不随当天的分配跳变）。游戏性设定。 */
+export const GROK_TRAIN_SMOOTH_DAYS = 91;
+/** 模型发布决策“再训一轮”：推迟的天数，和额外软件效率（OOM）的均匀分布区间（用 'market' 流抽）。游戏性设定。 */
+export const GROK_EXTRA_TRAIN_DAYS = 56;
+export const GROK_EXTRA_TRAIN_BONUS_OOM: readonly [number, number] = [0, 0.2];
 
 // ---- 策略与节奏（第二波）----

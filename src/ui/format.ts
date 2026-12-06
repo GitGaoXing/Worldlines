@@ -255,3 +255,23 @@ export function formatPersonTime(h: number): string {
 export function formatHoursWithWork(h: number): string {
   return `${formatHours(h)}（${formatPersonTime(h)}）`;
 }
+
+// ============================================================================
+// 游戏界面
+// ============================================================================
+
+/**
+ * 算力（FLOP/s），按大数规则：850 FLOP/s、12k FLOP/s、3.4E FLOP/s；E 以上用科学计数（1.23e21 FLOP/s）。
+ * 前缀紧贴数字（与 formatBig 一致），单位前留一个空格。
+ */
+export function formatFlops(flopsPerS: number, sig = 3): string {
+  if (!Number.isFinite(flopsPerS)) return formatNonFinite(flopsPerS);
+  return `${formatBig(flopsPerS, sig)} FLOP/s`;
+}
+
+/** 卡尔达舍夫指数：保留两位小数（PLAN「UI/UX」）。0.73、1.05；负数用 U+2212。 */
+export function formatKardashev(k: number): string {
+  if (!Number.isFinite(k)) return formatNonFinite(k);
+  const t = Math.abs(k).toFixed(2);
+  return Number(t) === 0 ? '0.00' : `${sign(k)}${t}`;
+}

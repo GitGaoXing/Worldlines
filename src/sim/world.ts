@@ -255,6 +255,21 @@ export function cloneWorldState(s: WorldState): WorldState {
 }
 
 // ============================================================================
+// 给游戏层用的纯函数：AI 对研究人力的放大倍数 m_L(G)。
+// 与 deriveWorld 里「研究自动化与研究投入」一段是同一条式子（那一段不改，保持与原型逐位相同；
+// tests/world.test.ts 逐步核对两者相等）。玩家的 Grok 用它算自己的研究速度（research.ts）。
+// ============================================================================
+
+export function researchLaborMultiplier(p: WorldParams, G: number, lnLh: number): number {
+  const logitA0 = logit(p.aR0);
+  const aR = sig(logitA0 + (LOGIT_A1 - logitA0) * (G / p.G_AR));
+  const amdahl = G < p.G_AR ? 1 / (1 - aR) : AMDAHL_AT_AR * Math.pow(10, AMDAHL_POST_AR_EXP * (G - p.G_AR));
+  const supply = 1 + (p.nu * Math.pow(10, Math.max(0, G - p.G_AR))) / Math.exp(lnLh);
+  const mL0 = 1 / (1 - p.aR0);
+  return Math.min(amdahl, Math.max(supply, mL0));
+}
+
+// ============================================================================
 // 推导：原型循环体里积分之前的全部计算。不改动状态，结果写进 d。
 // ============================================================================
 

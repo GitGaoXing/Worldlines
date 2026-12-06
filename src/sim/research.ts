@@ -1,70 +1,146 @@
 // research.ts — 玩家 Grok 相对前沿的位置（M2）；科技树（M3）。
 //
-// 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading（前沿 G 与软件效率）、world.params.r。
+// 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading（前沿的算力与软件效率、研究提速）、world.params
+// （aL、aX、r、rhoHist、Smax、aR0、G_AR）。随机流：'market'（再训一轮的额外收获）。
 //
 // 【公式】（PLAN「玩家的 Grok 与前沿」，与世界模型同一条能力公式，算力和软件效率换成玩家自己的）
-//   G_p = G_p0 + log10(C_p / C_p0) + (ln S_p − ln S_p0) / ln10
-//   d ln S_p / dt = r · d ln Q_p / dt + λ · (ln S − ln S_p)
-// - G 与世界层同一量纲：相对 2027 年初前沿的有效算力量级。起点 G_p0 = −START.spacex.grokGapToFrontier（落后 1 个量级）。
-// - C_p = 训练算力（compute.metrics.trainFlops），C_p0 = 开局时的训练算力（calibrateGrokBaseline 写入）。
-// - ln S_p 起点 0（与世界层 ln S 起点相同）；ln S = world.reading.softwareOOM × ln10。
-// - r = world.params.r（与世界层同一个研究回报，玩家看不到）；λ = balance.DIFFUSION_LAMBDA。
-// - Q_p 是玩家的累计研究投入：d Q_p / dt 由研究支出（trySpend(spacex, 'research')，GROK_RESEARCH_PER_USD）和
-//   实验算力决定，形式与世界层 dlnQ 相同（aL、aX 取 world.params）。实现者在本文件写出具体式子。
-//
-// 【M2 应有的行为】（实现者：research 包）
-// - 每天更新 lnQp、lnSp、G；gap = G − world.reading.G（gapOOM 选择器已实现）。
-// - 反超：G > 前沿 G 时 isFrontier = true，记 overtakeDay，写日志；tick 每周把 grok.G 作为 WorldExo.frontierG
-//   传给世界层（世界层取 max）。这时玩家的研究速度就是世界的时间表。
-// - 模型发布事件（'modelRelease'，events 排程）由 resolveResearchDecision 处理：例如“发布 / 再训一轮”。
-// - 落后的代价（价格折扣）在 compute.ts 的服务收入里用 gapOOM。
-// - M3：tree（科技树节点进度），研究速度 = 研发人力^α_L × 实验算力^α_X × Grok 放大倍数。
+//   G_p = G_p0 + log10(C̄_p / C_p0) + ln S_p / ln10
+//   d ln S_p / dt = r · sat · d ln Q_p / dt + λ · max(0, ln S − ln S_p^abs)
+// - G 与世界层同一量纲：相对 2027 年初前沿的有效算力量级。起点 G_p0 = 起点前沿 G − START.spacex.grokGapToFrontier。
+// - 开局差距的拆分：GROK_GAP_SOFTWARE_SHARE 那部分（gS0 个量级）算在软件效率上，其余（gC0 个量级）算在训练算力的规模上。
+// - 训练算力项：C̄_p 是训练算力（compute.metrics.trainFlops）按 GROK_TRAIN_SMOOTH_DAYS 平滑后的值（能力反映一轮训练累积的
+//   算力），C_p0 = 开局训练算力（calibrateGrokBaseline 写入）。G_p 里这一项是玩家自己相对开局的增长；前沿同期的算力增长是
+//   world.reading.hardwareOOM（= lnC / ln10，同样相对 2027 年初），所以差距里的算力部分是
+//     computeGap = log10(C̄_p / C_p0) − hardwareOOM − gC0
+//   玩家训练算力与前沿同比例增长时它不变；多投训练算力时差距缩小；训练算力翻十倍，G_p 正好多 1 个量级。
+// - 软件效率项：ln S_p 相对玩家自己的起点（0）；换成与前沿同一基准的绝对值 ln S_p^abs = ln S_p − gS0 · ln10，前沿是
+//   ln S = world.reading.softwareOOM · ln10。差距里的软件部分 softwareGap = ln S_p^abs / ln10 − softwareOOM。
+//   · 扩散：λ = DIFFUSION_LAMBDA，只在落后时起作用（领先时别人不会把你拉回去）。
+//   · 自己的研究，形式与世界层相同：世界层是 lnR = ln ρ_hist + α_L · lnL + α_X · lnC，d lnQ = R / Q · dt，
+//     ln S = S_max ln10 · (1 − e^(−r lnQ / (S_max ln10)))，即 d lnS / d lnQ = r · (1 − lnS / (S_max ln10))。玩家：
+//       lnL_p = ln(实际研究支出 / 起点研究支出) + ln m_L(G_p)    （研究人力 ∝ 研究支出；m_L 是 AI 对研究的助力）
+//       lnX_p = ln(C̄_p / C_p0)                                   （实验算力 = 训练算力，相对开局）
+//       lnR_p = ln ρ_hist + α_L · lnL_p + α_X · lnX_p,   d lnQ_p = R_p / Q_p · dt
+//       d lnS_p = r · max(0, 1 − ln S_p^abs / (S_max ln10)) · d lnQ_p
+//     积分用精确解，不用显式欧拉（快速起飞的世界线上 R/Q 一天能到 10⁵，欧拉会把 lnS 冲过上限十几万个量级）：
+//       lnQ_p ← lnQ_p + ln(1 + R_p/Q_p · dt)                         （Q ← Q + R·dt）
+//       余量 h = S_max ln10 − ln S_p^abs；ln S_p ← ln S_p + h · (1 − e^(−r · ΔlnQ_p / (S_max ln10)))   （世界层闭式的增量形式）
+//     所以 ln S_p^abs 不会超过 S_max ln10；扩散同样用精确的松弛 lag · (1 − e^(−λ dt))。
+//     m_L(G)：世界层同一条式子 world.researchLaborMultiplier(params, G_p, lnL_h)（研究自动化之前是 1 / (1 − a_R)，之后受
+//     Amdahl 上限和 AI 研究员供给限制），按玩家自己的 G_p 取值，并且不超过前沿当前的 m_L（= researchSpeedup^(1/α_L)）。
+//     研究支出：每天 trySpend(spacex, researchUsdPerYear / 364, 'research')，钱不够就按实际花到的算。起点研究支出
+//     GROK_RESEARCH_USD_PER_YEAR_START（设定值）。研究支出为 0 时没有自己的研究，只剩扩散。
+// - 已发布与训练中：G 是训练中的能力（每天更新，tick 每周把它传给世界层）；Grel 是已发布版本的能力，服务定价（compute）读它。
+//   模型发布决策（events 按 MODEL_RELEASE_INTERVAL_DAYS 排程）：现在发布 → Grel = G；再训一轮 → GROK_EXTRA_TRAIN_DAYS 天后
+//   自动发布，额外多走一步软件效率（GROK_EXTRA_TRAIN_BONUS_OOM 区间里均匀抽，'market' 流），期间服务按旧版本定价。
+// - 反超：G 超过前沿（世界层自己的 hardwareOOM + softwareOOM，不含玩家的贡献）时 isFrontier = true，第一次记 overtakeDay，
+//   每次进出前沿都记日志。
 
+import {
+  DAYS_PER_YEAR, DIFFUSION_LAMBDA, GROK_EXTRA_TRAIN_BONUS_OOM, GROK_EXTRA_TRAIN_DAYS, GROK_GAP_SOFTWARE_SHARE,
+  GROK_RESEARCH_USD_PER_YEAR_START, GROK_TRAIN_SMOOTH_DAYS, PRICE_FACTOR_PER_OOM_BEHIND,
+} from '../data/balance';
 import { LN10 } from '../data/priors';
 import { START } from '../data/start2027';
+import { formatGameDate } from './calendar';
+import { trySpend } from './economy';
+import { logEvent } from './events';
+import { uniform } from './random';
+import { researchLaborMultiplier } from './world';
 import type { Decision, DecisionDraft } from './events';
 import type { ActionResult } from './actions';
 import type { GameState, InitContext } from './state';
 
 export interface GrokState {
-  /** 能力等级，OOM（与世界层 G 同一量纲）。 */
+  /** 训练中的能力等级，OOM（与世界层 G 同一量纲）。 */
   G: number;
+  /** 已发布版本的能力等级，OOM（服务定价读它）。 */
+  Grel: number;
   /** 起点能力等级 G_p0。 */
   G0: number;
-  /** 软件效率，自然对数（起点 0）。 */
+  /** 软件效率，自然对数，相对玩家自己的起点（起点 0）。 */
   lnSp: number;
   /** 累计研究投入，自然对数（起点 0）。 */
   lnQp: number;
   /** 起点训练算力 C_p0，FLOP/s。 */
   Cp0Flops: number;
-  /** 研究支出目标，美元/年（M2：资本分配的 research 线决定，或单独设定）。 */
+  /** 平滑后的训练算力 C̄_p，FLOP/s。 */
+  trainFlopsSmooth: number;
+  /** 研究支出目标，美元/年。 */
   researchUsdPerYear: number;
+  /** 昨天实际花到的研究支出（年化），美元/年。 */
+  researchFundedPerYear: number;
   isFrontier: boolean;
   overtakeDay: number | null;
+  /** 上次发布的日子（开局为 0）。 */
+  lastReleaseDay: number;
+  /** 再训一轮：到这天自动发布；没有为 null。 */
+  releaseDueDay: number | null;
+  /** 【隐藏到发布】再训一轮的额外软件效率，OOM。 */
+  releaseBonusOOM: number;
   /** M3：科技树节点进度（节点 id → 已完成工作量）。M2 为空对象。 */
   tree: Record<string, number>;
 }
 
+/** 开局差距里软件部分、算力部分，OOM（正数）。 */
+export function startGapParts(): { software: number; compute: number } {
+  const gap = START.spacex.grokGapToFrontier.value;
+  return { software: gap * GROK_GAP_SOFTWARE_SHARE, compute: gap * (1 - GROK_GAP_SOFTWARE_SHARE) };
+}
+
 export function initGrok(ctx: InitContext): GrokState {
   const G0 = ctx.reading.G - START.spacex.grokGapToFrontier.value;
-  return { G: G0, G0, lnSp: 0, lnQp: 0, Cp0Flops: 0, researchUsdPerYear: 0, isFrontier: false, overtakeDay: null, tree: {} };
+  return {
+    G: G0, Grel: G0, G0, lnSp: 0, lnQp: 0, Cp0Flops: 0, trainFlopsSmooth: 0,
+    researchUsdPerYear: GROK_RESEARCH_USD_PER_YEAR_START, researchFundedPerYear: 0,
+    isFrontier: false, overtakeDay: null, lastReleaseDay: 0, releaseDueDay: null, releaseBonusOOM: 0, tree: {},
+  };
 }
 
 /** 开局时调用一次（在 compute.metrics 算好之后）：把当前训练算力定为 C_p0。 */
 export function calibrateGrokBaseline(s: GameState): void {
   s.grok.Cp0Flops = s.compute.metrics.trainFlops;
+  s.grok.trainFlopsSmooth = s.compute.metrics.trainFlops;
 }
 
 // ============================================================================
 // 纯查询
 // ============================================================================
 
+/** 前沿自己的能力（世界层的硬件 + 软件，不含玩家的反超与在轨算力），OOM。 */
+export function frontierOwnG(s: GameState): number {
+  return s.world.reading.hardwareOOM + s.world.reading.softwareOOM;
+}
+
 /** 玩家 Grok 相对前沿的差距，OOM（负数 = 落后）。 */
 export function gapOOM(s: GameState): number {
   return s.grok.G - s.world.reading.G;
 }
 
-/** 由当前训练算力和软件效率算 G_p（不写状态）。训练算力为 0 时返回 G0 − 软件差（避免 log(0)）。 */
+/** 差距里的训练算力部分，OOM（负数 = 落后）= log10(C̄_p / C_p0) − 前沿硬件进步 − 开局的算力差距。 */
+export function computeGapOOM(s: GameState): number {
+  const g = s.grok;
+  const c = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? Math.log10(g.trainFlopsSmooth / g.Cp0Flops) : 0;
+  return c - s.world.reading.hardwareOOM - startGapParts().compute;
+}
+
+/** 玩家软件效率的绝对值（与前沿同一基准），自然对数。 */
+export function lnSpAbs(g: GrokState): number {
+  return g.lnSp - startGapParts().software * LN10;
+}
+
+/** 差距里的软件效率部分，OOM（负数 = 落后）。 */
+export function softwareGapOOM(s: GameState): number {
+  return lnSpAbs(s.grok) / LN10 - s.world.reading.softwareOOM;
+}
+
+/** 已发布版本落后前沿的量级（≥ 0；领先时为 0）。compute 的服务定价用。 */
+export function releasedBehindOOM(s: GameState): number {
+  const b = frontierOwnG(s) - s.grok.Grel;
+  return b > 0 ? b : 0;
+}
+
+/** 由训练算力和软件效率算 G_p（不写状态）。训练算力为 0 时算力项取 0（避免 log(0)）。 */
 export function grokGFromInputs(g: GrokState, trainFlops: number): number {
   const cTerm = g.Cp0Flops > 0 && trainFlops > 0 ? Math.log10(trainFlops / g.Cp0Flops) : 0;
   return g.G0 + cTerm + g.lnSp / LN10;
@@ -77,31 +153,137 @@ export function gapMonths(s: GameState): number | null {
   return (gapOOM(s) / rate) * 12;
 }
 
+/** AI 对玩家研究的助力 m_L(G_p)：世界层同一条式子按玩家自己的 G 取值，不超过前沿当前的 m_L。 */
+export function playerResearchMultiplier(s: GameState, G: number): number {
+  const p = s.world.params;
+  const frontierMl = Math.pow(s.world.reading.researchSpeedup, 1 / p.aL);
+  const m = researchLaborMultiplier(p, G, s.world.state.lnLh);
+  return m < frontierMl ? m : frontierMl;
+}
+
+/** 软件效率绝对值的上限，自然对数（与世界层相同：S_max 个量级）。 */
+function lnSCap(s: GameState): number {
+  return s.world.params.Smax * LN10;
+}
+
 // ============================================================================
 // 每日步进与决策
 // ============================================================================
 
-/** 【STUB】每日 Grok 更新（tick 顺序 9）。现在什么都不做（G 保持起点值）。M2 应做的见文件头。 */
-export function stepResearch(_s: GameState): void {
-  // 实现者：研究投入、扩散、G_p、反超。
+function release(s: GameState, bonusOOM: number, why: string): void {
+  const g = s.grok;
+  if (bonusOOM > 0) {
+    g.lnSp += bonusOOM * LN10;
+    const over = lnSpAbs(g) - lnSCap(s);
+    if (over > 0) g.lnSp -= over;                       // 额外收获也不越过软件效率的上限
+  }
+  g.G = grokGFromInputs(g, g.trainFlopsSmooth);
+  const before = g.Grel;
+  g.Grel = g.G;
+  g.lastReleaseDay = s.day;
+  g.releaseDueDay = null;
+  g.releaseBonusOOM = 0;
+  const behind = releasedBehindOOM(s);
+  const lead = frontierOwnG(s) - g.Grel;
+  logEvent(s, 'grok', `${why}：能力比上一版${g.Grel >= before ? '高' : '低'} ${Math.abs(g.Grel - before).toFixed(2)} 个量级，`
+    + (lead > 0 ? `落后前沿 ${behind.toFixed(2)} 个量级，服务价格是前沿的 ${Math.round(Math.pow(PRICE_FACTOR_PER_OOM_BEHIND, behind) * 100)}%` : `领先前沿 ${(-lead).toFixed(2)} 个量级`)
+    + (bonusOOM > 0 ? `（多训的一轮额外带来 ${bonusOOM.toFixed(2)} 个量级）` : ''), g.Grel >= before ? 'good' : 'bad');
+}
+
+/** 每日 Grok 更新（tick 顺序 9）。 */
+export function stepResearch(s: GameState): void {
+  const g = s.grok, p = s.world.params, rd = s.world.reading;
+  const dt = 1 / DAYS_PER_YEAR;
+
+  // ---- 训练算力（平滑）
+  g.trainFlopsSmooth += (s.compute.metrics.trainFlops - g.trainFlopsSmooth) / GROK_TRAIN_SMOOTH_DAYS;
+
+  // ---- 研究支出
+  const paid = g.researchUsdPerYear > 0 ? trySpend(s, 'spacex', g.researchUsdPerYear * dt, 'research') : 0;
+  g.researchFundedPerYear = paid * DAYS_PER_YEAR;
+
+  // ---- 自己的研究（与世界层同式；精确积分，见文件头）
+  const SmaxLn = lnSCap(s);
+  if (paid > 0 && g.Cp0Flops > 0 && g.trainFlopsSmooth > 0) {
+    const lnL = Math.log(g.researchFundedPerYear / GROK_RESEARCH_USD_PER_YEAR_START) + Math.log(playerResearchMultiplier(s, g.G));
+    const lnX = Math.log(g.trainFlopsSmooth / g.Cp0Flops);
+    const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX;
+    const dlnQ = Math.log1p(Math.exp(lnR - g.lnQp) * dt);
+    g.lnQp += dlnQ;
+    const head = SmaxLn - lnSpAbs(g);
+    if (head > 0) g.lnSp += head * (1 - Math.exp(-(p.r * dlnQ) / SmaxLn));
+  }
+
+  // ---- 扩散（只在落后时；精确松弛，不会越过前沿）
+  const lag = rd.softwareOOM * LN10 - lnSpAbs(g);
+  if (lag > 0) g.lnSp += lag * (1 - Math.exp(-DIFFUSION_LAMBDA * dt));
+
+  // ---- 能力
+  g.G = grokGFromInputs(g, g.trainFlopsSmooth);
+
+  // ---- 再训一轮到期 → 发布
+  if (g.releaseDueDay !== null && s.day >= g.releaseDueDay) release(s, g.releaseBonusOOM, '多训一轮的 Grok 新版本发布');
+
+  // ---- 反超
+  const front = g.G > frontierOwnG(s);
+  if (front !== g.isFrontier) {
+    g.isFrontier = front;
+    if (front) {
+      const first = g.overtakeDay === null;
+      if (first) g.overtakeDay = s.day;
+      logEvent(s, 'grok', first ? 'Grok 训练中的版本第一次超过前沿：从现在起，世界的能力时间表跟着你走' : 'Grok 重新回到前沿', 'good');
+    } else {
+      logEvent(s, 'grok', 'Grok 被前沿反超，落回追赶位置', 'bad');
+    }
+  }
 }
 
 /**
- * 【STUB】模型发布的决策草稿（events.ts 按 MODEL_RELEASE_INTERVAL_DAYS 调用，再交给 events.openDecision）。
- * 实现者：选项要有真实的取舍（例如现在发布、还是再训一轮换更大的一步），body 里写当前与前沿的差距。
+ * 模型发布的决策草稿（events.ts 按 MODEL_RELEASE_INTERVAL_DAYS 调用，再交给 events.openDecision）。
+ * 现在发布（默认）还是再训一轮；body 里写训练中版本、已发布版本与前沿的差距。
  */
-export function makeModelReleaseDecision(_s: GameState): DecisionDraft {
+export function makeModelReleaseDecision(s: GameState): DecisionDraft {
+  const g = s.grok;
+  const front = frontierOwnG(s);
+  const behindNew = Math.max(0, front - g.G), behindOld = releasedBehindOOM(s);
+  const pfNew = Math.pow(PRICE_FACTOR_PER_OOM_BEHIND, behindNew), pfOld = Math.pow(PRICE_FACTOR_PER_OOM_BEHIND, behindOld);
+  const step = g.G - g.Grel;
+  const pct = (x: number): string => `${Math.round(x * 100)}%`;
+  const pos = (b: number, lead: number): string => (lead > 0 ? `落后前沿 ${b.toFixed(2)} 个量级` : `领先前沿 ${(-lead).toFixed(2)} 个量级`);
+  const [blo, bhi] = GROK_EXTRA_TRAIN_BONUS_OOM;
+  const weeks = Math.round(GROK_EXTRA_TRAIN_DAYS / 7);
   return {
     kind: 'modelRelease',
-    title: 'Grok 新版本可以发布了',
-    body: '新一版模型训练完成。',
-    options: [{ id: 'release', label: '发布', detail: '把新版本推给用户。' }],
+    title: 'Grok 新版本训练完成',
+    body: `新版本比现在发布的版本${step >= 0 ? '强' : '弱'} ${Math.abs(step).toFixed(2)} 个量级：新版本${pos(behindNew, front - g.G)}，`
+      + `现在的版本${pos(behindOld, front - g.Grel)}。服务价格按已发布版本算，落后每个量级打 ${pct(PRICE_FACTOR_PER_OOM_BEHIND)}。`
+      + (g.releaseDueDay !== null ? `上一轮加训原定 ${formatGameDate(g.releaseDueDay)} 发布，选“现在发布”会把加训的收获一并带上。` : ''),
+    options: [
+      { id: 'release', label: '现在发布', detail: `服务价格系数立刻从 ${pct(pfOld)} 变成 ${pct(pfNew)}。` },
+      { id: 'trainMore', label: '再训一轮', detail: `推迟 ${weeks} 周，到时自动发布并额外多走一步（软件效率 +${blo}–${bhi} 个量级，结果不确定）；这 ${weeks} 周服务价格停在 ${pct(pfOld)}。` },
+    ],
     defaultOptionId: 'release',
     ref: null,
   };
 }
 
-/** 【STUB】'modelRelease' 决策的处理。 */
-export function resolveResearchDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
-  return { ok: true };
+/** 'modelRelease' 决策的处理。 */
+export function resolveResearchDecision(s: GameState, _d: Decision, optionId: string): ActionResult {
+  const g = s.grok;
+  switch (optionId) {
+    case 'release':
+      release(s, g.releaseDueDay !== null ? g.releaseBonusOOM : 0, 'Grok 新版本发布');
+      return { ok: true };
+    case 'trainMore': {
+      if (g.releaseDueDay === null) {
+        const [lo, hi] = GROK_EXTRA_TRAIN_BONUS_OOM;
+        g.releaseBonusOOM = lo + (hi - lo) * uniform(s.rng, 'market');
+      }
+      g.releaseDueDay = s.day + GROK_EXTRA_TRAIN_DAYS;
+      logEvent(s, 'grok', `Grok 新版本再训一轮，预计 ${formatGameDate(g.releaseDueDay)} 发布；在此之前服务按旧版本定价`, 'info');
+      return { ok: true };
+    }
+    default:
+      return { ok: false, code: 'invalid', message: '没有这个选项' };
+  }
 }

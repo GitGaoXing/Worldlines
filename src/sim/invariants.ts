@@ -5,9 +5,13 @@
 //   3. 质量守恒：造好的 = 待发射 + 入轨 + 发射损失；入轨 = 在轨 + 退化移除。
 //   4. 市场收入不超过市场上限。
 //   5. 日历：世界层周数 = floor(day / 7)；信誉在 0–100；阶段在 1–6。
+//   6. 账目自洽：投资额度、市值不为负；增发压力系数和累计稀释在范围内；关联交易已罚的超额不多于实际超额；
+//      芯片预留不超过库存；机房芯片不超过设计功率；算力的出租 + 现货 + 服务 + 训练 = 总有效功率。
+//   7. 世界层和玩家 Grok 的状态量都是有限数（数值发散在这里就拦下，不让它流进存档和界面）。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
-import { CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK } from '../data/balance';
+import { CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, RELATED_PARTY_LIMIT_USD_PER_YEAR } from '../data/balance';
+import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
 import { manifestKg, specEffectiveW } from './orbital';
 import { siteEffectiveW } from './ground';
@@ -28,15 +32,37 @@ function nonNeg(name: string, x: number): void {
   if (!Number.isFinite(x) || x < 0) throw new InvariantError(`${name} = ${x}`);
 }
 
+function finite(name: string, x: number): void {
+  if (!Number.isFinite(x)) throw new InvariantError(`${name} = ${x}`);
+}
+
 export function checkInvariants(s: GameState): void {
   // 2. 资金
   for (const p of POOL_IDS) nonNeg(`现金池 ${p}`, s.finance.pools[p]);
   for (const e of ENTITY_IDS) nonNeg(`${e} 债务`, s.finance.entities[e].debtUsd);
   if (s.finance.merged && (s.finance.pools.tesla !== 0 || s.finance.pools.spacex !== 0)) throw new InvariantError('合并后 Tesla/SpaceX 现金池应为 0');
 
+  // 6. 投资额度、市值、增发压力、关联交易
+  const bd = s.finance.budget;
+  for (const l of CAPEX_LINES) nonNeg(`投资线 ${l} 的额度`, bd.bucket[l]);
+  nonNeg('共享额度', bd.shared);
+  for (const e of ENTITY_IDS) {
+    const en = s.finance.entities[e];
+    nonNeg(`${e} 市值`, en.marketCapUsd);
+    if (!(en.overhang >= EQUITY_OVERHANG_FLOOR && en.overhang <= 1)) throw new InvariantError(`${e} 增发压力系数 = ${en.overhang}`);
+    if (!(en.dilution >= 0 && en.dilution < 1)) throw new InvariantError(`${e} 累计稀释 = ${en.dilution}`);
+  }
+  const rp = s.finance.relatedParty;
+  nonNeg('关联交易年度累计', rp.yearUsd); nonNeg('关联交易已罚的超额', rp.finedExcessUsd);
+  if (rp.finedExcessUsd > Math.max(0, rp.yearUsd - RELATED_PARTY_LIMIT_USD_PER_YEAR) * (1 + REL_TOL) + 1e-6) {
+    throw new InvariantError(`关联交易已罚的超额 ${rp.finedExcessUsd} 多于实际超额（年度累计 ${rp.yearUsd}）`);
+  }
+
   // 1 + 2. 地面
   for (const x of s.ground.sites) {
     nonNeg(`机房 ${x.id} 芯片`, x.chipW); nonNeg(`机房 ${x.id} 电网`, x.gridW); nonNeg(`机房 ${x.id} 自建电源`, x.selfPowerW);
+    nonNeg(`机房 ${x.id} 待接通的自建电源`, x.pendingSelfPowerW); nonNeg(`机房 ${x.id} 排队中的并网`, x.queuedGridW);
+    if (x.chipW > x.capacityW * (1 + REL_TOL) + 1e-6) throw new InvariantError(`机房 ${x.id} 芯片 ${x.chipW} 超过设计功率 ${x.capacityW}`);
     const cap = Math.min(x.gridW + x.selfPowerW, x.chipW);
     if (siteEffectiveW(x) > cap * (1 + REL_TOL)) throw new InvariantError(`机房 ${x.id} 有效功率超过 min(供电, 芯片)`);
   }
@@ -69,6 +95,32 @@ export function checkInvariants(s: GameState): void {
     throw new InvariantError(`入轨质量 ${L.deliveredKg.orbitalCompute} ≠ 在轨 ${massSum} + 移除 ${s.orbital.cumRemovedKg}`);
   }
   nonNeg('芯片库存', s.chips.inventoryW);
+  const rs = s.chips.reserved;
+  nonNeg('芯片预留（地面）', rs.ground); nonNeg('芯片预留（在轨）', rs.orbital);
+  if (rs.ground + rs.orbital > s.chips.inventoryW * (1 + REL_TOL) + 1e-6) throw new InvariantError(`芯片预留 ${rs.ground + rs.orbital} 超过库存 ${s.chips.inventoryW}`);
+  nonNeg('等装星的芯片', s.orbital.stagedChipW);
+  for (const m of s.orbital.manifest) nonNeg('待发射卫星数', m.count);
+  const sh = s.launch.starship;
+  if (!(sh.pads >= 1)) throw new InvariantError(`发射台数 = ${sh.pads}`);
+  nonNeg('飞船复飞纪录', sh.maxShipReflights); nonNeg('在轨加注次数', sh.refuelsDone);
+  const sl = s.companies.starlink;
+  nonNeg('Starlink 用户', sl.subscribers); nonNeg('Starlink 卫星', sl.satellites); nonNeg('Starlink V3', sl.v3Satellites);
+  if (!(sl.arpuUsdPerMonth > 0) || !Number.isFinite(sl.arpuUsdPerMonth)) throw new InvariantError(`Starlink 每户月均收入 = ${sl.arpuUsdPerMonth}`);
+
+  // 6. 算力三分
+  const cm = s.compute.metrics;
+  nonNeg('算力合计', cm.totalW); nonNeg('合同出租', cm.leasedW); nonNeg('现货出租', cm.spotW); nonNeg('服务算力', cm.serveW); nonNeg('训练算力', cm.trainW);
+  if (!near(cm.leasedW + cm.spotW + cm.serveW + cm.trainW, cm.totalW)) {
+    throw new InvariantError(`算力分配不守恒：出租 ${cm.leasedW} + 现货 ${cm.spotW} + 服务 ${cm.serveW} + 训练 ${cm.trainW} ≠ 合计 ${cm.totalW}`);
+  }
+
+  // 7. 世界层与玩家 Grok 的状态量有限
+  const w = s.world.state;
+  finite('世界层 lnC', w.lnC); finite('世界层 lnP', w.lnP); finite('世界层 eff', w.eff); finite('世界层 lnQ', w.lnQ);
+  finite('世界层 lnLh', w.lnLh); finite('世界层 lnY', w.lnY);
+  const gk = s.grok;
+  finite('Grok G', gk.G); finite('Grok 已发布 G', gk.Grel); finite('Grok lnSp', gk.lnSp); finite('Grok lnQp', gk.lnQp);
+  nonNeg('Grok 训练算力（平滑）', gk.trainFlopsSmooth);
 
   // 4. 市场
   const sv = s.compute.serve;

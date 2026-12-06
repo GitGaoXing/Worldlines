@@ -438,6 +438,17 @@ const spacex = {
   starlinkOperating: {
     value: 9278, unit: 'count', label: 'Starlink 在运行卫星', asOf: '2026-12', source: 'https://planet4589.org/space/con/star/stats.html',
   },
+  starshipStarlinkV3FullLoad: {
+    value: 60, unit: 'count', label: '满载的 Starship 一次带的 Starlink V3 数', asOf: '2026-09-28',
+    source: 'https://www.lightreading.com/satellite/starship-reaches-orbit-releases-26-high-capacity-v3-starlink-satellites',
+    note: 'M2 补。媒体转述 SpaceX 的说法（最多 60 颗）；首次入轨部署那次带了 26 颗，不是满载。没打开 SpaceX 原文', verified: false,
+  },
+  starlinkV3CapacityVsV2: {
+    value: 10, unit: 'ratio', label: 'Starlink V3 单颗下行容量相对 V2 的倍数', asOf: '2026-09-28',
+    source: 'https://www.lightreading.com/satellite/starship-reaches-orbit-releases-26-high-capacity-v3-starlink-satellites',
+    real: 'V3 下行约 1 Tbit/s，约为 V2 的 10 倍；上行约 160 Gbit/s，约 22 倍',
+    note: 'M2 补。媒体转述 SpaceX 的说法，没打开 SpaceX 原文；游戏把一颗 V3 折成这么多颗存量卫星的容量', verified: false,
+  },
 
   // —— 算力 ——
   computePower: {
@@ -812,6 +823,11 @@ const world = {
   dataCenterTcoPerWattYear: {
     value: 8.5, unit: 'USD/W/yr', label: '数据中心的年化总成本（每瓦 IT 功率）', asOf: '2026', source: EPOCH_DC_COST,
     real: '1 GW 的年化总成本约 85 亿美元：服务器约 60%，设施 16%，网络 14%，能源 7%', note: '推算值：85 亿美元 ÷ 1 GW；用作算力现货租金的成本底',
+  },
+  dataCenterEnergyCostPerWattYear: {
+    value: 0.594, unit: 'USD/W/yr', label: '数据中心的年电费（每瓦 IT 功率）', asOf: '2026-05-14', source: EPOCH_DC_COST,
+    real: '1 GW 的年化总成本 85.14 亿美元里，能源约 5.94 亿美元/年，占 7.0%',
+    note: 'M2 补。推算值：5.94 亿美元 ÷ 1 GW；2026-12-05 打开原页面核对过。用来给开局之后新增的地面机房记电费', verified: true,
   },
   gasPlantCostPerWatt: {
     value: 1.6, unit: 'USD/W', label: '燃气电厂造价（区间中点）', asOf: '2026-04',

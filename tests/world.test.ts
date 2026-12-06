@@ -4,7 +4,8 @@ import { createRng, restoreRng } from '../src/sim/rng';
 import { AI_CAPEX_USD_PER_W, CATS, DT, MEDIAN, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
 import { START } from '../src/data/start2027';
 import {
-  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
+  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, researchLaborMultiplier, runWorldLine, stepWorld, stepWorldInPlace,
+  worldLineEnded,
   type WorldState,
 } from '../src/sim/world';
 
@@ -231,5 +232,36 @@ describe('v1 changes', () => {
     const q = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3, nu: 5 });
     const sq = initWorld(q);
     expect(observeWorld(sq, q, { frontierG: 2.5 }).researchSpeedup).toBeCloseTo(6, 12);
+  });
+});
+
+describe('researchLaborMultiplier（游戏层给玩家的 Grok 用）', () => {
+  it('与 deriveWorld 算出的 m_L 逐周一致（中位数和抽样世界线，跨过 G_AR 前后）', () => {
+    const lines: WorldParams[] = [sampleParams(createRng(1), MEDIAN), ...SEEDS.map((seed) => sampleParams(createRng(seed)))];
+    for (const p of lines) {
+      const st = initWorld(p);
+      const d = createDerived();
+      let crossed = false;
+      for (let k = 0; k < 52 * 12 && !worldLineEnded(st); k++) {
+        deriveWorld(st, p, undefined, {}, d);
+        const m = researchLaborMultiplier(p, d.G, st.lnLh);
+        expect(Number.isFinite(m)).toBe(true);
+        expect(m / d.mL).toBeCloseTo(1, 12);
+        if (d.G >= p.G_AR) crossed = true;
+        stepWorldInPlace(st, p);
+      }
+      expect(crossed).toBe(true);
+    }
+  });
+  it('随能力等级单调不减，起点不低于 1 / (1 − aR0)', () => {
+    const p: WorldParams = sampleParams(createRng(1), MEDIAN);
+    const st = initWorld(p);
+    let prev = 0;
+    for (let G = 0; G <= p.G_AR + 3; G += 0.05) {
+      const m = researchLaborMultiplier(p, G, st.lnLh);
+      expect(m).toBeGreaterThanOrEqual(prev);
+      prev = m;
+    }
+    expect(researchLaborMultiplier(p, 0, st.lnLh)).toBeGreaterThanOrEqual(1 / (1 - p.aR0) - 1e-12);
   });
 });

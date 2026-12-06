@@ -10,16 +10,26 @@
 //   merger → companies，board → economy，leaseExpiry → compute，launchAnomaly → launch，
 //   projectMilestone → projects，modelRelease → research。
 //
-// 【M2 应有的行为】（实现者：events 包）stepEvents 每天检查排程：
-// - 季度董事会（BOARD_INTERVAL_DAYS）：开 'board' 决策（选项由 economy 定义的资本分配预设）。
-// - 租约到期前 LEASE_DECISION_LEAD_DAYS：开 'leaseExpiry'（续约 / 涨价 / 收回自用；compute 处理）。
-// - 世界线事件：投资寒冬（params.winter / winterStart / winterLen）、监管减速（world.state.govUntil）在开始时记日志，
-//   M2 的效果（融资变贵、租金下跌）通过本模块导出的纯查询 isWinter(s) 等给 economy、compute 读。
-// - 模型发布（MODEL_RELEASE_INTERVAL_DAYS，用 'events' 随机流抖动）：开 'modelRelease'。
+// 【M2 的行为】stepEvents 每天检查排程（tick 顺序 1，在 companies 之前）：
+// - 季度董事会：第一次在 BOARD_INTERVAL_DAYS（第二季度第一天），之后每 BOARD_INTERVAL_DAYS 天一次，
+//   开 'board' 决策（草稿 economy.makeBoardDecision）。开局的资本计划已经定好，所以第 0 天不开。
+// - 租约到期前 LEASE_DECISION_LEAD_DAYS：每份活跃租约开一次 'leaseExpiry'（草稿 compute.makeLeaseExpiryDecision）。
+//   announced 里记 'lease:<id>' 防重复。
+// - 模型发布：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± MODEL_RELEASE_JITTER)，用 'events' 流抖动；
+//   开 'modelRelease'（草稿 research.makeModelReleaseDecision）。
+// - 世界线事件只记日志：世界层里程碑（world.state.ms 里新出现的键，只在世界层步进后的那一天检查；开局已有的键静默登记），
+//   投资寒冬的开始与结束（isWinter 的跳变），监管减速的开始与结束（world.state.govUntil）。日志不透露隐藏参数（寒冬时长、
+//   监管减速的结束日）。M2 的效果（融资变贵、估值打折、租金下跌）通过纯查询 isWinter(s) 给 economy、compute 读。
+// - announced 防重复：'winter'、'winterEnd'、'gov'、'govEnd'、'ms:<键>'、'lease:<id>'。寒冬、监管减速在一条世界线上至多一次。
 // - 目标密度：基础流速下每 1–2 分钟一个决策（DECISION_DENSITY_MINUTES）。
 // 发射异常（launch）、项目节点（projects）由各自模块在发生时调用 openDecision。
 
-import { EVENT_LOG_CAP } from '../data/balance';
+import { BOARD_INTERVAL_DAYS, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER } from '../data/balance';
+import { makeBoardDecision } from './economy';
+import { makeLeaseExpiryDecision } from './compute';
+import { makeModelReleaseDecision } from './research';
+import { uniform } from './random';
+import type { MilestoneKey } from './world';
 import type { GameState, InitContext } from './state';
 
 export type DecisionKind = 'merger' | 'board' | 'leaseExpiry' | 'launchAnomaly' | 'projectMilestone' | 'modelRelease';
@@ -51,6 +61,8 @@ export type DecisionDraft = Omit<Decision, 'id' | 'openedDay'>;
 export type LogTone = 'good' | 'bad' | 'info';
 
 export interface LogEntry {
+  /** 顺序号：从 1 起，每记一条加一（同一天、同一句话的两条日志也不同；界面用它认新日志）。 */
+  seq: number;
   day: number;
   /** 来源模块或事件类型，例如 'project'、'launch'、'decision'、'phase'、'world'。 */
   kind: string;
@@ -63,6 +75,8 @@ export interface EventsState {
   queue: Decision[];
   /** 最近的日志，最旧的在前，最多 EVENT_LOG_CAP 条。 */
   log: LogEntry[];
+  /** 下一条日志的顺序号。 */
+  nextLogSeq: number;
   nextDecisionId: number;
   /** 下一次季度董事会的日子。 */
   nextBoardDay: number;
@@ -73,7 +87,7 @@ export interface EventsState {
 }
 
 export function initEvents(_ctx: InitContext): EventsState {
-  return { pending: null, queue: [], log: [], nextDecisionId: 1, nextBoardDay: -1, nextModelReleaseDay: -1, announced: [] };
+  return { pending: null, queue: [], log: [], nextLogSeq: 1, nextDecisionId: 1, nextBoardDay: -1, nextModelReleaseDay: -1, announced: [] };
 }
 
 // ============================================================================
@@ -99,7 +113,7 @@ export function closePending(s: GameState): void {
 /** 记一条日志（超过上限丢掉最旧的）。 */
 export function logEvent(s: GameState, kind: string, text: string, tone: LogTone = 'info'): void {
   const log = s.events.log;
-  log.push({ day: s.day, kind, text, tone });
+  log.push({ seq: s.events.nextLogSeq++, day: s.day, kind, text, tone });
   if (log.length > EVENT_LOG_CAP) log.splice(0, log.length - EVENT_LOG_CAP);
 }
 
@@ -118,7 +132,111 @@ export function isWinter(s: GameState): boolean {
 // 每日步进
 // ============================================================================
 
-/** 【STUB】每日事件排程（tick 顺序 1）。M2 应做的见文件头。现在什么都不做。 */
-export function stepEvents(_s: GameState): void {
-  // 实现者：董事会、租约到期、世界线事件、模型发布。
+/** 世界层里程碑的中文说明（日志用）。快照键（G2028、capShare 等）不记；C0 与 ROUTINE50 是同一个条件，只记后者。 */
+export const MILESTONE_LABELS: Readonly<Partial<Record<MilestoneKey, string>>> = {
+  AR: '前沿 AI 实现研发自动化：AI 开始主导 AI 研究',
+  AGI: '前沿 AI 达到通用人工智能',
+  ROB: 'AI 能力跨过通用机器人门槛',
+  ASI: '前沿 AI 达到超级智能',
+  ROUTINE50: '远程常规认知工作过半由 AI 完成',
+  COG50: '认知类工作过半由 AI 完成',
+  COG90: '认知类工作九成由 AI 完成',
+  PHYS50: '体力类工作过半由机器完成',
+  GWP10: '世界产出年增速超过 10%',
+  GWP30: '世界产出年增速超过 30%',
+  ROBOT1B: '全球通用机器人存量达到 10 亿台',
+  P1TW: '全球 AI 用电达到 1 TW',
+  PEARTH: 'AI 用电触及地球可用电力的上限',
+  K1: '太空功率达到卡尔达舍夫 1 级',
+  K2: '太空功率达到卡尔达舍夫 2 级',
+  C1: '远程长程认知工作过半已被 AI 取代',
+  C2: '现场与关系型工作过半已被 AI 取代',
+  C3: '持证问责型工作过半已被 AI 取代',
+  C4: '结构化体力工作过半已被机器取代',
+  C5: '非结构化体力工作过半已被机器取代',
+};
+
+const MILESTONE_KEYS = Object.keys(MILESTONE_LABELS) as MilestoneKey[];
+
+/** announced 里是否有 prefix + id（不拼字符串，热路径不分配）。 */
+function hasAnnounced(ev: EventsState, prefix: string, id: string): boolean {
+  const a = ev.announced, n = prefix.length + id.length;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    if (x.length === n && x.startsWith(prefix) && x.endsWith(id)) return true;
+  }
+  return false;
+}
+
+function hasKey(ev: EventsState, key: string): boolean {
+  const a = ev.announced;
+  for (let i = 0; i < a.length; i++) if (a[i] === key) return true;
+  return false;
+}
+
+/** 下一次模型发布距今的天数（'events' 流抖动）。 */
+function nextModelReleaseGap(s: GameState): number {
+  const u = uniform(s.rng, 'events');
+  return Math.max(1, Math.round(MODEL_RELEASE_INTERVAL_DAYS * (1 - MODEL_RELEASE_JITTER + 2 * MODEL_RELEASE_JITTER * u)));
+}
+
+function checkWorldMilestones(s: GameState, silent: boolean): void {
+  const ms = s.world.state.ms, ev = s.events;
+  for (let i = 0; i < MILESTONE_KEYS.length; i++) {
+    const k = MILESTONE_KEYS[i];
+    if (ms[k] === undefined || hasAnnounced(ev, 'ms:', k)) continue;
+    ev.announced.push('ms:' + k);
+    if (!silent) logEvent(s, 'world', `世界里程碑：${MILESTONE_LABELS[k]}`, 'info');
+  }
+}
+
+function checkWorldEvents(s: GameState): void {
+  const ev = s.events;
+  const w = isWinter(s);
+  if (w && !hasKey(ev, 'winter')) {
+    ev.announced.push('winter');
+    logEvent(s, 'world', '投资寒冬开始：资本市场转冷，估值打折、增发折价和发债利率上升，算力租金下跌', 'bad');
+  } else if (!w && hasKey(ev, 'winter') && !hasKey(ev, 'winterEnd')) {
+    ev.announced.push('winterEnd');
+    logEvent(s, 'world', '投资寒冬结束：融资环境恢复正常', 'good');
+  }
+  const gu = s.world.state.govUntil, t = s.world.reading.t;
+  if (gu !== null && t < gu && !hasKey(ev, 'gov')) {
+    ev.announced.push('gov');
+    logEvent(s, 'world', '监管减速：各国收紧前沿 AI 的训练与部署审批，前沿进展放慢', 'bad');
+  } else if (gu !== null && t >= gu && hasKey(ev, 'gov') && !hasKey(ev, 'govEnd')) {
+    ev.announced.push('govEnd');
+    logEvent(s, 'world', '监管减速结束：前沿 AI 的审批恢复正常节奏', 'info');
+  }
+}
+
+/** 每日事件排程（tick 顺序 1）。见文件头。 */
+export function stepEvents(s: GameState): void {
+  const ev = s.events;
+  // 排程初始化（第一次调用）：开局已有的里程碑静默登记。
+  if (ev.nextBoardDay < 0) ev.nextBoardDay = s.day + BOARD_INTERVAL_DAYS;
+  if (ev.nextModelReleaseDay < 0) ev.nextModelReleaseDay = s.day + nextModelReleaseGap(s);
+  if (s.day === 0) checkWorldMilestones(s, true);
+
+  // 季度董事会
+  if (s.day >= ev.nextBoardDay) {
+    while (ev.nextBoardDay <= s.day) ev.nextBoardDay += BOARD_INTERVAL_DAYS;
+    openDecision(s, makeBoardDecision(s));
+  }
+  // 租约到期
+  const leases = s.compute.leases;
+  for (let i = 0; i < leases.length; i++) {
+    const l = leases[i];
+    if (l.status !== 'active' || s.day < l.endDay - LEASE_DECISION_LEAD_DAYS || hasAnnounced(ev, 'lease:', l.id)) continue;
+    ev.announced.push('lease:' + l.id);
+    openDecision(s, makeLeaseExpiryDecision(s, l));
+  }
+  // 模型发布
+  if (s.day >= ev.nextModelReleaseDay) {
+    ev.nextModelReleaseDay = s.day + nextModelReleaseGap(s);
+    openDecision(s, makeModelReleaseDecision(s));
+  }
+  // 世界线事件（世界层每 7 天走一步；步进后的第一天检查里程碑）
+  if (s.day > 0 && s.day % DAYS_PER_WEEK === 0) checkWorldMilestones(s, false);
+  checkWorldEvents(s);
 }

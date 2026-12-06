@@ -1,4 +1,4 @@
-/* pages.css — 报告页、样例页、游戏框架。 */
+/* pages.css — 报告页、样例页。游戏界面的样式在 game.css。 */
 
 /* ---- 报告 */
 .report__header { display: grid; gap: var(--sp-3); padding: var(--sp-2) var(--sp-1) 0; }
@@ -48,52 +48,7 @@
 .swatches__var { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-2); }
 .type-specimen { display: grid; gap: var(--sp-2); }
 
-/* ---- 游戏框架：状态栏 / 场景 + 面板 / 底栏 */
-.app--game { height: 100dvh; min-height: 0; }
-.app--game .app__main { display: flex; min-height: 0; }
-.game {
-  flex: 1; min-height: 0;
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
-  width: 100%; max-width: var(--col-max); margin: 0 auto;
-}
-.game__status {
-  padding: var(--sp-2) max(var(--sp-3), var(--safe-right)) var(--sp-2) max(var(--sp-3), var(--safe-left));
-  border-bottom: 1px solid var(--border); background: var(--surface-1);
-  display: grid; gap: var(--sp-2);
-}
-.game__status-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-.game__date { display: grid; line-height: 1.25; min-width: 0; }
-.game__date-main { font-size: var(--fs-md); font-weight: var(--fw-bold); white-space: nowrap; }
-.game__date-sub { font-size: var(--fs-xs); color: var(--text-2); }
-.game__metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px var(--sp-2); }
-@media (min-width: 600px) { .game__metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
-.game__metric { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; min-width: 0; padding: 2px 0; }
-.game__metric dt { font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.game__metric dd { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-3); }
-
-.game__main { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-rows: auto 1fr; }
-.game__scene {
-  position: relative; min-height: 180px; height: 34dvh; max-height: 340px;
-  display: grid; place-items: center; overflow: hidden;
-  background:
-    radial-gradient(ellipse at 50% 55%, color-mix(in oklab, var(--accent) 10%, transparent), transparent 65%),
-    var(--bg);
-  border-bottom: 1px solid var(--border);
-}
-.game__scene-art { width: min(86%, 420px); height: auto; }
-.game__scene-art .orbit { fill: none; stroke: var(--border-strong); stroke-width: 0.6; stroke-dasharray: 2 2; }
-.game__scene-art .planet { fill: color-mix(in oklab, var(--accent) 45%, var(--surface-2)); stroke: var(--accent); stroke-width: 0.6; }
-.game__scene-note {
-  position: absolute; left: var(--sp-3); right: var(--sp-3); bottom: var(--sp-2);
-  font-size: var(--fs-xs); color: var(--text-2); text-align: center;
-}
-.game__panel { padding: var(--sp-4) max(var(--sp-4), var(--safe-right)) var(--sp-5) max(var(--sp-4), var(--safe-left)); display: grid; gap: var(--sp-3); align-content: start; }
-.game__panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-.game__panel-title { font-size: var(--fs-lg); font-weight: var(--fw-bold); }
-.game__tabbar {
-  border-top: 1px solid var(--border); background: var(--surface-1);
-  padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
-}
+/* ---- 游戏框架：见 game.css */
 
 /* ---- 实时推演 */
 .subhead { font-size: var(--fs-md); font-weight: var(--fw-bold); margin-top: var(--sp-2); }

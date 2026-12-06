@@ -1,0 +1,100 @@
+// StatusBar.tsx — 顶部状态栏：日期与阶段、流速控制、菜单按钮；两行关键数；阶段门槛的可折叠进度。
+// 数据只来自 selectStatusBar / selectPhase；格式化在 format.ts 与 units.ts。
+
+import { SegmentedControl } from '../components/Segmented';
+import { ProgressBar } from '../components/Basics';
+import { selectPhase, selectStatusBar } from '../../sim/selectors';
+import { formatKardashev, formatPower, formatFlops, formatUsd } from '../format';
+import { formatCredibility, formatDaysLeft, formatGrokGap, formatProgressPair } from './units';
+import { gameStore, useGame, useGameMeta } from './session';
+import type { Speed } from './store';
+
+const SPEED_OPTIONS: { value: string; label: string }[] = [
+  { value: '0', label: '暂停' }, { value: '1', label: '×1' }, { value: '4', label: '×4' }, { value: '16', label: '×16' },
+];
+
+const PHASE_NUMERALS = ['', '一', '二', '三', '四', '五', '六'];
+
+export function phaseName(n: number): string {
+  return `阶段${PHASE_NUMERALS[n] ?? n}`;
+}
+
+export function StatusBar({ onMenu }: { onMenu: () => void }) {
+  const bar = useGame(selectStatusBar);
+  const meta = useGameMeta();
+  if (!bar) return null;
+  const blocked = bar.blockedByDecision;
+  const nc = bar.nearestCommitment;
+  const sub = blocked ? '等你拍板 · 时间已停' : meta.speed === 0 ? `${phaseName(bar.phase)} · ${bar.phaseLabel} · 已暂停` : `${phaseName(bar.phase)} · ${bar.phaseLabel}`;
+
+  return (
+    <div class="hud">
+      <div class="hud__row">
+        <div class="hud__date">
+          <span class="hud__date-main num">{bar.dateText}</span>
+          <span class={`hud__date-sub${blocked ? ' is-blocked' : ''}`} aria-live="polite">{sub}</span>
+        </div>
+        <SegmentedControl
+          size="sm" label="时间流速" value={String(meta.speed)} disabled={blocked || meta.fault !== null}
+          onChange={(v) => gameStore.setSpeed(Number(v) as Speed)}
+          options={SPEED_OPTIONS}
+        />
+        <button type="button" class="icon-btn hud__menu" aria-label="菜单：存档与读档" onClick={onMenu}>
+          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      {meta.fault && <p class="action-error" role="alert">{meta.fault}</p>}
+      <dl class="hud__metrics">
+        <div class="hud__metric"><dt>现金</dt><dd class="num">{formatUsd(bar.cashUsd)}</dd></div>
+        <div class="hud__metric"><dt>信誉</dt><dd class="num">{formatCredibility(bar.credibility)}</dd></div>
+        <div class="hud__metric" title={formatFlops(bar.computeFlops)}>
+          <dt>算力</dt><dd class="num">{formatPower(bar.computeW)}<span class="sr-only">，{formatFlops(bar.computeFlops)}</span></dd>
+        </div>
+        <div class="hud__metric"><dt>K 指数</dt><dd class="num">{formatKardashev(bar.kardashev)}</dd></div>
+      </dl>
+      <dl class="hud__metrics hud__metrics--3">
+        <div class="hud__metric"><dt>Grok 对前沿</dt><dd class="num">{formatGrokGap(bar.grokGapOOM, bar.grokGapMonths)}</dd></div>
+        <div class="hud__metric">
+          <dt>{nc ? `最近承诺 · ${formatDaysLeft(nc.daysLeft)}` : '最近承诺'}</dt>
+          <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : '没有'}</dd>
+        </div>
+        <div class={`hud__metric${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
+          <dt>{bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : '最紧一环'}</dt>
+          <dd>{bar.bottleneck.label}</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+export function PhaseProgress() {
+  const p = useGame(selectPhase);
+  if (!p || p.thresholds.length === 0) return null;
+  const done = p.thresholds.filter((t) => t.done).length;
+  return (
+    <details class="phase-progress">
+      <summary class="phase-progress__summary">
+        <span>{phaseName(p.current)}门槛</span>
+        <span class="phase-progress__count num">{done} / {p.thresholds.length} 达成</span>
+        <span class="phase-progress__mini" aria-hidden="true">
+          {p.thresholds.map((t) => <span class="phase-progress__pip" style={{ '--fill': `${Math.min(1, t.target > 0 ? t.value / t.target : 0) * 100}%` }} />)}
+        </span>
+        <svg class="disclosure__chevron" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </summary>
+      <div class="phase-progress__body">
+        {p.thresholds.map((t) => (
+          <ProgressBar
+            label={t.done ? `${t.label}（已达成）` : t.label}
+            value={t.target > 0 ? t.value / t.target : 0}
+            valueText={formatProgressPair(t.value, t.target, t.unit)}
+          />
+        ))}
+      </div>
+    </details>
+  );
+}

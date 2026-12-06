@@ -428,6 +428,63 @@ export const HISTORY = {
     ],
   },
 
+  starlinkArpu: {
+    key: 'starlinkArpu',
+    label: 'Starlink 每户月均收入',
+    unit: 'USD/month',
+    definition: 'Starlink 消费者业务每条活跃线路的月均收入（公司口径 ARPU）。游戏用它和订户数拟合「规模越大、每户收入越低」的弹性。',
+    points: [
+      {
+        t: 2024.0,
+        value: 99,
+        asOf: '2023-12',
+        source: 'https://en.wikipedia.org/wiki/Starlink',
+        quality: 'secondary',
+        note: 'Wikipedia 订户表转引公司口径；同一行的订户数 230 万。',
+      },
+      {
+        t: 2025.0,
+        value: 91,
+        asOf: '2024-12',
+        source: 'https://en.wikipedia.org/wiki/Starlink',
+        quality: 'secondary',
+        note: 'Wikipedia 订户表转引公司口径；同一行的订户数 440 万。',
+      },
+      {
+        t: 2025.25,
+        value: 86,
+        asOf: '2025-03',
+        source: 'https://en.wikipedia.org/wiki/Starlink',
+        quality: 'secondary',
+        note: 'Wikipedia 订户表转引公司口径；同一行的订户数 500 万。',
+      },
+      {
+        t: 2026.0,
+        value: 81,
+        asOf: '2025-12',
+        source: 'https://en.wikipedia.org/wiki/Starlink',
+        quality: 'secondary',
+        note: 'Wikipedia 订户表转引公司口径；同一行的订户数 890 万。',
+      },
+      {
+        t: 2026.25,
+        value: 66,
+        asOf: '2026-03',
+        source: 'https://en.wikipedia.org/wiki/Starlink',
+        quality: 'secondary',
+        note: 'Wikipedia 订户表转引公司口径；同一行的订户数 1,030 万。',
+      },
+      {
+        t: 2026.75,
+        value: 69,
+        asOf: '2026-09-30',
+        source: 'https://s21.q4cdn.com/184289198/files/content_files/SpaceX-Third-Quarter-2026-Webcast-Transcript.pdf',
+        quality: 'secondary',
+        note: '与 START 的起点值一致（69 美元）；2026 年 5 月全线涨价 5–10 美元，所以比 3 月的 66 美元高。SEC 10-Q 里读到的章节没找到这个数。',
+      },
+    ],
+  },
+
   aiCapex: {
     key: 'aiCapex',
     label: '全球 AI 资本开支',

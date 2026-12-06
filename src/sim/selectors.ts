@@ -7,7 +7,7 @@
 import { formatGameDate, dayToYear } from './calendar';
 import { analyzeBottleneck, type BottleneckAnalysis } from './bottleneck';
 import { playerComputeFlops, playerComputeW, playerKardashev, playerPowerW } from './derived';
-import { cashOf, debtRate, operatingNet, totalCash, COST_LINES, REVENUE_LINES, type CapitalAllocation, type FlowBook, type FlowLine } from './economy';
+import { cashOf, entityDebtRate, operatingNet, totalCash, COST_LINES, REVENUE_LINES, type CapitalAllocation, type FlowBook, type FlowLine } from './economy';
 import { ENTITY_IDS, ENTITY_LABELS, UNIT_ENTITY, UNIT_IDS, UNIT_LABELS, type EntityId, type UnitId } from './ids';
 import { nearestCommitment, projectEtaInterval, publicProgress, type ProjectStatus } from './projects';
 import { gapMonths, gapOOM } from './research';
@@ -122,7 +122,7 @@ export interface EntityFinanceView {
   cashUsd: number;
   marketCapUsd: number;
   debtUsd: number;
-  /** 当前信誉下的发债年利率。 */
+  /** 这个实体现在发债的年利率（信誉、杠杆和寒冬利差都算进去）。 */
   debtRate: number;
 }
 
@@ -205,7 +205,7 @@ export function selectCompanyTab(s: GameState): CompanyTabView {
     operatingNetPrevMonth: operatingNet(f.books.prevMonth),
     entities: ENTITY_IDS.map((e) => ({
       entity: e, label: ENTITY_LABELS[e], cashUsd: cashOf(s, e), marketCapUsd: f.entities[e].marketCapUsd, debtUsd: f.entities[e].debtUsd,
-      debtRate: debtRate(s.projects.credibility),
+      debtRate: entityDebtRate(s, e),
     })),
     merged: f.merged,
     mergerStatus: MERGER_LABELS[s.companies.governance.merger.status],
@@ -325,6 +325,13 @@ export function selectBuildTab(s: GameState): BuildTabView {
 // ============================================================================
 // 决策、日志、历史、阶段
 // ============================================================================
+
+/** 这一局的固定信息（菜单用）：种子（同一个种子重开得到同一条世界线）与世界线模式。隐藏的世界线参数不在这里。 */
+export interface GameMetaView { seed: number; worldLine: GameState['options']['worldLine'] }
+
+export function selectMeta(s: GameState): GameMetaView {
+  return { seed: s.seed, worldLine: s.options.worldLine };
+}
 
 /** 待决决策（决策弹层）。 */
 export function selectPendingDecision(s: GameState): Decision | null {
