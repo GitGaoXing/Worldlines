@@ -59,7 +59,7 @@ const answerIncidentWith = (optionId: string): Policy => (s) => {
   return [{ type: 'answerDecision', decisionId: d.id, optionId: d.kind === 'alignmentIncident' ? optionId : d.defaultOptionId }];
 };
 
-/** 开放委托的三个常规业务域（“算力分配”还没开放）按“完全自主”委托：占 6 格，开局容量 4 格，无人看管 2 格。 */
+/** 开放委托的三个常规业务域（“算力分配”阶段一不开放）按“完全自主”委托：占 6 格，开局容量 4 格，无人看管 2 格。 */
 const OPEN_ROUTINE_DOMAINS: DelegationDomain[] = ['launchOps', 'production', 'buildout'];
 function overDelegated(seed = 3): GameState {
   const s = started(seed);
@@ -192,12 +192,12 @@ describe('监督占用', () => {
     for (const a of [0, 1, 2, 3]) expect(domainSlotsAt(s, 'launchOps', a)).toBe(DELEGATION_SLOTS_BY_AUTONOMY[a]);
   });
 
-  it('“算力分配”还没开放：委托被拒（中文原因），收回总是允许；旧存档里已经委托的照常占格，直到收回', () => {
+  it('“算力分配”阶段一关闭：委托被拒（中文原因“要到阶段二”），收回总是允许；旧存档里已经委托的照常占格，直到收回', () => {
     const s = started();
     unlock(s, 'dispatcher');
-    const reason = domainUnavailableReason('computeAlloc');
-    expect(reason).toContain('这部分玩法还没做完');
-    for (const d of DELEGATION_DOMAINS) if (d !== 'computeAlloc') expect(domainUnavailableReason(d), d).toBeNull();
+    const reason = domainUnavailableReason(s, 'computeAlloc');
+    expect(reason).toContain('要到阶段二');
+    for (const d of DELEGATION_DOMAINS) if (d !== 'computeAlloc') expect(domainUnavailableReason(s, d), d).toBeNull();
     for (const a of [1, 2, 3] as const) {
       expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: a })).toEqual({ ok: false, code: 'blocked', message: reason });
     }
@@ -208,6 +208,20 @@ describe('监督占用', () => {
     expect(domainSlots(s, 'computeAlloc')).toBe(DELEGATION_SLOTS_BY_AUTONOMY[2]);
     expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 0 }).ok).toBe(true);
     expect(domainSlots(s, 'computeAlloc')).toBe(0);
+  });
+
+  it('“算力分配”阶段二开放：五个域都可以委托，按档位占格；没研究出调度员时照样被拒', () => {
+    const s = started();
+    s.phase.current = 2;
+    s.phase.enteredDay[2] = s.day;
+    for (const d of DELEGATION_DOMAINS) expect(domainUnavailableReason(s, d), d).toBeNull();
+    expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 2 })).toEqual({ ok: false, code: 'blocked', message: '还没有研究“调度员”，不能把业务交给 Grok' });
+    unlock(s, 'dispatcher');
+    for (const a of [1, 2, 3] as const) {
+      expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: a }).ok).toBe(true);
+      expect(s.oversight.delegations.computeAlloc.autonomy).toBe(a);
+      expect(domainSlots(s, 'computeAlloc')).toBe(DELEGATION_SLOTS_BY_AUTONOMY[a]);
+    }
   });
 
   it('治理预算与容量互为反函数：capacityWithGovernance 与 oversightCapacity 同式；governanceBudgetForCapacity 按步长向上取整', () => {
@@ -405,8 +419,8 @@ describe('对齐事故', () => {
 });
 
 describe('整合', () => {
-  it('开放的四个域全部完全自主地委托给自动玩家：风险涨到阈值，出事，默认策略收回出事的域，全程不变量成立、可复现', () => {
-    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(d) === null);
+  it('阶段一开放的四个域全部完全自主地委托给自动玩家：风险涨到阈值，出事，默认策略收回出事的域，全程不变量成立、可复现', () => {
+    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(started(6), d) === null);
     expect(open).toEqual(['launchOps', 'production', 'buildout', 'autoResearch']);
     const run = (): GameState => {
       const s = started(6);

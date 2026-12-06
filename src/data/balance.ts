@@ -1189,7 +1189,40 @@ export const LUNAR_CARGO_FLIGHTS_PER_DELIVERY = 6;
 
 // ---- M4-F：算力分配与回传带宽（compute.ts；policy.ts 的 computeAlloc 规则）----
 // 归实现包 F（不是地基包）：回传带宽封顶可卖的在轨算力、开放“算力分配”业务域（调度方 R-7：阶段一不可委托、规则不生效）。
-// 放：BACKHAUL_BITS_PER_FLOP、SAT_LINK_BPS_BASE（设定值，待核：R-5、R-6）、TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR 等。
+// 回传带宽按 Starlink 网络算（orbital.backhaulCapacityBps），不按单星链路，所以没有 SAT_LINK_BPS_BASE（spec.linkBps 恒为 0）。
+
+/**
+ * 回传每 FLOP 算力要的比特数，bit/FLOP（FLOP 按游戏口径：芯片峰值，即 START chipEfficiencyH100 那套 FP16 稠密算力）。
+ * 设定值，待核：M4_DATA.json 第 6 项（推算，证据 D）。推理服务的流量 ≈ token：每 token 约 32–36 bit（英文 / 代码约 4–4.5 字符；
+ * 中文约 1.5 字 × 3 字节），每 token 约 2 × 激活参数 FLOP。折成每峰值 FLOP：DeepSeek-R1（激活 37B）在 B200 上 5,842 token/s/GPU
+ * （MLPerf Offline，第 6 项）× 36 bit ÷ B200 的 FP16 稠密峰值约 2.25e15 FLOP/s ≈ 0.9e-10；Llama-2-70B 在 H100 上约 3,000 token/s
+ * × 32 bit ÷ 9.9e14 ≈ 1.0e-10（第 6 项按“有效 FLOP”算是 4.9e-10，峰值利用率约两成）。区间约 1e-11（激活参数大一个量级的前沿模型）
+ * 到 1e-9（图像生成、多模态输入；设计占位的 1e-9 在这一头）。取 1e-10。
+ */
+export const BACKHAUL_BITS_PER_FLOP = 1e-10;
+/**
+ * Starlink 全网下行容量里分给在轨算力回传的份额（回传带宽 = 份额 × companies.starlinkCapacityBps × techEffect('starlinkCapacity')）。
+ * 设定值：网络主要卖给用户，回传只拿一小份（不从用户侧扣，见 compute.ts 文件头）。按上面的 bit/FLOP，1% 的份额在卖出的在轨算力
+ * 到百 GW 量级（阶段二末、阶段三）时才封顶；阶段二入口（网络约 2 Pbit/s）能卖约 2e23 FLOP/s，是当时在轨算力的约 50 倍。
+ */
+export const BACKHAUL_NETWORK_SHARE = 0.01;
+/**
+ * 训练的影子价，美元/(FLOP/s)/年，按开局芯片能效（START chipEfficiencyH100）计价。默认策略的 computeAlloc 规则（设计 5.8）用：
+ * v_train = 它 × (chipEfficiencyH100 / chips.flopsPerJ) × (1 + 落后前沿的量级)。按当代芯片每瓦算力折算，是因为出租、服务的每 FLOP
+ * 价格跟着芯片进步一路跌（阶段二八年跌两三个量级），不折算的常数影子价几年内就压过一切，默认策略会把算力全转训练。
+ * 设定值：与现货价同一量级（开局现货 = 8.5 × 1.75 / 1.4e12 ≈ 1.1e-11），取约三成：参考世界线种子 1 进入阶段二那天
+ * v_train / v_serve ≈ 0.47，默认策略的训练份额与 M2/M3 的一半衔接，入口前后算力收入不掉台阶。
+ */
+export const TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR = 3e-12;
+/** computeAlloc 规则：服务份额的下限（Grok 的产品一直开着；也让“每 FLOP/s 的服务收入”读数一直有值）。设定值。 */
+export const POLICY_COMPUTE_SERVE_MIN_SHARE = 0.1;
+/** computeAlloc 规则：三项份额里最大的变化超过它才改（不每周来回调）。设定值。 */
+export const POLICY_COMPUTE_ALLOC_HYSTERESIS = 0.05;
+/**
+ * computeAlloc 规则：现货与服务谁先填时，现在份额大的那一项的价值按这个倍数算（另一项要贵出这么多才换）。两者都按 FLOP 线性挣钱，
+ * 价值接近时不加这一条会每隔几周整块翻一次。设定值。
+ */
+export const POLICY_COMPUTE_ALLOC_SWITCH_MARGIN = 1.15;
 
 // ---- M4-G：门槛、流速、科技树解锁与离线（phases.ts、pacing.ts、tech.ts、data/tech.ts、save/offline.ts）----
 // 归实现包 G（科技树 phase ≥ 4 才锁定、阶段三节点的真效果、预研与可重复的工程迭代节点（调度方 R-8 的 C + D）、离线按阶段流速（R-12））。

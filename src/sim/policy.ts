@@ -20,15 +20,15 @@
 //  产线计划期缩到 POLICY_SAT_PLAN_YEARS_RICH，机房和发射台各多开 POLICY_RICH_EXTRA_CONCURRENT 个并行项目。
 //  “钱紧”看的是资金压力的利用率（各投资线想花的 / 日预算，economy.ts），不是 想花 / 花到。
 //
-// 【不做的事】不做公开承诺（项目节点只在关键项目上选“加急”）；不调算力三分（开局的服务 / 训练各半）；
+// 【不做的事】不做公开承诺（项目节点只在关键项目上选“加急”）；阶段一不调算力三分（开局的服务 / 训练各半；阶段二起见 computeAlloc）；
 // 不设经营单元目标；不做关联交易（合并前两家各花各的）。
 //
 // 【M3：按业务域拆分】日常操作（上面第 2–5 项）拆成几段，每段属于一个业务域（oversight.DELEGATION_DOMAINS）：
 //   launchOps    发射排程     launchPlan   第 2 项的发射计划
 //   production   生产配置     satellites   第 3 项的质量配比与年产目标；chipOrders 第 5 项的芯片订单与份额
 //   buildout     扩建立项     buildout     第 4 项的立项与资金档
-//   computeAlloc 算力分配     computeAlloc 返回空（M2 的策略不调算力三分，开局服务 / 训练各半）；所以这个域在 M3 不开放委托
-//                                          （oversight.domainUnavailableReason），按市场边际收入调三分留到 M4
+//   computeAlloc 算力分配     computeAlloc 阶段一返回空（开局服务 / 训练各半，这个域阶段一也不开放委托）；阶段二起按出租、服务、
+//                                          训练的边际价值调三分（M4-F，见该函数）
 //   autoResearch 自动研究     autoResearch 按当前瓶颈和阶段门槛排研究队列（至多发一个 setResearchQueue，见下）
 // ROUTINE 按 M2 默认策略原来的顺序列出这几段（发射计划 → 卫星 → 立项 → 芯片 → 算力分配 → 自动研究）。
 // - defaultPolicy = 决策回答 + 按 ROUTINE 顺序拼接各段的结果 + 融资 + 研究支出 + 监督（预算与自动研究的委托）。没有委托时，
@@ -74,6 +74,7 @@ import {
   POLICY_FORECAST_P_RANGE, POLICY_FORECAST_READINGS, POLICY_FORECAST_REF_YEARS, POLICY_GOVERNANCE_MAX_REVENUE_SHARE, POLICY_GOVERNANCE_USD_PER_YEAR,
   POLICY_RESEARCH_IDLE_SHARE, POLICY_RESEARCH_SPEND_HYSTERESIS, POLICY_RESEARCH_TIGHT_SHARE, POLICY_SAFETY_USD_PER_YEAR,
   TECH_QUEUE_MAX, WM_AR_SURGE_MULT,
+  POLICY_COMPUTE_ALLOC_HYSTERESIS, POLICY_COMPUTE_ALLOC_SWITCH_MARGIN, POLICY_COMPUTE_SERVE_MIN_SHARE,
 } from '../data/balance';
 import { MEDIAN, STEPS_PER_YEAR, T0, sampleParams, type WorldParams } from '../data/priors';
 import { TECH_NODES, type TechBonusKey, type TechEffectKey, type TechNodeDef } from '../data/tech';
@@ -81,7 +82,9 @@ import type { Action } from './actions';
 import { analyzeBottleneck, phaseWait, type PhaseWaitKey } from './bottleneck';
 import { dayToYear } from './calendar';
 import { purchaseCapacityWPerYear } from './chips';
-import { leaseRaiseTerms, spotBaseUsdPerWYear } from './compute';
+import {
+  activeLeasedW, leaseRaiseTerms, sellableW, serveUsdPerFlopsYear, spotBaseUsdPerWYear, spotUsdPerFlopsYear, trainShadowUsdPerFlopsYear,
+} from './compute';
 import {
   CAPEX_LINES, dailyBudgetFor, debtCapacity, entityDebtRate, equityRoom, governedPool, type CapitalAllocation,
 } from './economy';
@@ -498,12 +501,54 @@ function chipOrders(v: View, out: Action[]): void {
 }
 
 /**
- * 算力分配（computeAlloc）：发 setComputeAllocation。M3 什么都不发（M2 的默认策略不调算力三分，开局的服务 / 训练各半），
- * 所以这个域在 M3 不开放委托（oversight.domainUnavailableReason；委托了也只是占格）。按“服务的边际收入 vs 训练”调三分的规则
- * 留到 M4：加了会改阶段一的节奏。
+ * 算力分配（computeAlloc，M4-F；设计 5.8）：阶段二起按边际价值分 现货出租 / 服务 / 训练，发 setComputeAllocation。
+ * 阶段一什么都不发（调度方 R-7：阶段一的节奏基线不动，开局的服务 / 训练各半；这个域阶段一也不开放委托，见 oversight.domainUnavailableReason）。
+ * 三项的边际价值，美元/(FLOP/s)/年（都是公开读数，compute.ts）：
+ *   v_lease = 现货价（spotUsdPerFlopsYear），现货市场吃不下（rent.spotCapW）的部分为 0；
+ *   v_serve = 服务每 FLOP/s 的年收入（serveUsdPerFlopsYear），需求吃满（serve.marketCapPerYear）以后的部分为 0；
+ *   v_train = 训练的影子价（trainShadowUsdPerFlopsYear：TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × 芯片折算 × (1 + 落后前沿的量级)）；
+ *   回传带宽封顶（compute.sellableW）以外的部分，出租与服务的价值为 0。
+ * 训练的价值随投入递减：Grok 的能力随训练算力的对数涨（research.grokGFromInputs），训练拿 T 瓦时每瓦的边际价值 = v_train × 可分配 / T。
+ * 所以按价值从高到低填出租与服务：一项只填到它的价值仍高于训练的边际价值为止（累计卖出 ≤ 可分配 × (1 − v_train / v)），同时不超过
+ * 它的市场容量和剩下的回传余量；其余给训练。现货与服务谁先填时，现在份额大的那一项占 POLICY_COMPUTE_ALLOC_SWITCH_MARGIN 的优势
+ * （两者都线性挣钱，价值接近时不来回整块翻）。服务至少留 POLICY_COMPUTE_SERVE_MIN_SHARE（回传余量够的话）。出租与服务的份额按 1%
+ * 向下取整（请求卖出的不超过回传余量），训练拿余数。三项里最大的变化超过 POLICY_COMPUTE_ALLOC_HYSTERESIS 才改；现在的分法要卖的
+ * 超出了回传余量（余量缩了，或可分配的涨了）时不等滞回，马上改。
  */
-function computeAlloc(_v: View, _out: Action[]): void {
-  // M4 实现。
+function computeAlloc(v: View, out: Action[]): void {
+  const s = v.s;
+  if (s.phase.current < 2) return;
+  const c = s.compute, m = c.metrics, a = c.alloc;
+  const leased = Math.min(m.totalW, activeLeasedW(c)); // 合同功率（回传封顶砍掉的那部分也算，份额是按它之外的可分配算的）
+  const rest = m.totalW - leased;
+  if (!(rest > 0)) return;
+  const vTrain = trainShadowUsdPerFlopsYear(s);
+  const sv = c.serve;
+  const lease = { v: spotUsdPerFlopsYear(s), capW: c.rent.spotCapW, w: 0 };
+  // 需求吃满时的服务功率 = 现在的服务功率 × 需求 / 服务能力（服务能力与服务功率成正比）。
+  const serve = { v: serveUsdPerFlopsYear(s), capW: sv.capacityPerYear > 0 ? (m.serveW * sv.marketCapPerYear) / sv.capacityPerYear : 0, w: 0 };
+  const room = Math.max(0, sellableW(s) - leased);
+  const serveFirst = serve.v * (a.serve >= a.lease ? POLICY_COMPUTE_ALLOC_SWITCH_MARGIN : 1)
+    >= lease.v * (a.lease > a.serve ? POLICY_COMPUTE_ALLOC_SWITCH_MARGIN : 1);
+  let sold = 0;
+  for (const g of serveFirst ? [serve, lease] : [lease, serve]) {
+    if (!(g.v > vTrain)) continue;
+    let w = rest * (1 - vTrain / g.v) - sold;
+    if (w > g.capW) w = g.capW;
+    if (w > room - sold) w = room - sold;
+    if (w > 0) { g.w = w; sold += w; }
+  }
+  const minServe = Math.min(POLICY_COMPUTE_SERVE_MIN_SHARE * rest, Math.max(0, room - lease.w));
+  if (serve.w < minServe) serve.w = minServe;
+  const floorPct = (x: number): number => Math.floor(x * 100 + 1e-9) / 100; // 1e-9：只吸收浮点误差
+  const leaseShare = floorPct(lease.w / rest);
+  const serveShare = Math.min(1 - leaseShare, floorPct(serve.w / rest));
+  const trainShare = Math.max(0, Math.round((1 - leaseShare - serveShare) * 100) / 100);
+  const change = Math.max(Math.abs(leaseShare - a.lease), Math.abs(serveShare - a.serve), Math.abs(trainShare - a.train));
+  const overRoom = (a.lease + a.serve) * rest > room * (1 + 1e-9);
+  if (change > POLICY_COMPUTE_ALLOC_HYSTERESIS + 1e-9 || (overRoom && change > 1e-9)) { // 1e-9：份额是 1% 的整数倍，差正好 5% 不算超过
+    out.push({ type: 'setComputeAllocation', lease: leaseShare, serve: serveShare, train: trainShare });
+  }
 }
 
 /** 研究要缓解的需求。 */

@@ -222,13 +222,20 @@ describe('监管减速作用到 Grok 自己的研究', () => {
 });
 
 describe('监督面板的选择器跟上新机制', () => {
-  it('“算力分配”锁着并写明还没做完（解锁调度员以后也锁着），其余开放的域解锁后不锁', () => {
+  it('“算力分配”阶段一锁着并写明要到阶段二（解锁调度员以后也锁着），其余开放的域解锁后不锁；阶段二起解锁后也不锁', () => {
     const s = started();
     const closed = (x: GameState) => selectOversight(x).domains.find((d) => d.domain === 'computeAlloc')!;
-    expect(closed(s).lockedReason).toContain('这部分玩法还没做完');
+    expect(closed(s).lockedReason).toContain('要到阶段二');
     unlock(s, 'dispatcher', 'autoResearch');
-    expect(closed(s).lockedReason).toContain('这部分玩法还没做完');
+    expect(closed(s).lockedReason).toContain('要到阶段二');
     for (const d of selectOversight(s).domains) if (d.domain !== 'computeAlloc') expect(d.lockedReason, d.domain).toBeNull();
+    // 阶段二：开放；没研究出调度员时锁的原因换成“先研究调度员”
+    const p2 = started();
+    p2.phase.current = 2;
+    p2.phase.enteredDay[2] = p2.day;
+    expect(closed(p2).lockedReason).toContain('调度员');
+    unlock(p2, 'dispatcher', 'autoResearch');
+    for (const d of selectOversight(p2).domains) expect(d.lockedReason, d.domain).toBeNull();
   });
 
   it('自动研究：各档占格、预览与模拟层同一个函数；研究效果之前都是 1，越过以后档位越高越快，其余域没有研究效果', () => {

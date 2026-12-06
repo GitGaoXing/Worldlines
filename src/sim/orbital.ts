@@ -68,7 +68,7 @@
 // 【与芯片包（B）的接口】takeChips(s, 'orbital', w) 先扣 chips.grade.space（B 实现）。这里每次领芯片前记下 chips.grade.space，领到 got
 //   瓦后空间级部分 = min(领之前的空间级库存, got)，累计在 stagedSpaceChipW；造星时 spec.spaceGradeShare = stagedSpaceChipW / stagedChipW，
 //   备料按比例扣。本包的工作树里 grade.space 恒为 0。
-// 【不归 A】回传带宽（spec.linkBps、metrics.backhaulBps / sellableFlops 恒为 0，F 包接）；月面物料装配（K 包，用 addCohort(…, 'moon')）。
+// 【不归 A】回传带宽（F 包，见下）；月面物料装配（K 包，用 addCohort(…, 'moon')）。
 //
 // 【M4 实现包 K：月面物料上轨道装配（设计 6.2、6.3 的轨道一侧）】阶段 < 3 什么都不做（逐位不变）。阶段三起：
 // - 物料仓 depot：每天把 lunar.today.toOrbitKg（kg，三类，已扣投射损失）收进 panelKg / radiatorKg / structureKg。
@@ -88,8 +88,14 @@
 //   配比投，散热板只够约六成，其余四成到轨就得丢）。
 // - I-6 的参照 growth：阶段 ≥ 2 每天在 stepOrbital 末尾 prev ← cur、cur ← 当天的在轨发电、月壤三条产线、Optimus 年产；addCohort 记下
 //   入轨的发电（交付与装配，I-6 的白名单）。阶段一停在初值（第 4 版存档迁移后与没存过档的一局逐键相同）。
+//
+// 【M4 实现包 F：回传带宽（设计 5.3）】按 Starlink 网络算，不按单星链路：阶段 ≥ 2 每天 metrics.backhaulBps = backhaulCapacityBps(s)
+//   = BACKHAUL_NETWORK_SHARE × companies.starlinkCapacityBps × techEffect('starlinkCapacity')，summarizeOrbital 跟着算
+//   metrics.sellableFlops = min(flops, backhaulBps / BACKHAUL_BITS_PER_FLOP)。阶段一两者都是 0（阶段一不限制销售，compute.ts 不读）。
+//   spec.linkBps 只是读数位，恒为 0（不随科技变，所以阶段一的批次合并照旧）。出租与服务怎样受它封顶见 compute.ts。
 
 import {
+  BACKHAUL_BITS_PER_FLOP, BACKHAUL_NETWORK_SHARE,
   CHIP_SPACE_GRADE_DOSE_FACTOR, DAYS_PER_WEEK, DAYS_PER_YEAR, FCC_WARN_LEAD_DAYS, KESSLER_CASCADE_DAYS, KESSLER_CASCADE_DEBRIS,
   KESSLER_CASCADE_LOSS_PER_YEAR, KESSLER_DEBRIS_MAX, KESSLER_DEORBIT_RESPONSE_SHARE, KESSLER_HARD_CAP_SLACK, KESSLER_RATE_PER_YEAR,
   KESSLER_WARN_UTILIZATION, LUNAR_DEPOT_BUFFER_DAYS, LUNAR_KIT_CORE_BUS_SHARE, LUNAR_PANEL_W_PER_KG, LUNAR_PHASE, LUNAR_RADIATOR_KG_PER_M2,
@@ -103,6 +109,7 @@ import {
 } from './physics';
 import { makePressure, type Pressure } from './ids';
 import { chipPriceStartUsdPerW, takeChips } from './chips';
+import { starlinkCapacityBps } from './companies';
 import { trySpendExact } from './economy';
 import { techBonus, techEffect } from './tech';
 import { logEvent, openDecision } from './events';
@@ -158,7 +165,7 @@ export interface SatSpec {
   flopsPerJ: number;
   /** （M4）散热板温度，K（START 的 AI1 板温 + 芯片耐温加成）。 */
   radiatorTempK: number;
-  /** （M4）激光链路容量，bit/s（回传带宽归 F 包，现在为 0）。 */
+  /** （M4）单星激光链路容量，bit/s：只是读数位，恒为 0（M4-F 的回传带宽按 Starlink 网络算，见 backhaulCapacityBps）。 */
   linkBps: number;
   /** （M4）年辐射剂量（物理剂量，含抗辐射加固），rad(Si)/年。 */
   radiationRadPerYear: number;
@@ -280,9 +287,9 @@ export interface OrbitalState {
     /** Σ count × min(发电, 散热, 芯片) × 出力系数，W。 */
     effectiveW: number;
     flops: number;
-    /** （M4）回传带宽合计，bit/s（F 包维护，现在为 0）。 */
+    /** （M4-F）回传带宽，bit/s（backhaulCapacityBps，阶段 ≥ 2 每天写；阶段一为 0）。 */
     backhaulBps: number;
-    /** （M4）回传带宽允许卖出的算力，FLOP/s（F 包维护，现在为 0）。 */
+    /** （M4-F）回传带宽允许卖出的在轨算力 = min(flops, backhaulBps / BACKHAUL_BITS_PER_FLOP)，FLOP/s（阶段一为 0）。 */
     sellableFlops: number;
     /** （M4）整星比功率 = 有效功率（不乘出力系数）/ 在轨质量，W/kg。 */
     specificPowerWPerKg: number;
@@ -568,6 +575,18 @@ export function summarizeOrbital(o: OrbitalState): void {
   const mt = o.metrics, av = mt.availability;
   mt.satellites = n; mt.massKg = m; mt.powerW = p; mt.heatW = h; mt.chipW = c; mt.effectiveW = e * av; mt.flops = f * av;
   mt.specificPowerWPerKg = m > 0 ? e / m : 0;
+  // M4-F：回传带宽允许卖出的算力（backhaulBps 由 stepOrbital 每天写；阶段一为 0，这里得 0）。
+  const sell = mt.backhaulBps / BACKHAUL_BITS_PER_FLOP;
+  mt.sellableFlops = sell < mt.flops ? sell : mt.flops;
+}
+
+/**
+ * （M4-F）回传带宽，bit/s：阶段 ≥ 2 = BACKHAUL_NETWORK_SHARE × Starlink 全网下行容量（companies.starlinkCapacityBps，发 V3 加容量）
+ * × techEffect('starlinkCapacity')（v3Laser、meshRouting、phasedArrayV4、orbitalBackhaul 等节点）；阶段一为 0（不限制销售）。
+ */
+export function backhaulCapacityBps(s: GameState): number {
+  if (s.phase.current < 2) return 0;
+  return BACKHAUL_NETWORK_SHARE * starlinkCapacityBps(s.companies.starlink) * techEffect(s, 'starlinkCapacity');
 }
 
 /** 造好还没入轨的卫星质量合计（manifest + held），kg。 */
@@ -1314,6 +1333,7 @@ export function stepOrbital(s: GameState): void {
     applyShellHolds(s);
   }
   o.metrics.availability = p2 && s.day < o.stormSafeUntilDay ? 1 - SOLAR_STORM_SAFE_OUTPUT_LOSS : 1;
+  o.metrics.backhaulBps = backhaulCapacityBps(s); // M4-F（阶段一为 0）
 
   // 阶段三：物料仓上限（多的丢弃）；记下每颗套件要的物料（月面投射器第二天按它的比例分配）
   if (moonKit !== null) {

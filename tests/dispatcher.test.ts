@@ -101,7 +101,7 @@ describe('默认策略按业务域拆分', () => {
     });
     expect(points).toBeGreaterThan(150);
     expect(nonEmpty).toBeGreaterThan(30);
-    // 四个域在阶段一里都真的发过行动（自动研究从第二波起排研究队列）；算力分配还是空的
+    // 四个域在阶段一里都真的发过行动（自动研究从第二波起排研究队列）；算力分配的规则阶段一不生效（调度方 R-7）
     expect(perDomain.launchOps).toBeGreaterThan(0);
     expect(perDomain.production).toBeGreaterThan(0);
     expect(perDomain.buildout).toBeGreaterThan(0);
@@ -190,9 +190,9 @@ describe('调度员：每日步进的第 0 步', () => {
     expect(json(replay(initial, log, s.day))).toBe(json(s));
   });
 
-  it('开放的四个域全部委托（建议后执行，不超容量）：自动玩家只答决策和融资，阶段一照样能过，用时与不委托相近', () => {
+  it('阶段一开放的四个域全部委托（建议后执行，不超容量）：自动玩家只答决策和融资，阶段一照样能过，用时与不委托相近', () => {
     const base = walkPhase1(1, () => {});
-    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(d) === null);
+    const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(started(1), d) === null);
     expect(open.length).toBe(DELEGATION_DOMAINS.length - 1);
     const run = (): GameState => {
       const s = started(1);
@@ -209,5 +209,26 @@ describe('调度员：每日步进的第 0 步', () => {
     expect(s.oversight.risk).toBe(0);
     expect(s.oversight.incidents).toBe(0);
     expect(json(run())).toBe(json(s));
+  });
+
+  it('阶段二：“算力分配”可以委托；询问日的第 0 步与玩家手动执行这个域的日常操作逐位相同（监督切片以外）', () => {
+    const base = started(1);
+    base.phase.current = 2;
+    base.phase.enteredDay[2] = base.day;
+    unlock(base, 'dispatcher');
+    expect(applyAction(cloneState(base), { type: 'setDelegation', domain: 'computeAlloc', autonomy: 1 }).ok).toBe(true);
+    // 走到下一个询问日（决策按默认选项答），让阶段二的算力读数先算出来
+    const answer = (x: GameState): void => { for (let k = 0; k < 16 && x.events.pending !== null; k++) for (const a of answerDefaultsPolicy(x)) applyAction(x, a); };
+    do { answer(base); stepDayInPlace(base); answer(base); } while (base.day % DISPATCHER_INTERVAL_DAYS !== 0);
+    base.compute.alloc = { lease: 0, serve: 0, train: 1 }; // 离规则的目标足够远：这个域一定有事可做
+    expect(DOMAIN_POLICIES.computeAlloc(base).map((a) => a.type)).toEqual(['setComputeAllocation']);
+    const a = cloneState(base), b = cloneState(base);
+    setDelegated(a, 'computeAlloc');
+    stepDayInPlace(a);
+    runDomainByHand(b, 'computeAlloc');
+    stepDayInPlace(b);
+    expect(a.oversight.delegations.computeAlloc.lastRunDay).toBe(base.day);
+    expect(withoutOversight(a)).toBe(withoutOversight(b));
+    expect(a.compute.alloc).not.toEqual({ lease: 0, serve: 0, train: 1 });
   });
 });

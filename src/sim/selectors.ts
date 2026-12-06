@@ -1266,7 +1266,7 @@ function autoResearchEffect(s: GameState): AutoResearchEffectView {
 
 /** 业务域不能委托的原因：这一块还没开放 → 没研究出调度员 → 自动研究域没研究出“自动研究”。 */
 function delegationLockedReason(s: GameState, d: DelegationDomain, dispatcherUnlocked: boolean): string | null {
-  const closed = domainUnavailableReason(d);
+  const closed = domainUnavailableReason(s, d);
   if (closed !== null) return closed;
   if (!dispatcherUnlocked) return '先在研究页签研究“调度员”';
   if (d === 'autoResearch' && !techUnlocked(s, 'autoResearch')) return '先在研究页签研究“自动研究”';

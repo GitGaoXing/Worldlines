@@ -18,6 +18,8 @@
 //      累计剂量有限、空间级份额在 0–1、扣下的卫星与空间级备料不为负、出力系数在 (0, 1]、级联状态自洽。第 1 条的“metrics 与批次一致”
 //      乘出力系数。
 //      （M4-C，文件末尾）体力两类的收入 ≤ 销售能力、markets.phys 是 cats 的镜像、Robotaxi 不重复记账；岗位交给 Grok 的份额在 0–1。
+//      （M4-F，文件末尾）第 1 条扩到回传带宽：可卖的在轨算力 ≤ 在轨算力、≤ 回传带宽 ÷ 每 FLOP 比特数；卖出的在轨算力 ≤ 可卖；
+//      backhaulLimited 与数值自洽；阶段一这几项都是 0、不封顶。
 //  11. （M4-K）物料仓与计算套件的账（物料、丢弃量非负；在仓的都是套件；等发射的地球部分 = 质量；物料仓够在途与在仓的套件装配——
 //      造套件时预订，所以套件到轨当天装完、不积压；在轨批次都不是套件，地球整星的地球部分 = 整星质量，月面装配卫星的地球部分在
 //      0 和整星质量之间）；I-5 跨切片 optimus.stock.lunar = lunar.optimusOnMoon（tick 结束时；阶段三之前两边都是 0）；
@@ -29,6 +31,7 @@ import {
   CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP, TERAFAB_MAX_MODULES,
   KESSLER_DEBRIS_MAX, KESSLER_HARD_CAP_SLACK, MAX_COHORTS,
   LUNAR_PHASE, MAX_DAILY_GROWTH,
+  BACKHAUL_BITS_PER_FLOP,
 } from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
@@ -322,6 +325,9 @@ export function checkInvariants(s: GameState): void {
   const jg = s.oversight.jobsToGrok;
   if (!(jg.share >= 0 && jg.share <= 1)) throw new InvariantError(`岗位交给 Grok 的份额 = ${jg.share}`);
   if (!Number.isInteger(jg.appliedDay) || jg.appliedDay < -1) throw new InvariantError(`岗位交给 Grok 的生效日 = ${jg.appliedDay}`);
+
+  // M4-F：回传带宽（第 1 条的扩展）
+  checkBackhaulM4F(s);
 }
 
 // ---- M4-C ----
@@ -348,6 +354,37 @@ function checkPhysMarketsM4C(s: GameState): void {
     if (m.revenuePerYear > ph.salesUsdPerYear * (1 + REL_TOL) + 1e-6) throw new InvariantError(`体力市场 ${m.key} 收入 ${m.revenuePerYear} 超过销售能力 ${ph.salesUsdPerYear}`);
   }
   if (p2 && companyFlowsPerYear(s, M4C_FLOWS).teslaRobotaxi !== 0) throw new InvariantError('阶段二起 Robotaxi 应只经结构化体力市场记账');
+}
+
+// ---- M4-F ----
+/**
+ * 回传带宽（I-1 扩展，设计第 12 节）：可卖的在轨算力 ≤ 在轨算力、≤ 回传带宽 ÷ BACKHAUL_BITS_PER_FLOP；卖出的在轨算力 ≤ 可卖的
+ * （地面不受限，所以卖出合计 ≤ 可卖的在轨 + 地面）。backhaulLimited 与数值自洽：封顶时在轨算力确实没法全卖、卖出功率（租约 + 现货 +
+ * 服务）= 可卖功率；没封顶时卖出功率 ≤ 可卖功率。阶段一不维护：回传带宽、可卖、卖出都是 0，不封顶。跨进阶段二的那一天
+ * （s.day = enteredDay[2]，这一天的步进还按阶段一跑）只查前三条。compute 与在轨的读数要是同一次步进里算的（tick 的检查点就是）。
+ */
+function checkBackhaulM4F(s: GameState): void {
+  const om = s.orbital.metrics, c = s.compute, cm = c.metrics, gm = s.ground.metrics;
+  nonNeg('回传带宽', om.backhaulBps); nonNeg('可卖的在轨算力', om.sellableFlops); nonNeg('卖出的在轨算力', c.soldFlops);
+  if (om.sellableFlops > om.flops * (1 + REL_TOL) + 1e-6) throw new InvariantError(`可卖的在轨算力 ${om.sellableFlops} 超过在轨算力 ${om.flops}`);
+  const byLink = om.backhaulBps / BACKHAUL_BITS_PER_FLOP;
+  if (om.sellableFlops > byLink * (1 + REL_TOL) + 1e-6) throw new InvariantError(`可卖的在轨算力 ${om.sellableFlops} 超过回传带宽允许的 ${byLink}`);
+  if (c.soldFlops > om.sellableFlops * (1 + REL_TOL) + 1e-6) throw new InvariantError(`卖出的在轨算力 ${c.soldFlops} 超过可卖的 ${om.sellableFlops}`);
+  if (s.phase.current < 2) {
+    if (om.backhaulBps !== 0 || om.sellableFlops !== 0 || c.soldFlops !== 0 || c.backhaulLimited) {
+      throw new InvariantError(`阶段一回传带宽不起作用：带宽 ${om.backhaulBps}、可卖 ${om.sellableFlops}、卖出 ${c.soldFlops}、封顶 ${c.backhaulLimited}`);
+    }
+    return;
+  }
+  if (s.phase.enteredDay[2] === s.day) return;
+  const soldW = cm.leasedW + cm.spotW + cm.serveW;
+  const capped = om.sellableFlops < om.flops;
+  const sellW = gm.effectiveW + (capped ? om.effectiveW * (om.sellableFlops / om.flops) : om.effectiveW);
+  if (c.backhaulLimited) {
+    if (!capped || !near(soldW, sellW)) throw new InvariantError(`回传封顶标志与数值不符：卖出 ${soldW} W，可卖 ${sellW} W，在轨算力全可卖 = ${!capped}`);
+  } else if (soldW > sellW * (1 + REL_TOL) + 1e-6) {
+    throw new InvariantError(`卖出功率 ${soldW} 超过回传带宽允许的 ${sellW}，却没有标记封顶`);
+  }
 }
 
 function maxSiteEff(s: GameState): number {

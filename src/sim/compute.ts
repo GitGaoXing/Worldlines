@@ -9,6 +9,14 @@
 // serve : train 的比例回流（两者都为 0 时全部回流到训练）。
 // 能效按总算力 / 总功率的平均值折算。
 //
+// 【回传带宽（M4-F，设计 5.3；阶段 ≥ 2）】合同租约、现货、服务要把结果传回地面，占回传带宽；训练不占（结果留在轨上）。地面算力不受限，
+// 在轨部分最多卖 orbital.metrics.sellableFlops（= 回传带宽 ÷ BACKHAUL_BITS_PER_FLOP，带宽按 Starlink 网络算，见 orbital.backhaulCapacityBps），
+// 折成功率：可卖功率 = 地面有效功率 + 在轨有效功率 × sellableFlops / flops（sellableW）。按 租约 → 现货 → 服务 的顺序填可卖的部分：
+// 超出时先砍服务、再砍现货、最后砍租约（租约少交付照旧按比例少收租金），砍下的转训练，置 backhaulLimited。soldFlops = 卖出的在轨
+// 算力（地面先卖：卖出功率超过地面有效功率的部分 × 在轨每瓦算力，≤ sellableFlops）。阶段一不封顶：backhaulLimited = false、
+// soldFlops = 0，与 M3 逐位相同。简化：回传占的那份 Starlink 容量不从用户侧扣（companies 的用户上限照旧按全网容量）。
+// 默认策略的 computeAlloc 规则读的三项边际价值也在这里（spotUsdPerFlopsYear、serveUsdPerFlopsYear、trainShadowUsdPerFlopsYear）。
+//
 // 【租约】两份旧租约是固定合同（功率、月租、到期日），单价约 51 美元/W/年，远高于现货。每天按 usdPerMonth × 12 / 364 ×
 // 实际交付比例记 earn(spacex, 'lease')。
 // - 算力掉到合同功率以下时（总有效功率 < 合同合计）：所有租约按同一比例少交付、少收租金（交付比例 = 实际 / 合同），
@@ -32,6 +40,7 @@ import {
   DAYS_PER_YEAR, GROK_TRAIN_SHARE_START, LEASE_DECISION_LEAD_DAYS, LEASE_RAISE_ACCEPT_MAX, LEASE_RAISE_ELASTICITY,
   LEASE_RENEW_PRICE_FACTORS, LEASE_RENEW_TERM_DAYS, PRICE_FACTOR_PER_OOM_BEHIND,
   SPOT_MARKET_SHARE_OF_WORLD_AI_POWER, SPOT_SCARCITY_BASE, SPOT_SCARCITY_POWERCAP_FACTOR, SPOT_WINTER_FACTOR,
+  TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR,
 } from '../data/balance';
 import { W_PER_GW } from '../data/priors';
 import { START } from '../data/start2027';
@@ -39,7 +48,7 @@ import { formatGameDate, isoToDay } from './calendar';
 import { earn } from './economy';
 import { isWinter, logEvent } from './events';
 import { uniform } from './random';
-import { releasedBehindOOM } from './research';
+import { gapOOM, releasedBehindOOM } from './research';
 import type { ActionResult, ComputeAction } from './actions';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
@@ -100,9 +109,9 @@ export interface ComputeState {
     /** 服务算力能挣的钱（不考虑需求上限），美元/年。 */
     capacityPerYear: number;
   };
-  /** （M4）出租与服务是否被回传带宽封顶（M4 实现包 F 维护；地基恒为 false）。 */
+  /** （M4-F）租约、现货、服务是否被回传带宽封顶（超出可卖功率的部分转了训练）；阶段一恒为 false。 */
   backhaulLimited: boolean;
-  /** （M4）实际卖出（出租 + 服务）的在轨算力，FLOP/s（M4 实现包 F 维护；地基为 0）。 */
+  /** （M4-F）实际卖出（租约 + 现货 + 服务）的在轨算力，FLOP/s（地面先卖，≤ orbital.metrics.sellableFlops）；阶段一为 0。 */
   soldFlops: number;
 }
 
@@ -196,6 +205,39 @@ export function servePriceFactor(s: GameState): number {
 }
 
 /**
+ * （M4-F）回传带宽允许卖出（租约 + 现货 + 服务）的总功率，W = 地面全部有效功率 + 在轨有效功率 × sellableFlops / flops。
+ * 阶段一不封顶（Infinity）；在轨算力全部可卖时 = 总有效功率。
+ */
+export function sellableW(s: GameState): number {
+  if (s.phase.current < 2) return Infinity;
+  const g = s.ground.metrics, o = s.orbital.metrics;
+  return g.effectiveW + (o.sellableFlops < o.flops ? o.effectiveW * (o.sellableFlops / o.flops) : o.effectiveW);
+}
+
+/** （M4-F）现货出租每 FLOP/s 的年收入，美元/(FLOP/s)/年 = 现货单价（含老芯片折价）÷ 机群平均每瓦算力；没有算力时 0。 */
+export function spotUsdPerFlopsYear(s: GameState): number {
+  const m = s.compute.metrics;
+  return m.totalFlops > 0 ? (spotUsdPerWYear(s) * m.totalW) / m.totalFlops : 0;
+}
+
+/** （M4-F）服务每 FLOP/s 的年收入，美元/(FLOP/s)/年 = 服务能力（不考虑需求）÷ 服务算力（markets 写的镜像）；没有服务算力时 0。 */
+export function serveUsdPerFlopsYear(s: GameState): number {
+  const c = s.compute;
+  return c.metrics.serveFlops > 0 ? c.serve.capacityPerYear / c.metrics.serveFlops : 0;
+}
+
+/**
+ * （M4-F）训练的影子价（设计 5.8 的 v_train），美元/(FLOP/s)/年
+ * = TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × (开局芯片能效 / 当代芯片能效 chips.flopsPerJ) × (1 + 落后前沿的量级 max(0, −gapOOM))。
+ */
+export function trainShadowUsdPerFlopsYear(s: GameState): number {
+  const cur = s.chips.flopsPerJ;
+  const deflate = cur > 0 ? START.engineering.chipEfficiencyH100.value / cur : 1;
+  const gap = gapOOM(s);
+  return TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR * deflate * (1 + (gap < 0 ? -gap : 0));
+}
+
+/**
  * 写 Grok 服务收入的镜像（compute.serve 的改写接口；只由 markets.stepMarkets 每天调一次）。
  * revenue = 认知四类收入合计，marketCap = 四类需求合计，capacity = 服务算力能挣的钱（不考虑需求），都是美元/年。
  */
@@ -208,27 +250,48 @@ export function recordServeMirror(s: GameState, revenuePerYear: number, marketCa
 
 /**
  * 重算 metrics（不分配内存）：总量来自 ground 与 orbital；合同租约先占（不超过总量），剩下的按 alloc 分给现货、服务、训练，
- * 现货超出市场容量的部分按 serve : train 回流。
+ * 现货超出市场容量的部分按 serve : train 回流。阶段 ≥ 2 再按回传带宽封顶（M4-F，见文件头）。
  */
 export function summarizeCompute(s: GameState): void {
   const c = s.compute, m = c.metrics;
   const totalW = s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW;
   const totalFlops = s.ground.metrics.flops + s.orbital.metrics.flops;
   const contracted = activeLeasedW(c);
-  const leased = totalW < contracted ? totalW : contracted;
+  let leased = totalW < contracted ? totalW : contracted;
   const rest = totalW - leased;
   const al = c.alloc;
   const spotWant = rest * al.lease;
   const cap = spotCapW(s);
-  const spotW = spotWant < cap ? spotWant : cap;
+  let spotW = spotWant < cap ? spotWant : cap;
   const overflow = spotWant - spotW;
   const st = al.serve + al.train;
-  const serveW = rest * al.serve + (st > 0 ? (overflow * al.serve) / st : 0);
-  const trainW = Math.max(0, rest - spotW - serveW);
+  let serveW = rest * al.serve + (st > 0 ? (overflow * al.serve) / st : 0);
+  let trainW = Math.max(0, rest - spotW - serveW);
+  // M4-F：回传带宽封顶（阶段 ≥ 2）。可卖功率按 租约 → 现货 → 服务 填，填不下的转训练。
+  let limited = false, soldFlops = 0;
+  if (s.phase.current >= 2) {
+    const g = s.ground.metrics, o = s.orbital.metrics;
+    if (o.sellableFlops < o.flops) {
+      let over = leased + spotW + serveW - (g.effectiveW + o.effectiveW * (o.sellableFlops / o.flops));
+      if (over > 0) {
+        limited = true;
+        const cutServe = over < serveW ? over : serveW; serveW -= cutServe; over -= cutServe;
+        const cutSpot = over < spotW ? over : spotW; spotW -= cutSpot; over -= cutSpot;
+        const cutLease = over < leased ? over : leased; leased -= cutLease;
+        trainW += cutServe + cutSpot + cutLease;
+      }
+    }
+    const orbSoldW = leased + spotW + serveW - g.effectiveW; // 地面先卖
+    if (orbSoldW > 0 && o.effectiveW > 0) {
+      const f = orbSoldW * (o.flops / o.effectiveW);
+      soldFlops = f < o.sellableFlops ? f : o.sellableFlops;
+    }
+  }
   const fpj = totalW > 0 ? totalFlops / totalW : 0;
   m.totalW = totalW; m.totalFlops = totalFlops; m.leasedW = leased; m.spotW = spotW; m.serveW = serveW; m.trainW = trainW;
   m.serveFlops = serveW * fpj; m.trainFlops = trainW * fpj;
   c.rent.spotCapW = cap;
+  c.backhaulLimited = limited; c.soldFlops = soldFlops;
 }
 
 // ============================================================================
@@ -281,7 +344,7 @@ export function stepCompute(s: GameState): void {
   const short = contracted > 0 && frac < 1 - 1e-9;
   if (short !== c.leaseShortfall) {
     c.leaseShortfall = short;
-    if (short) logEvent(s, 'lease', `算力不够交付租约：合同 ${(contracted / 1e9).toFixed(2)} GW，只能交付 ${(m.leasedW / 1e9).toFixed(2)} GW，租金按比例少收`, 'bad');
+    if (short) logEvent(s, 'lease', `${c.backhaulLimited ? '回传带宽' : '算力'}不够交付租约：合同 ${(contracted / 1e9).toFixed(2)} GW，只能交付 ${(m.leasedW / 1e9).toFixed(2)} GW，租金按比例少收`, 'bad');
     else logEvent(s, 'lease', '算力恢复，租约重新足额交付', 'good');
   }
 

@@ -38,8 +38,8 @@
 // 【决策】'alignmentIncident'（ref = 出事的业务域）→ resolveOversightDecision：收回这项委托 / 紧急审计并扩编治理团队 /
 //   给自动研究限速（委托了自动研究且限速高于 INCIDENT_THROTTLE_TO 时才有）/ 照旧运行。默认：有出事的域就收回，否则照旧。
 // 【行动】setDelegation（委托或收回一个业务域，设自主程度；没解锁 dispatcher 时拒绝；autoResearch 域另需 autoResearch 标志；
-//   还没开放的域拒绝委托，见 domainUnavailableReason：M3 的“算力分配”域函数还是空的，委托它只占格，所以不开放；收回总是允许，
-//   旧存档里已经委托的照常占格，直到收回）、setOversightBudget（治理团队与安全研究的年预算）、setResearchThrottle（自动研究限速，0–1）。
+//   还没开放的域拒绝委托，见 domainUnavailableReason：“算力分配”要到阶段二（M4-F；它的规则阶段一不生效，委托只占格）；收回总是允许，
+//   旧存档里阶段一就委托了的照常占格，直到收回）、setOversightBudget（治理团队与安全研究的年预算）、setResearchThrottle（自动研究限速，0–1）。
 //   融资和决策事件永远归玩家，不是业务域。
 // 【给默认策略和界面的查询】capacityWithGovernance（治理预算换成某个数时的容量）、governanceBudgetForCapacity（容量要到某个
 //   格数时的治理预算）、autoResearchSlots / domainSlotsAt（按某一档委托时占几格）、auditCostUsd 与 governedRevenuePerYear
@@ -89,16 +89,12 @@ export const DELEGATION_DOMAIN_LABELS: Readonly<Record<DelegationDomain, string>
 };
 
 /**
- * 还没开放、不能委托的业务域 → 界面上的原因（不带句号）。“算力分配”的域函数（policy.computeAlloc）还没有规则，
- * 委托它只占监督格、什么都不做，所以 M3 不开放；成员留在 DELEGATION_DOMAINS 里（存档里有这个键）。
+ * 业务域现在不能委托的原因（界面上的原因，不带句号）；开放的域为 null。setDelegation 的校验与界面的锁定原因都读它。
+ * “算力分配”阶段二起开放（M4-F；调度方 R-7：它的规则 policy.computeAlloc 阶段一不生效，阶段一委托只占格、什么都不做）。
  */
-const DOMAIN_UNAVAILABLE: Readonly<Partial<Record<DelegationDomain, string>>> = {
-  computeAlloc: '算力分配交给 Grok：这部分玩法还没做完',
-};
-
-/** 业务域还没开放时的原因；开放的域为 null。setDelegation 的校验与界面的锁定原因都读它。 */
-export function domainUnavailableReason(d: DelegationDomain): string | null {
-  return DOMAIN_UNAVAILABLE[d] ?? null;
+export function domainUnavailableReason(s: Readonly<GameState>, d: DelegationDomain): string | null {
+  if (d === 'computeAlloc' && s.phase.current < 2) return '要到阶段二才能把算力分配交给 Grok';
+  return null;
 }
 
 /** 每个业务域的代做只允许发出这些行动（dispatcher.ts 丢掉其余的；决策回答、融资、关联交易永远不在其中）。 */
@@ -593,7 +589,7 @@ export function handleOversightAction(s: GameState, a: OversightAction): ActionR
   const o = s.oversight;
   switch (a.type) {
     case 'setDelegation': {
-      const closed = domainUnavailableReason(a.domain);
+      const closed = domainUnavailableReason(s, a.domain);
       if (a.autonomy > 0 && closed !== null) return { ok: false, code: 'blocked', message: closed };
       if (a.autonomy > 0 && !techUnlocked(s, 'dispatcher')) return { ok: false, code: 'blocked', message: '还没有研究“调度员”，不能把业务交给 Grok' };
       if (a.autonomy > 0 && a.domain === 'autoResearch' && !techUnlocked(s, 'autoResearch')) return { ok: false, code: 'blocked', message: '还没有研究“自动研究”' };
