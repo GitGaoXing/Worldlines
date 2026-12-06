@@ -43,6 +43,7 @@ const FLAG_LABELS: Readonly<Record<TechFlag, string>> = {
   neuralinkL3: 'Neuralink 3 级：监督容量 ×10',
   physUnstructuredMarket: '可以把 Optimus 卖进非结构化体力市场（阶段二起生效）',
   padCapMultiDaily: '发射台年上限的“一天多次”档（还要环评扩容项目）',
+  spaceGradeChips: 'Terafab 可以产空间级（耐辐射）芯片',
   neuralinkL4: 'Neuralink 4 级：人机共生结局的前提',
 };
 

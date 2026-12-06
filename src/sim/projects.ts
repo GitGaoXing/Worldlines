@@ -47,6 +47,7 @@ import {
 import { START } from '../data/start2027';
 import { UNIT_ENTITY, type EntityId, type UnitId } from './ids';
 import { logEvent, openDecision, regulatorySlowdownFactor } from './events';
+import { phaseName } from './phases';
 import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
 import { teslaCostRate } from './companies';
 import { drawSeed, hashUnit, lognormalRange } from './random';
@@ -611,6 +612,7 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
   switch (a.type) {
     case 'startProject': {
       const tb = PROJECT_TEMPLATES[a.template];
+      if (tb.minPhase !== undefined && s.phase.current < tb.minPhase) return fail('blocked', `「${tb.label}」要到${phaseName(tb.minPhase)}才能立项`);
       if (!tb.repeatable) {
         for (const p of s.projects.list) {
           if (p.template === a.template && p.status !== 'cancelled') {

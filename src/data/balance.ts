@@ -174,8 +174,10 @@ export interface ProjectTemplateBalance {
   costPerSize: number | null;
   /** 能否同时有多个。 */
   repeatable: boolean;
-  /** 归属的经营单元。 */
-  unit: 'launch' | 'grok' | 'auto' | 'terafab' | 'starlink';
+  /** 归属的经营单元（sim/ids.ts 的 UnitId；M4 起放开到全部单元）。 */
+  unit: 'launch' | 'grok' | 'auto' | 'terafab' | 'starlink' | 'optimus' | 'boring' | 'neuralink';
+  /** （M4）最低阶段：当前阶段低于它时不能立项（projects.handleProjectAction 校验）；不填 = 阶段一起就能立项。 */
+  minPhase?: number;
   /**
    * 研发类项目（费用化）：现实里这笔钱记在经营成本里。开局就在建的这类项目，其年烧钱率已经含在 START 推出的 SpaceX 起点
    * 经营成本里，companies 据此从起点成本中扣掉，避免重复计。建设类项目（机房、发射台、产线、晶圆厂）是资本开支，为 false。

@@ -95,10 +95,11 @@ export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
  * M4 一波开工前由调度方补上（设计 8.3；还没有节点解锁它们）：
  * - physUnstructuredMarket  可以把 Optimus 卖进非结构化体力市场（dexterousHand；阶段一节点，读点处只在阶段 ≥ 2 生效）。markets（C，5.6）
  * - padCapMultiDaily        发射台年上限的“一天多次”档（multiDailyLaunch；还要环评扩容项目，调度方 R-2 的双解锁）。launch（E，5.9）
+ * - spaceGradeChips         Terafab 可以产空间级（耐辐射）芯片（radHard）。chips（B，5.4）
  */
 export const TECH_FLAGS = [
   'dispatcher', 'autoResearch', 'neuralinkL2', 'neuralinkL3', 'neuralinkL4',
-  'physUnstructuredMarket', 'padCapMultiDaily',
+  'physUnstructuredMarket', 'padCapMultiDaily', 'spaceGradeChips',
 ] as const;
 export type TechFlag = (typeof TECH_FLAGS)[number];
 
