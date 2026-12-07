@@ -1176,10 +1176,13 @@ export const OPTIMUS_RECALL_SHIP_CAP_FACTOR = 0.8;
 /**
  * 人手（阶段二起；projects 的推进速度乘 labourFactor = clamp(供给 / 需求, LABOUR_MIN_FACTOR, 1)，阶段一恒为 1）：
  * 需求 = 在建项目的年化花费 × PROJECT_LABOUR_PERSON_YEARS_PER_USD；供给 = 人类 × (1 + 承诺带来的招聘提速) + 工厂 Optimus。
- * 人类 15 万人年/年约是 Tesla + SpaceX 的员工总数；每美元 3×10⁻⁶ 人年 ≈ 人工占项目花费三成、每人年 10 万美元。
- * 默认节奏（阶段二初每年约 260–350 亿美元项目花费）不卡人手；只靠人类时花费到约 500 亿美元/年以上就卡。设定值。
+ * 人类 18 万人年/年是为节奏定的值，不是现实数据：量级取 Tesla + SpaceX 的员工总数（约 15 万），M5 PCF 为节奏上调两成（见下）；每美元 3×10⁻⁶ 人年 ≈ 人工占项目花费三成、每人年 10 万美元。
+ * 默认节奏（阶段二初每年约 260–350 亿美元项目花费）不卡人手；只靠人类时花费到约 600 亿美元/年以上就卡（原 500 亿）。
+ * M5 PCF（原 1.5e5）：先验 v1.3（研究投入改 CES）与 D5a 之后 Grok 研究慢了，阶段二头一年 G 落后参考门槛约 0.4 个量级，
+ * Optimus 劳动折算只有 0.6，人手几乎整年卡着，参考线种子 3 卡人手 26.0% > 25%；上调人类基数 20% 后，抽查的六个种子 0–20%。
+ * 根子在 G 追得慢，这里只是节奏补丁：20 个参考种子里仍有 3 个超过 25%（抽查之外）。设定值。
  */
-export const LABOUR_HUMAN_PERSON_YEARS_PER_YEAR = 1.5e5;
+export const LABOUR_HUMAN_PERSON_YEARS_PER_YEAR = 1.8e5;
 export const PROJECT_LABOUR_PERSON_YEARS_PER_USD = 3e-6;
 export const LABOUR_MIN_FACTOR = 0.25;
 /**
