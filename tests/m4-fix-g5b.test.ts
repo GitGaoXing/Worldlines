@@ -134,7 +134,7 @@ function stepThroughAnnouncement(s: GameState, maxYear = 2040): DayEnd {
 describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => {
   // 抽样线：种子 3、14 锚点高于中位、公开前已越过中位（夹在 m_AR），只用锚点会掉到 ×0.30 / ×0.34；种子 1 公开极早（锚点 0.73 低于中位，
   // 但 G_p 为负，只用锚点也会掉）；种子 6 公开那天 G_p 自己往下走了一点（训练算力平滑），原始读数比前一天低 0.2%，中位版同样低，
-  // 与公开无关；种子 7 锚点低于中位、G_p 为正，下限不咬住（公开当天照常往上跳）。参考线锚点都低于中位，下限不咬住。
+  // 与公开无关（M5 I5c 起阶段二有训练下限，这一天 G_p 改成往上走，“G_p 没往下走就不低于前一天”那条对它也生效了）；种子 7 锚点低于中位、G_p 为正，下限不咬住（公开当天照常往上跳）。参考线锚点都低于中位，下限不咬住。
   const cases = [['sampled', 1], ['sampled', 3], ['sampled', 6], ['sampled', 7], ['sampled', 14],
     ['reference', 1], ['reference', 2], ['reference', 3]] as const;
   for (const [line, seed] of cases) {
@@ -159,7 +159,7 @@ describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => 
         expect(today).toBe(prev.m);
         expect(anchorOnly(s, s.grok.G)).toBeLessThan(today / 2);
       }
-      if (line === 'sampled' && seed === 6) expect(s.grok.G).toBeLessThan(prev.G);   // 见上：这一天的原始读数下降来自 G_p 自己
+      if (line === 'sampled' && seed === 6) expect(s.grok.G).toBeGreaterThanOrEqual(prev.G);   // 见上：I5c 之前这一天 G_p 往下走（原始读数下降来自 G_p 自己）
       if (line === 'sampled' && seed === 7) expect(today).toBe(anchorOnly(s, s.grok.G));
     });
   }

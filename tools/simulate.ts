@@ -135,6 +135,8 @@ export interface PhaseRun {
   decisions: number;
   /** 决策平均间隔，现实分钟（没走完的阶段按已经走的天数算）。 */
   minutesPerDecision: number | null;
+  /** 这个阶段里连续落后（季度快照差距 ≤ −SIDEKICK_LEAD_OOM）的季度数 run.sidekick.streakQ 的最大值（M5 I5c 诊断；到 SIDEKICK_QUARTERS 是配角结局）。 */
+  maxStreakQ: number;
 }
 
 export interface PhasesRun {
@@ -242,6 +244,7 @@ interface PhaseAcc {
   cashOver: number;
   wait: Record<string, number>;
   th: Record<string, number | null>;
+  maxStreak: number;
 }
 
 /**
@@ -257,7 +260,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   const every = opts.csvEvery ?? 28;
   const s = createInitialState(seed, { worldLine: line });
   const acc: Record<number, PhaseAcc> = {};
-  const accOf = (p: number): PhaseAcc => acc[p] ?? (acc[p] = { bDays: emptyCounts(), bFirst: emptyFirst(), cashOver: 0, wait: {}, th: {} });
+  const accOf = (p: number): PhaseAcc => acc[p] ?? (acc[p] = { bDays: emptyCounts(), bFirst: emptyFirst(), cashOver: 0, wait: {}, th: {}, maxStreak: 0 });
   const decisionsAtEnd: Record<number, number> = {};
   const yearly: YearRow[] = [];
   const csv: string[] = [];
@@ -289,6 +292,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
       const fp = s.finance.pressure;
       if (fp.supply > 0 && fp.demand / fp.supply > 1) ph.cashOver++;
       if (!a.isBinding) { const k = a.waiting ? a.waiting.key : 'other'; ph.wait[k] = (ph.wait[k] ?? 0) + 1; }
+      if (s.run.sidekick.streakQ > ph.maxStreak) ph.maxStreak = s.run.sidekick.streakQ;
     }
     if (!opts.lean) {
       yearCounts[b]++;
@@ -324,7 +328,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
     phases.push({
       phase: p, enteredDay, days, minutes: days === null ? null : minutesForDays(days, p),
       bottleneckDays: a.bDays, bottleneckFirstDay: a.bFirst, cashOverDays: a.cashOver, waitDays: a.wait, thresholdDay: a.th,
-      decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null,
+      decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null, maxStreakQ: a.maxStreak,
     });
   }
   return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s, p3 };
@@ -477,6 +481,12 @@ function main(): void {
   }
   const ms = (performance.now() - t0) / n;
   console.log('（分钟后的标记：空格 = 落在目标内；~ = 在 ±25% 内；! = 超出 ±25%）');
+  // M5 I5c 诊断（不进退出码）：每个种子各阶段最长的连续落后季度数（配角结局在 SIDEKICK_QUARTERS），阶段二卡人手的占时（精确到 0.1%）
+  const streakText = runs.map((r) => `${r.seed}:${r.phases.map((ph) => ph.maxStreakQ).join('/')}`).join(' ');
+  const lab2 = runs.map((r) => { const ph = r.phases.find((x) => x.phase === 2); return ph ? (100 * ph.bottleneckDays.labour) / Math.max(1, sumDays(ph.bottleneckDays)) : NaN; });
+  const endings = runs.filter((r) => r.final.run.ending !== null).map((r) => `${r.seed}:${r.final.run.ending!.kind}`);
+  console.log(`最长连续落后季度（种子:${phasesRun.map((p) => phaseName(p)).join('/')}）：${streakText}；最大 ${Math.max(0, ...runs.flatMap((r) => r.phases.map((ph) => ph.maxStreakQ)))}；结局 ${endings.length > 0 ? endings.join(' ') : '无'}`);
+  if (toPhase > 2) console.log(`${phaseName(2)}卡人手占时（种子:%）：${runs.map((r, i) => `${r.seed}:${Number.isFinite(lab2[i]) ? lab2[i].toFixed(1) : '—'}`).join(' ')}；最大 ${Math.max(...lab2.filter(Number.isFinite)).toFixed(1)}%，超过 25% 的 ${lab2.filter((x) => x > 25).length} 个`);
 
   console.log(`\n汇总（${runs.length} 个种子，每个种子 ${ms.toFixed(0)} 毫秒）`);
   for (const p of phasesRun) {

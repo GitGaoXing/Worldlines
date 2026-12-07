@@ -1176,13 +1176,14 @@ export const OPTIMUS_RECALL_SHIP_CAP_FACTOR = 0.8;
 /**
  * 人手（阶段二起；projects 的推进速度乘 labourFactor = clamp(供给 / 需求, LABOUR_MIN_FACTOR, 1)，阶段一恒为 1）：
  * 需求 = 在建项目的年化花费 × PROJECT_LABOUR_PERSON_YEARS_PER_USD；供给 = 人类 × (1 + 承诺带来的招聘提速) + 工厂 Optimus。
- * 人类 18 万人年/年是为节奏定的值，不是现实数据：量级取 Tesla + SpaceX 的员工总数（约 15 万），M5 PCF 为节奏上调两成（见下）；每美元 3×10⁻⁶ 人年 ≈ 人工占项目花费三成、每人年 10 万美元。
- * 默认节奏（阶段二初每年约 260–350 亿美元项目花费）不卡人手；只靠人类时花费到约 600 亿美元/年以上就卡（原 500 亿）。
- * M5 PCF（原 1.5e5）：先验 v1.3（研究投入改 CES）与 D5a 之后 Grok 研究慢了，阶段二头一年 G 落后参考门槛约 0.4 个量级，
- * Optimus 劳动折算只有 0.6，人手几乎整年卡着，参考线种子 3 卡人手 26.0% > 25%；上调人类基数 20% 后，抽查的六个种子 0–20%。
- * 根子在 G 追得慢，这里只是节奏补丁：20 个参考种子里仍有 3 个超过 25%（抽查之外）。设定值。
+ * 人类 15 万人年/年是为节奏定的值，不是现实数据：量级取 Tesla + SpaceX 的员工总数（约 15 万）；每美元 3×10⁻⁶ 人年 ≈ 人工占项目花费三成、每人年 10 万美元。
+ * 默认节奏（阶段二初每年约 260–350 亿美元项目花费）不卡人手；只靠人类时花费到约 500 亿美元/年以上就卡。
+ * M5 PCF 曾为节奏补丁上调到 1.8e5：先验 v1.3（研究投入改 CES）与 D5a 之后 Grok 研究慢了，阶段二头一年 G 落后参考门槛约 0.4 个量级，
+ * Optimus 劳动折算只有 0.6，人手几乎整年卡着（参考线种子 3 卡人手 26.0%）；补丁之后 20 个参考种子里仍有 3 个超过 25%。
+ * M5 I5c 修了根子、退回 1.5e5（policy.ts【M5-I5c】）：阶段二训练份额不让 G 低于参考门槛（能力系数满额），人手卡着时 Terafab 模块不加急，
+ * Terafab 模块按人手缩规模。之后 20 个参考种子阶段二卡人手 0–9.2%（PCF 时 0–26.0%），抽查的六个种子 0–8.1%。设定值。
  */
-export const LABOUR_HUMAN_PERSON_YEARS_PER_YEAR = 1.8e5;
+export const LABOUR_HUMAN_PERSON_YEARS_PER_YEAR = 1.5e5;
 export const PROJECT_LABOUR_PERSON_YEARS_PER_USD = 3e-6;
 export const LABOUR_MIN_FACTOR = 0.25;
 /**
@@ -2062,3 +2063,26 @@ export const PRESET_EARLY_POWER_W = 1e9;
 export const PRESET_EARLY_TERAFAB_SIZE = 1;
 /** 预案「委托模板」进入阶段二那天委托到的自主档（1 = 弱自主，设计 13.2）。 */
 export const PRESET_DELEGATION_AUTONOMY = 1;
+
+// ---- M5-I5c：阶段一至三的默认策略别让 Grok 掉队、阶段二人手不主导（policy.ts【M5-I5c】；调度方 W-10、W-16）----
+// “合理的普通玩家”怎样读界面的阈值，不是世界的参数。训练下限在 computeAlloc 里，阶段一不用（computeAlloc 阶段一不发行动）。
+
+/**
+ * 训练下限的能力目标（W-16，只在阶段二）：玩家 G 要追到 Optimus 能力系数的参考门槛（界面 Optimus 页的“Grok 能力系数”到 100%）
+ * 之上这么多个量级；所要的训练份额封顶在开局的 GROK_TRAIN_SHARE_START（不为它把服务和出租挤到开局以下）。
+ * 设定值：留一点余量，免得 G 正好压在门槛上、能力系数在 99% 上下来回。
+ */
+export const POLICY_GROK_CAP_MARGIN_OOM = 0.05;
+/**
+ * 训练下限的前沿目标（W-10，阶段二、三）：界面上的前沿差距不低于 −(SIDEKICK_LEAD_OOM − 它)，即离配角线至少留这么多个量级。设定值。
+ */
+export const POLICY_FRONTIER_MARGIN_OOM = 0.5;
+/**
+ * 前沿目标从连续落后（季度快照差距 ≤ −SIDEKICK_LEAD_OOM）这么多个季度起生效，取第一次前沿预警（SIDEKICK_WARN_QUARTERS[0]）的同一个数：
+ * 玩家看到预警才开始追。设定值（更早追会在慢世界线上挤掉阶段三的现金，抽样线种子 7、8、14 走不完阶段三）。
+ */
+export const POLICY_FRONTIER_STREAK_Q = 4;
+/** 前沿目标所要的训练份额最多占可分配算力（合同租约之外）的这么多：服务至少留 POLICY_COMPUTE_SERVE_MIN_SHARE。设定值。 */
+export const POLICY_GROK_TRAIN_FLOOR_MAX = 0.9;
+/** 阶段二起（与 POLICY_P2_* 同一个口径）的 Terafab 模块按人手缩规模：立完以后在建项目要的人手不超过现有人手的这个倍数（policy.terafabModules）。设定值。 */
+export const POLICY_P2_TERAFAB_LABOUR_MAX = 1;

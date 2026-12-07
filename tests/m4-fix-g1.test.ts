@@ -24,6 +24,7 @@ import type { FlowLine } from '../src/sim/economy';
 import { answerDefaultsPolicy, DOMAIN_POLICIES } from '../src/sim/policy';
 import { startProject } from '../src/sim/projects';
 import { checkOptimusInvariants, optimusShortfallReason, stepOptimus } from '../src/sim/optimus';
+import { marketCalibration } from '../src/sim/markets';
 import { gapOOM, releasedBehindOOM } from '../src/sim/research';
 import { createRng, gauss } from '../src/sim/rng';
 import { selectBuildTab, selectLaunchTab } from '../src/sim/selectors';
@@ -468,6 +469,9 @@ describe('R-32 训练影子价 v_train 不随落后变大', () => {
     const s = started(2);
     toPhase2(s);
     advance(s, 7, { policy: answerDefaultsPolicy });
+    // M5 I5c：阶段二的训练下限（能力目标）在 G 低于 Optimus 能力系数的参考门槛时把训练份额托到开局的 0.5（封顶，有意让落后
+    // 影响份额，但不超过开局）；这里只测 v_train 本身不随落后变，把 G 摆在参考门槛之上 3.5 个量级，落后 3 个量级后仍在门槛之上，下限不咬住。
+    s.grok.G = marketCalibration().refStructuredPhysG + 3.5;
     // 同 tests/m4-compute.test.ts 的 setValues：v_train : v_lease : v_serve = 1 : 2 : 2.5，服务需求、现货市场都吃得下
     const c = s.compute, m = c.metrics;
     const fleet = m.totalFlops / m.totalW;

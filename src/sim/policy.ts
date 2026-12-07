@@ -121,6 +121,21 @@
 //   没有机制后果，重型卫星路线本来就达不到 2035–2040 年的颗数要求，默认策略不为它改造小卫星（报告给 J）。
 // - “清单非空”的几处：发射异常（launchAnomaly）照旧把 SPS 套件算作积压（套件先装载，排着队就说明连最优先的载荷都运不完）；
 //   壳层负载（shellLoad）不算 SPS 套件（它们去地球同步轨道，不占 LEO 壳层）。
+//
+// 【M5-I5c：阶段一至三别让 Grok 掉队、阶段二人手不主导】（调度方 W-10、W-16；阈值在 balance.ts 的「M5-I5c」小节。只读公开量。）
+// - 训练下限（computeAlloc → grokTrainFloorShare）：算力三分按边际价值分完以后，训练份额不低于下面两个目标里大的那个所要的份额，
+//   缺的先从边际价值低的那份（出租或服务，服务至少留 POLICY_COMPUTE_SERVE_MIN_SHARE）挪。所要份额是闭式：平滑训练算力 ×
+//   10^(目标 − G) ÷ 可分配算力，与平滑的状态无关、不会冲过头；下限不咬住时分配与以前逐位相同。阶段一 computeAlloc 不发行动，不用。
+//   · 能力目标（只在阶段二）：G 不低于结构化体力市场的参考门槛（markets.marketCalibration().refStructuredPhysG，Optimus 页签上的
+//     “Grok 能力系数”就按它算）+ POLICY_GROK_CAP_MARGIN_OOM，份额封顶在开局的训练份额 GROK_TRAIN_SHARE_START。能力系数低时
+//     每台 Optimus 干的活少，工厂的 Optimus 补不上人手，阶段二的人手瓶颈主要是它（W-16 的根因之一）。
+//   · 前沿目标（阶段二、三；阶段四起不管）：连续落后的季度数到了第一次前沿预警（streakQ ≥ POLICY_FRONTIER_STREAK_Q）时，季度快照的差距
+//     不低于 −(SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)，份额封顶 POLICY_GROK_TRAIN_FLOOR_MAX。差距回到线以内、下一次
+//     快照计数清零后下限就松开，分配回到边际价值的分法。前沿预警本身回答“知道了”（理由见 answerFor）。
+// - 人手卡着时 Terafab 模块不加急（buildout，阶段二起）：加急多花 60% 的钱、多要 60% 的人手，只快 25%；人手不够时所有项目一起按
+//   供给 / 需求拖慢，加急反而拖慢别的项目。
+// - 阶段二起的 Terafab 模块按人手缩规模（terafabModules）：立完以后在建项目要的人手不超过现有人手的 POLICY_P2_TERAFAB_LABOUR_MAX 倍
+//   （projects.projectLabourLoad，界面上立项预览的同一个数）。阶段二中段的人手瓶颈另一半来自一次立太大的模块。
 
 import {
   DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, POLICY_ALLOCATION_FLOOR, POLICY_ALLOCATION_HYSTERESIS, POLICY_CASH_CRITICAL_DAYS,
@@ -151,6 +166,8 @@ import {
   POLICY_P3_SHELTER_FIRST_MULT, POLICY_P3_STORAGE_LEAD_DAYS,
   RELATED_PARTY_LIMIT_USD_PER_YEAR,
   STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_MAX_FLIGHTS,
+  POLICY_FRONTIER_MARGIN_OOM, POLICY_FRONTIER_STREAK_Q, POLICY_GROK_CAP_MARGIN_OOM, POLICY_GROK_TRAIN_FLOOR_MAX, SIDEKICK_LEAD_OOM,
+  POLICY_P2_TERAFAB_LABOUR_MAX, GROK_TRAIN_SHARE_START,
 } from '../data/balance';
 import { MEDIAN, STEPS_PER_YEAR, T0, sampleParams, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
@@ -179,8 +196,11 @@ import {
 import {
   optimusCapacityPerYear, optimusChipNeedWPerYear, optimusLineBlockedReason, optimusStockTotal,
 } from './optimus';
+import { marketCalibration } from './markets';
 import { phaseThresholds } from './phases';
-import { projectDailyCostUsd, projectEntity, projectEtaInterval, templateCostUsd, type Project } from './projects';
+import {
+  projectCostUsd, projectDailyCostUsd, projectEntity, projectEtaInterval, projectLabourLoad, templateCostUsd, type Project,
+} from './projects';
 import { SPS_ETA_GRID, SPS_ETA_GROUND, SPS_ETA_SPACE, SPS_KIT_KG_PER_W, SPS_NEED_PER_W } from './sps';
 import { createRng } from './rng';
 import type { ForecastQuestion } from './signals';
@@ -360,6 +380,12 @@ function answerFor(v: View, d: Decision): string {
     case 'alignmentBrink':
       // 对齐临界（D5a，D5b 3.8）：全面收回。失控不可挽回，研究提速与人力成本的节省等风险回落以后选档规则会再拿回来。
       return pick('recallAll');
+    case 'frontierWarning':
+      // 前沿预警（M5 I5c，调度方 W-10）：知道了。追前沿的事由 computeAlloc 的训练下限（grokTrainFloorShare）做——预警的同一个
+      // 计数（streakQ ≥ POLICY_FRONTIER_STREAK_Q）当天就把算力挪给训练，先挪边际价值低的那份。'train' 会把出租份额一次清零，
+      // 哪怕出租比服务值钱，而且同一次 computeAlloc 就按边际价值重新分掉；'research'（研究支出 ×2）同一次 researchSpend 就被
+      // 重设回规则的水平。差距几乎全在算力上（玩家的软件效率不低于前沿），加研究也追不回来。
+      return pick('ack');
     case 'forecastQuestion':
       // 预测题用 answerForecast 回答（answerAction）；找不到题目时才走到这里，选“不作答”。
       return d.defaultOptionId;
@@ -828,7 +854,8 @@ function buildout(v: View, out: Action[]): void {
   // Terafab 模块：钱不紧就开加急档（芯片是阶段二最长的一段，模块晚一年就要多靠外购撑一年）。钱紧时回到正常档：模块造价是
   // 百亿美元级，加急多花的 60% 会挤掉卫星和芯片订单（参考线试过“不缺钱就加急”，阶段二中位慢了约 3 分钟）。
   for (const p of activeOf(v, 'terafabModule')) {
-    const want = rushLevelHyst(v, p, true, pendingRush);
+    // M5-I5c：人手卡着时不加急（加急多花 60% 的钱、多要 60% 的人手，只快 25%；人手不够时所有项目一起按 供给 / 需求 拖慢）
+    const want = tight(v, 'labour') ? 2 : rushLevelHyst(v, p, true, pendingRush);
     if (p.funding !== want) out.push({ type: 'setProjectFunding', projectId: p.id, level: want });
   }
   terafabModules(v, out, broke);
@@ -893,7 +920,14 @@ function terafabModules(v: View, out: Action[], broke: boolean): void {
   const want = Math.ceil((gap * POLICY_TERAFAB_GAP_MULT) / perWaferMonth / POLICY_TERAFAB_MODULE_STEP) * POLICY_TERAFAB_MODULE_STEP;
   const afford = Math.floor((v.budgetDaily * POLICY_TERAFAB_MODULE_BUDGET_DAYS) / terafabModuleCostUsd(1) / POLICY_TERAFAB_MODULE_STEP)
     * POLICY_TERAFAB_MODULE_STEP;
-  const size = Math.min(want, afford);
+  let size = Math.min(want, afford);
+  // M5-I5c：人手上限。立完以后在建项目要的人手不超过现有人手的 POLICY_P2_TERAFAB_LABOUR_MAX 倍（界面立项预览上的“人手占用”）：
+  // 人手不够时所有在建项目按 供给 / 需求 一起拖慢，模块是阶段二最大的一笔项目花费，先缩小它，等 Optimus 多起来再立下一个。
+  const load = projectLabourLoad(s, 'terafabModule', projectCostUsd(s.projects.list, 'terafabModule', POLICY_TERAFAB_MODULE_STEP, null));
+  if (load !== null && load.own > 0) {
+    const steps = Math.floor((POLICY_P2_TERAFAB_LABOUR_MAX - load.before) / load.own + 1e-9);
+    if (size > steps * POLICY_TERAFAB_MODULE_STEP) size = steps * POLICY_TERAFAB_MODULE_STEP;
+  }
   if (size >= POLICY_TERAFAB_MODULE_STEP) out.push({ type: 'startProject', template: 'terafabModule', size, powerSource: null });
 }
 
@@ -1246,14 +1280,61 @@ function computeAlloc(v: View, out: Action[]): void {
   const minServe = Math.min(POLICY_COMPUTE_SERVE_MIN_SHARE * rest, Math.max(0, room - lease.w));
   if (serve.w < minServe) serve.w = minServe;
   const floorPct = (x: number): number => Math.floor(x * 100 + 1e-9) / 100; // 1e-9：只吸收浮点误差
-  const leaseShare = floorPct(lease.w / rest);
-  const serveShare = Math.min(1 - leaseShare, floorPct(serve.w / rest));
-  const trainShare = Math.max(0, Math.round((1 - leaseShare - serveShare) * 100) / 100);
+  let leaseShare = floorPct(lease.w / rest);
+  let serveShare = Math.min(1 - leaseShare, floorPct(serve.w / rest));
+  let trainShare = Math.max(0, Math.round((1 - leaseShare - serveShare) * 100) / 100);
+  // M5-I5c：训练下限（grokTrainFloorShare）。按边际价值分出来的训练份额不够时，从后填的那一项（价值低的）先扣，再扣先填的那一项；
+  // 服务不扣到 POLICY_COMPUTE_SERVE_MIN_SHARE 以下。下限不咬住时上面的分法原样不动。
+  const floor = grokTrainFloorShare(s, rest);
+  if (floor > trainShare) {
+    let need = Math.round((floor - trainShare) * 100) / 100;
+    const serveKeep = Math.min(serveShare, POLICY_COMPUTE_SERVE_MIN_SHARE);
+    for (const k of serveFirst ? ['lease', 'serve'] as const : ['serve', 'lease'] as const) {
+      const have = k === 'lease' ? leaseShare : serveShare - serveKeep;
+      const cut = Math.max(0, Math.min(need, have));
+      if (k === 'lease') leaseShare = Math.round((leaseShare - cut) * 100) / 100;
+      else serveShare = Math.round((serveShare - cut) * 100) / 100;
+      need -= cut;
+    }
+    trainShare = Math.max(0, Math.round((1 - leaseShare - serveShare) * 100) / 100);
+  }
   const change = Math.max(Math.abs(leaseShare - a.lease), Math.abs(serveShare - a.serve), Math.abs(trainShare - a.train));
   const overRoom = (a.lease + a.serve) * rest > room * (1 + 1e-9);
   if (change > POLICY_COMPUTE_ALLOC_HYSTERESIS + 1e-9 || (overRoom && change > 1e-9)) { // 1e-9：份额是 1% 的整数倍，差正好 5% 不算超过
     out.push({ type: 'setComputeAllocation', lease: leaseShare, serve: serveShare, train: trainShare });
   }
+}
+
+/**
+ * 训练份额的下限（M5-I5c；调度方 W-10、W-16），占可分配算力 rest（瓦）的份额，按 1% 向上取整；不需要时为 0。两个目标各有封顶，取大者
+ * （都是界面上的公开读数）：
+ *   能力目标（只在阶段二，封顶开局的训练份额 GROK_TRAIN_SHARE_START）：G 到 Optimus 能力系数的参考门槛（markets 校准里的公开常数，
+ *     optimus.capabilityFactor 同一个数）+ POLICY_GROK_CAP_MARGIN_OOM——能力系数不到 100% 时 Optimus 的劳动打折，阶段二人手因此卡住；
+ *   前沿目标（阶段二、三，连续落后到第一次前沿预警 streakQ ≥ POLICY_FRONTIER_STREAK_Q 起；封顶 POLICY_GROK_TRAIN_FLOOR_MAX）：
+ *     季度快照的前沿 G − (SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)——离配角线留出余量。阶段四起归 I5a，这里不管。
+ * G = G0 + log10(平滑训练算力 / 开局训练算力) + ln S_p / ln10（research.grokGFromInputs），所以让 G 到 G* 要的平滑训练算力是
+ * 现在的平滑值 × 10^(G* − G)：这个乘积只看软件效率和目标，与平滑到哪儿无关，训练份额按它设下去不会因为 91 天的平滑来回过冲。
+ * 换成份额：÷ (rest × 平均每瓦算力)（compute.summarizeCompute 的折算）。差距追回来、边际价值分出的训练已经够时，下限不再咬住，
+ * 分配回到原来的规则。
+ */
+function grokTrainFloorShare(s: GameState, rest: number): number {
+  const g = s.grok, m = s.compute.metrics;
+  if (!(rest > 0) || !(m.totalW > 0) || !(m.totalFlops > 0) || !(g.trainFlopsSmooth > 0)) return 0;
+  const restFlops = rest * (m.totalFlops / m.totalW);
+  /** 让 G 到 target 要的训练份额（按 1% 向上取整），不超过 max。 */
+  const shareFor = (target: number, max: number): number => {
+    const share = (g.trainFlopsSmooth * Math.pow(10, target - g.G)) / restFlops;
+    if (!(share > 0)) return 0;
+    const up = Math.ceil(share * 100 - 1e-9) / 100;   // 1e-9：只吸收浮点误差
+    return up < max ? up : max;
+  };
+  let floor = 0;
+  if (s.phase.current === 2) floor = shareFor(marketCalibration().refStructuredPhysG + POLICY_GROK_CAP_MARGIN_OOM, GROK_TRAIN_SHARE_START);
+  if (s.phase.current <= 3 && s.run.sidekick.streakQ >= POLICY_FRONTIER_STREAK_Q) {
+    const f = shareFor(s.markets.snapshot.G - (SIDEKICK_LEAD_OOM - POLICY_FRONTIER_MARGIN_OOM), POLICY_GROK_TRAIN_FLOOR_MAX);
+    if (f > floor) floor = f;
+  }
+  return floor;
 }
 
 /** 研究要缓解的需求。labour、optimus、lunar 是 M4-I 加的（阶段二的人手、Optimus 门槛；阶段三的月面）。 */

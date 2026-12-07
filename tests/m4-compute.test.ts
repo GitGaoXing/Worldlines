@@ -15,6 +15,7 @@ import {
   activeLeasedW, sellableW, serveUsdPerFlopsYear, spotBaseUsdPerWYear, spotCapW, spotUsdPerFlopsYear, stepCompute, summarizeCompute,
   trainShadowUsdPerFlopsYear,
 } from '../src/sim/compute';
+import { marketCalibration } from '../src/sim/markets';
 import { addCohort, backhaulCapacityBps, currentSatTech, satSpec, specEffectiveW, summarizeOrbital, type SatSpec } from '../src/sim/orbital';
 import { answerDefaultsPolicy, defaultPolicy, DOMAIN_POLICIES } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
@@ -306,11 +307,16 @@ describe('阶段二整段推进（不变量全开）', () => {
 });
 
 describe('默认策略的 computeAlloc 规则（设计 5.8）', () => {
-  /** 阶段二的一局（2027 年，地面算力），读数先算出来。 */
+  /**
+   * 阶段二的一局（2027 年，地面算力），读数先算出来。M5 I5c：阶段二的训练下限（能力目标，policy.grokTrainFloorShare）在 2027 年的
+   * G 下会咬住（G 远低于 Optimus 能力系数的参考门槛，训练份额被托到开局的 0.5）；这里把 G 摆到参考门槛之上 1 个量级，只测边际价值的
+   * 分法（下限不咬住时与 I5c 之前逐位相同；下限本身见 tests/m5-i5c-policy.test.ts）。
+   */
   function phase2Base(seed = 2): GameState {
     const s = started(seed);
     toPhase2(s);
     advance(s, 7, { policy: answerDefaultsPolicy });
+    s.grok.G = marketCalibration().refStructuredPhysG + 1;
     return s;
   }
 

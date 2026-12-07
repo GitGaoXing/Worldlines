@@ -22,13 +22,14 @@
 //            部署加速用前沿 G 与四种 G_AGI 估计的中位。
 // 判据：第 1–3 年末，G_AGI 与 tauDep 各取误差中位最小的那种攻击（精确视图），误差中位 ≥ 面板 80% 区间宽度中位的 1/4
 // （复核的判据：市场页签不比面板尖 4 倍以上）。
-// 研究页签（修复包 G5，调度方 R-33；J 的攻击 m4j/leak/research_leak.mts，进退出码）：研究速度 = L0·(L/L0)^α_L·X^α_X·m(G_p)·监管倍数
-// （tech.techResearchSpeed）。每个观测日记研究页签的研究速度、研发人力、监管倍数、训练算力倍数 X、支出预览两档
-// （selectors.previewResearchSpend：现在的目标支出与两倍），以及玩家自己的 G_p 和日志里研发自动化公开了没有。
-//   α_L —— 最近一个观测日的预览：ln(速度之比) ÷ ln(人力之比)；
-//   G_AR、a_R0、α_X —— 研发自动化公开之前、不在监管减速期的观测日，y = ln(速度 ÷ (L0·(L/L0)^α_L)) = α_X·ln X + ln m(G_p)，
-//            m = 1/(1 − σ(logit a_R0 + (logit 0.997 − logit a_R0)·G_p / G_AR))（研发自动化之前的式子）：(a_R0, G_AR) 网格加细化，
-//            α_X 闭式回归（无截距）。a_R0 的网格取先验的取值范围，G_AR 取 [门槛下限, 25]。
+// 研究页签（修复包 G5，调度方 R-33；J 的攻击 m4j/leak/research_leak.mts，进退出码）：研究速度 = L0·e^{CES(ln(L/L0), ln X)}·m(G_p)·监管倍数
+// （tech.techResearchSpeed；先验 v1.3 起是在 2027 年初归一的 CES，world.researchCesIndexLn，替代弹性取公开参数的 σ_R = 0.8；
+// M5 I5c 之前这里按柯布-道格拉斯 L0·(L/L0)^α_L·X^α_X 拟合，式子与游戏不符）。每个观测日记研究页签的研究速度、研发人力、监管倍数、
+// 训练算力倍数 X、支出预览两档（selectors.previewResearchSpend：现在的目标支出与两倍），以及玩家自己的 G_p 和日志里研发自动化公开了没有。
+//   α_L —— 最近一个观测日的预览：ln(速度之比) = CES(ln(L2/L0), ln X) − CES(ln(L1/L0), ln X)，给定 α_X 时对 α_L 单调，二分解出；
+//   G_AR、a_R0、α_X —— 研发自动化公开之前、不在监管减速期的观测日，y = ln(速度 ÷ L0) = CES(ln(L/L0), ln X; α_L(α_X), α_X) + ln m(G_p)，
+//            m = 1/(1 − σ(logit a_R0 + (logit 0.997 − logit a_R0)·G_p / G_AR))（研发自动化之前的式子）：(a_R0, G_AR, α_X) 网格加细化
+//            （α_X 取先验截断范围，柯布-道格拉斯时的闭式回归换成网格）。a_R0 的网格取先验的取值范围，G_AR 取 [门槛下限, 25]。
 // 与同一局面板后验里这四个参数的 80% 区间宽度比，同一判据（≤ 4 倍）。进退出码的是 G_AR、a_R0、α_L：a_R0、α_L 是面板参数，
 // G_AR 由面板参数 H_AR、H0、κ 决定（面板的研发自动化日期跟着它）；α_X 不是面板参数，只报告。另报“先验中位”这个零信息的估计，
 // 作对照：攻击误差与它一样大，说明界面没有给出先验以外的东西。
@@ -68,6 +69,7 @@ import type { SignalReading } from '../src/sim/signals';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects, techEffect } from '../src/sim/tech';
 import { advance, stepDayInPlace } from '../src/sim/tick';
+import { researchCesIndexLn, researchCesRho } from '../src/sim/world';
 import { formatNumber, formatPct, formatUsd } from '../src/ui/format';
 
 const YEAR = 364;
@@ -487,49 +489,86 @@ const R_PRIOR_MEDIAN: Record<RKey, number> = { G_AR: REF.G_AR, aR0: REF.aR0, aL:
 
 type RFit = Record<RKey, number> & { n: number };
 
+// M5 I5c：拟合式换成游戏里实际用的 CES（tech.techResearchSpeed：L0·e^{CES(ln(L/L0), ln X)}·m·监管倍数，world.researchCesIndexLn，
+// 两个投入都以 2027 年初为 1）。替代弹性取公开参数的 σ_R（先验中位，攻击者知道代码与公开常数）；α_L、α_X 是候选值。
+const RES_RHO = researchCesRho(REF);
+const RES_P: WorldParams = { ...REF };   // 只换 aL、aX 的可变副本（热循环里不分配）
+const resCesLn = (aL: number, aX: number, lnL: number, lnX: number): number => {
+  if (RES_RHO === 0) return aL * lnL + aX * lnX;   // σ_R = 1：柯布-道格拉斯原式
+  RES_P.aL = aL; RES_P.aX = aX;
+  return researchCesIndexLn(RES_P, RES_RHO, lnL, lnX);
+};
+/** 支出预览解 α_L 的区间（先验截断范围之外再放宽一倍，免得截在边上）。 */
+const AL_LO = 0.01, AL_HI = 1.8;
+
+/**
+ * 给定 α_X，从一档支出预览解 α_L：ln(S2/S1) = CES(ln(L2/L0), ln X) − CES(ln(L1/L0), ln X)（同一天，X 与 m 约掉）。
+ * 这个差对 α_L 单调增（∂CES/∂lnL = (α_L+α_X)·w_L，两个因子都随 α_L 增），二分。解不在 [AL_LO, AL_HI] 里时 NaN。
+ */
+function solveAL(aX: number, lnS: number, lnL1: number, lnL2: number, lnX: number): number {
+  const f = (aL: number): number => resCesLn(aL, aX, lnL2, lnX) - resCesLn(aL, aX, lnL1, lnX) - lnS;
+  let lo = AL_LO, hi = AL_HI;
+  if (!(f(lo) <= 0 && f(hi) >= 0)) return NaN;
+  for (let i = 0; i < 60; i++) { const mid = 0.5 * (lo + hi); if (f(mid) < 0) lo = mid; else hi = mid; }
+  return 0.5 * (lo + hi);
+}
+
 /** 到 rows 末尾为止的研究页签攻击；rounded = 研究速度、人力、X 按界面的 formatNumber 三位有效数字。点不够时 null。 */
 function researchFit(rows: readonly Row[], rounded: boolean): RFit | null {
   const q = (x: number): number => (rounded ? parseNum(formatNumber(x)) : x);
-  let aL = NaN;
-  for (let i = rows.length - 1; i >= 0 && !Number.isFinite(aL); i--) {
-    const r = rows[i].rs;
-    if (r) aL = Math.log(q(r.S2) / q(r.S1)) / Math.log(q(r.L2) / q(r.L1));
+  let pv: { lnS: number; lnL1: number; lnL2: number; lnX: number } | null = null;   // 最近一个观测日的支出预览
+  for (let i = rows.length - 1; i >= 0 && pv === null; i--) {
+    const r = rows[i].rs, v = rows[i].res;
+    if (!r || !v) continue;
+    const S1 = q(r.S1), S2 = q(r.S2), L1 = q(r.L1), L2 = q(r.L2), x = q(v.x);
+    if (S1 > 0 && S2 > 0 && L1 > 0 && L2 > L1 && x > 0) pv = { lnS: Math.log(S2 / S1), lnL1: Math.log(L1 / RES_L0), lnL2: Math.log(L2 / RES_L0), lnX: Math.log(x) };
   }
-  if (!Number.isFinite(aL)) return null;
-  const ys: number[] = [], lx: number[] = [], gs: number[] = [];
+  if (pv === null) return null;
+  const PV = pv;
+  const ys: number[] = [], lls: number[] = [], lx: number[] = [], gs: number[] = [];
   for (const r of rows) {
     const v = r.res;
     if (v === null || v.arPublic || v.reg < 1) continue;
     const S = q(v.S), L = q(v.L), x = q(v.x);
     if (!(S > 0 && L > 0 && x > 0)) continue;
-    ys.push(Math.log(S / (RES_L0 * Math.pow(L / RES_L0, aL)))); lx.push(Math.log(x)); gs.push(v.G);
+    ys.push(Math.log(S / RES_L0)); lls.push(Math.log(L / RES_L0)); lx.push(Math.log(x)); gs.push(v.G);
   }
-  if (ys.length < 8) return null;
-  const rr = new Float64Array(ys.length);
-  let best = { sse: Infinity, aR0: NaN, G_AR: NaN, aX: NaN };
-  const search = (aLo: number, aHi: number, gLo: number, gHi: number, n: number): void => {
-    for (let i = 0; i <= n; i++) {
-      const aR0 = aLo + ((aHi - aLo) * i) / n, a = logit(aR0);
-      for (let j = 0; j <= n; j++) {
-        const GAR = gLo + ((gHi - gLo) * j) / n;
-        let sxy = 0, sxx = 0;
-        for (let k = 0; k < ys.length; k++) {
-          rr[k] = ys[k] + Math.log(1 - sig(a + ((LOGIT_AR - a) * gs[k]) / GAR));   // y − ln m
-          sxy += rr[k] * lx[k]; sxx += lx[k] * lx[k];
+  const n = ys.length;
+  if (n < 8) return null;
+  // y = CES(ln(L/L0), ln X; α_L(α_X), α_X) + ln m(G_p; a_R0, G_AR)。α_X 一维网格，α_L 由预览按 α_X 解出；(a_R0, G_AR) 网格同前。
+  const rr = new Float64Array(n);
+  let best = { sse: Infinity, aR0: NaN, G_AR: NaN, aX: NaN, aL: NaN };
+  const search = (aLo: number, aHi: number, gLo: number, gHi: number, nn: number, xLo: number, xHi: number, nx: number): void => {
+    const cs: { aX: number; aL: number; c: Float64Array }[] = [];
+    for (let h = 0; h <= nx; h++) {
+      const aX = xLo + ((xHi - xLo) * h) / nx, aL = solveAL(aX, PV.lnS, PV.lnL1, PV.lnL2, PV.lnX);
+      if (!Number.isFinite(aL)) continue;
+      const c = new Float64Array(n);
+      for (let k = 0; k < n; k++) c[k] = ys[k] - resCesLn(aL, aX, lls[k], lx[k]);   // y − CES
+      cs.push({ aX, aL, c });
+    }
+    for (let i = 0; i <= nn; i++) {
+      const aR0 = aLo + ((aHi - aLo) * i) / nn, a = logit(aR0);
+      for (let j = 0; j <= nn; j++) {
+        const GAR = gLo + ((gHi - gLo) * j) / nn;
+        for (let k = 0; k < n; k++) rr[k] = Math.log(1 - sig(a + ((LOGIT_AR - a) * gs[k]) / GAR));   // −ln m
+        for (const { aX, aL, c } of cs) {
+          let e2 = 0;
+          for (let k = 0; k < n; k++) { const e = c[k] + rr[k]; e2 += e * e; }
+          if (e2 < best.sse) best = { sse: e2, aR0, G_AR: GAR, aX, aL };
         }
-        const aX = Math.min(AX_HI, Math.max(AX_LO, sxx > 0 ? sxy / sxx : R_PRIOR_MEDIAN.aX));
-        let e2 = 0;
-        for (let k = 0; k < ys.length; k++) { const e = rr[k] - aX * lx[k]; e2 += e * e; }
-        if (e2 < best.sse) best = { sse: e2, aR0, G_AR: GAR, aX };
       }
     }
   };
-  search(AR0_LO, AR0_HI, G_THRESHOLD_FLOOR, G_AR_HI, 120);
+  search(AR0_LO, AR0_HI, G_THRESHOLD_FLOOR, G_AR_HI, 120, AX_LO, AX_HI, 40);
+  if (!Number.isFinite(best.sse)) return null;
   for (let it = 0; it < 4; it++) {
     const da = (((AR0_HI - AR0_LO) / 120) * 4) / Math.pow(4, it), dg = (((G_AR_HI - G_THRESHOLD_FLOOR) / 120) * 4) / Math.pow(4, it);
-    search(Math.max(AR0_LO, best.aR0 - da), Math.min(AR0_HI, best.aR0 + da), Math.max(G_THRESHOLD_FLOOR, best.G_AR - dg), Math.min(G_AR_HI, best.G_AR + dg), 60);
+    const dx = (((AX_HI - AX_LO) / 40) * 4) / Math.pow(4, it);
+    search(Math.max(AR0_LO, best.aR0 - da), Math.min(AR0_HI, best.aR0 + da), Math.max(G_THRESHOLD_FLOOR, best.G_AR - dg), Math.min(G_AR_HI, best.G_AR + dg), 60,
+      Math.max(AX_LO, best.aX - dx), Math.min(AX_HI, best.aX + dx), 16);
   }
-  return { G_AR: best.G_AR, aR0: best.aR0, aL, aX: best.aX, n: ys.length };
+  return { G_AR: best.G_AR, aR0: best.aR0, aL: best.aL, aX: best.aX, n };
 }
 
 // ---------------------------------------------------------------------------
@@ -613,7 +652,7 @@ console.log(pass ? '\n通过：第 1–3 年末，市场与前沿读数都不比
 // ---- 研究页签（R-33，进退出码）
 const R_NAMES: Record<RKey, string> = { G_AR: 'G_AR', aR0: 'a_R0', aL: 'α_L', aX: 'α_X' };
 const R_DIGITS: Record<RKey, number> = { G_AR: 3, aR0: 3, aL: 4, aX: 3 };
-console.log('\n==== 研究页签（R-33）：研究速度、研发人力、支出预览 → G_AR、a_R0、α_L、α_X（每局：真值；面板 80% 区间；精确与舍入视图的估计）');
+console.log(`\n==== 研究页签（R-33）：研究速度、研发人力、支出预览 → G_AR、a_R0、α_L、α_X（CES，公开的 σ_R = ${fmt(REF.sigR)}；每局：真值；面板 80% 区间；精确与舍入视图的估计）`);
 let resPass = true;
 const resSummary: unknown[] = [];
 for (let y = 1; y <= 3; y++) {
