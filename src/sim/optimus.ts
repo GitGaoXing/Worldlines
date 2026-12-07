@@ -44,6 +44,8 @@
 // - 人手压力 labour（人年/年，阶段二起才算；阶段一停在 0/0）：需求 = 在建项目的年化计划花费 × PROJECT_LABOUR_PERSON_YEARS_PER_USD；
 //   供给 = LABOUR_HUMAN_PERSON_YEARS_PER_YEAR × (1 + projects.hiringBoost) + 工厂 Optimus。
 //   labourFactor(s) = clamp(供给 / 需求, LABOUR_MIN_FACTOR, 1)，projects.stepProjects 的推进速度乘它（阶段一恒为 1）。
+//   需求、供给的式子（labourDemandPersonYears、labourSupplyPersonYears、labourOfDailyUsd）也给立项的人手上限用
+//   （projects.projectLabourLoad，M4 修复 G2 / R-35），两边不各算各的。
 //
 // 【召回】阶段二起、没有进行中的召回时，每天以 OPTIMUS_RECALL_P_PER_DOUBLING × log2(今天的累计 / 昨天的累计) × techEffect('optimusRecallRate')
 //   的概率出事（扩产越快越容易出事），严重度在 [OPTIMUS_RECALL_SEVERITY_MIN, 1] 里抽，开 'optimusRecall' 决策：
@@ -74,6 +76,7 @@ import { adjustCredibility, hiringBoost, projectDailyCostUsd } from './projects'
 import { chance, uniform } from './random';
 import { techEffect } from './tech';
 import type { ActionResult, OptimusAction } from './actions';
+import type { Project } from './projects';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
 
@@ -392,15 +395,30 @@ function redeploy(s: GameState): void {
   }
 }
 
-/** 在建项目要的人手，人年/年 = Σ（在拨款的在建项目的计划日费用）× 364 × PROJECT_LABOUR_PERSON_YEARS_PER_USD。 */
-function projectLabourDemand(s: GameState): number {
+/**
+ * 在建项目要的人手，人年/年 = Σ（在拨款的在建项目的计划日费用）× 364 × PROJECT_LABOUR_PERSON_YEARS_PER_USD。
+ * 人手压力的需求（stepOptimus）与立项的人手上限（projects.projectLabourLoad，M4 修复 G2 / R-35）共用这一条，不各算各的。
+ */
+export function labourDemandPersonYears(list: readonly Project[]): number {
   let usdPerDay = 0;
-  const list = s.projects.list;
   for (let i = 0; i < list.length; i++) {
     const p = list[i];
     if (p.status === 'active' && p.funding > 0) usdPerDay += projectDailyCostUsd(p);
   }
+  return labourOfDailyUsd(usdPerDay);
+}
+
+/** 每天花 usdPerDay 美元的项目要的人手，人年/年 = usdPerDay × 364 × PROJECT_LABOUR_PERSON_YEARS_PER_USD（上面的需求与立项时新项目自己的那份都用它）。 */
+export function labourOfDailyUsd(usdPerDay: number): number {
   return usdPerDay * DAYS_PER_YEAR * PROJECT_LABOUR_PERSON_YEARS_PER_USD;
+}
+
+/**
+ * 现有人手，人年/年 = 人类员工 × (1 + 招聘加成) + 工厂 Optimus 的劳动（读当前的 labourPersonYearsPerYear）。
+ * 人手压力的供给（stepOptimus）与立项的人手上限共用。
+ */
+export function labourSupplyPersonYears(s: GameState): number {
+  return LABOUR_HUMAN_PERSON_YEARS_PER_YEAR * (1 + hiringBoost(s)) + s.optimus.labourPersonYearsPerYear;
 }
 
 /** 召回的决策草稿（severity 是出事时抽的严重度）。 */
@@ -478,8 +496,8 @@ export function stepOptimus(s: GameState): void {
   // ---- 劳动与人手压力
   o.labourPersonYearsPerYear = o.stock.factory * OPTIMUS_PERSON_YEARS_PER_UNIT * (p2 ? techEffect(s, 'optimusLabor') : 1) * capabilityFactor(s);
   if (p2) {
-    o.labour.demand = projectLabourDemand(s);
-    o.labour.supply = LABOUR_HUMAN_PERSON_YEARS_PER_YEAR * (1 + hiringBoost(s)) + o.labourPersonYearsPerYear;
+    o.labour.demand = labourDemandPersonYears(s.projects.list);
+    o.labour.supply = labourSupplyPersonYears(s);
   }
   o.pressure.demand = o.targetPerYear !== null ? o.targetPerYear : perYear;
   o.pressure.supply = perYear;

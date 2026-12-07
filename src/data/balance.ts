@@ -13,7 +13,7 @@
 export const DAYS_PER_YEAR = 364;
 /** 世界层每步的游戏日数。 */
 export const DAYS_PER_WEEK = 7;
-/** 每个季度的天数（季度董事会、财报）。 */
+/** 每个季度的天数（阶段一、二的董事会间隔、财报）。 */
 export const DAYS_PER_QUARTER = DAYS_PER_YEAR / 4;
 /** 基础流速：游戏日/现实分钟。阶段一、二是 1 个月/分钟（PLAN「时间与决策」）。 */
 export const BASE_DAYS_PER_MINUTE = DAYS_PER_YEAR / 12;
@@ -375,9 +375,16 @@ export const RELATED_PARTY_CREDIBILITY_HIT = 5;
 // 事件
 // ============================================================================
 
-/** 季度董事会的间隔，天。 */
-export const BOARD_INTERVAL_DAYS = DAYS_PER_QUARTER;
-/** 模型发布事件的平均间隔，天。 */
+/**
+ * 董事会的间隔，现实分钟（M4 修复 G2，调度方 R-36：董事会按现实分钟排）。events.ts 按排期当时所在阶段的流速
+ * （pacing.daysForMinutes，倍速 ×1）折成游戏日：阶段一、二 = 一个季度 91 天（3 × 364/12 在浮点上正好是 91，逐位不变），阶段三 182 天，
+ * 阶段四 273 天，阶段五起 364 天。写成“一季度 ÷ 基础流速”，换算回来是精确的季度天数。
+ */
+export const BOARD_INTERVAL_MINUTES = DAYS_PER_QUARTER / BASE_DAYS_PER_MINUTE;
+/**
+ * 模型发布事件的平均间隔，游戏日（R-36 拍板：仍按游戏日，不随阶段流速变——发布节奏决定玩家的 Grok 多快跟上前沿，是游戏机制，
+ * 改它会改世界结局；“发布决策”与“模型更新”拆开留给 M5）。
+ */
 export const MODEL_RELEASE_INTERVAL_DAYS = 120;
 /** 目标决策密度：现实分钟/个（PLAN：每 1–2 分钟一个）。 */
 export const DECISION_DENSITY_MINUTES: readonly [number, number] = [1, 2];
@@ -386,7 +393,7 @@ export const DECISION_DENSITY_MINUTES: readonly [number, number] = [1, 2];
 // 开局设定（游戏性；起点的现实数据在 start2027.ts）
 // ============================================================================
 
-/** 开局的资本分配份额（季度董事会可改；键与 economy.CAPEX_LINES 相同，之和为 1）。 */
+/** 开局的资本分配份额（董事会可改；键与 economy.CAPEX_LINES 相同，之和为 1）。 */
 export const CAPITAL_ALLOCATION_START = { launch: 0.2, ground: 0.25, orbital: 0.2, chips: 0.15, research: 0.1, projects: 0.1 } as const;
 /** 开局时新芯片在地面与在轨之间的分配份额（AI1 首飞前全给地面）。 */
 export const CHIP_SPLIT_START = { ground: 1, orbital: 0 } as const;
@@ -415,7 +422,7 @@ export const STANCE_LABELS: Readonly<Record<CapitalStance, string>> = { conserva
 /** 开局的松紧档。 */
 export const CAPITAL_STANCE_START: CapitalStance = 'balanced';
 /**
- * 季度董事会可选的资本计划（份额之和为 1，键同 economy.CAPEX_LINES）。份额只在钱不够分的时候起作用。
+ * 董事会可选的资本计划（份额之和为 1，键同 economy.CAPEX_LINES）。份额只在钱不够分的时候起作用。
  * 计划之间的取舍：份额决定钱紧时谁先拿到钱，松紧档决定现金储备烧得多快（激进 → 一两年内见底，之后只剩经营现金流）。
  */
 export const CAPITAL_PLANS: Readonly<Record<string, {
@@ -1264,6 +1271,28 @@ export const LUNAR_VITAMIN_KG_PER_KG_YEAR = 1e-3;
 export const LUNAR_DRIVER_LOSS_SHARE = 0.01;
 /** 阶段三质量窗口的天数（“364 天里新增在轨质量过半来自月球”，设计 6.6 自行决定）；定长环形缓冲，按游戏日取模。 */
 export const LUNAR_WINDOW_DAYS = DAYS_PER_YEAR;
+/**
+ * 从地球买的月壤产线越买越贵（M4 修复 G2，调度方 R-35，J 的 R-24 修法）：三条月壤产线已立项、没砍掉的规模合计 P（kg/年，在建 + 完工；
+ * 自复制长出来的不算）超过 LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR 之后，边际单价 = 模板表单价 costPerSize ×
+ * (1 + (P − FREE) / LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR)^LUNAR_PLANT_IMPORT_EXP；一个项目的费用 = 边际单价从立项前的 P0 积到 P0 + 规模
+ * （解析积分，拆成几个小项目买、建完再买都一样贵）。额度略大于默认策略的种子（POLICY_P3_SEED_DRIVERS × 投射器吞吐 = 2.2 Mt/年），
+ * 默认玩家不受影响。设定值（游戏性）：J 在副本里量过 REF 1e9 / 5e8、EXP 2 / 3 四组，选了这组。G2 实测（参考线种子 1–3，阶段三默认 40.7–41.7 分钟）：
+ * 进阶段三多买 10 Mt/年（绕过下面的人手上限直接立，计划约 28 万亿美元）91–95 分钟（J 量的线性价是 26 分钟）；正常立项时最大的太阳翼那条
+ * 被人手上限挡下；入口花四分之一现金买（+2.1–2.7 Mt/年）34–35 分钟。
+ */
+export const LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR = 2.5e9;
+export const LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR = 5e8;
+export const LUNAR_PLANT_IMPORT_EXP = 2;
+/**
+ * 立项的人手上限（R-35 的陷阱：付不起的超大项目按计划日费用占人手，所有项目一直降到最低速度）：阶段二起，立完之后在建项目要的人手
+ * 超过现有人手（人类员工 + 工厂 Optimus）的这么多倍就不让立。取 1 / LABOUR_MIN_FACTOR：超过它以后人手系数已经压在下限，
+ * 再多的计划工作量只是让所有项目一起按最低速度拖着。默认玩家立项后最高约 2.6 倍（参考线 2.25、抽样线 2.63，20 个种子），碰不到。
+ */
+export const PROJECT_LABOUR_BLOCK_MULTIPLE = 1 / LABOUR_MIN_FACTOR;
+/** 掩体卡：Boring 现金够在建项目付这么多天以下时用警告色（R-38；与默认策略补钱的线 POLICY_P3_BORING_LOW_DAYS 同值，各自独立）。 */
+export const BORING_CASH_WARN_DAYS = 30;
+/** 掩体卡的“注资”按钮一次补到够付这么多天（R-38；与默认策略补到的天数 POLICY_P3_BORING_RESERVE_DAYS 同值，各自独立）。 */
+export const BORING_CASH_TOPUP_DAYS = 120;
 
 // ---- M4-E：发射扩张（launch.ts）----
 // 归实现包 E（Starship 200 吨运力、发射台年上限档、环评扩容项目、地月货运）。

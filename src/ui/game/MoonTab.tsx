@@ -3,12 +3,12 @@
 // 新项目（月面基地、掩体、产线、电源、储能、投射器）在公司页签立项，规模单位见各项目。读数是情景，不是预测。
 
 import { Card, ProgressBar } from '../components/Basics';
-import { selectLunarTab, type LunarTabView } from '../../sim/selectors';
+import { previewEquity, previewRelatedParty, selectLunarTab, type LunarTabView } from '../../sim/selectors';
 import { formatGameDate } from '../../sim/calendar';
-import { formatNumber, formatPct, formatPower } from '../format';
-import { useGame } from './session';
-import { Hint } from './controls';
-import { formatMetric, formatShareOf } from './units';
+import { formatNumber, formatPct, formatPower, formatUsd } from '../format';
+import { gameStore, useGame } from './session';
+import { ConfirmAction, Hint } from './controls';
+import { formatDays, formatMetric, formatShareOf } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
 /** 自主度的说明只看两个条件：机器人里程碑公开了没有（robPublic）、读数本身（autonomy 与它同一时刻算出，见 selectLunarTab）。
@@ -40,6 +40,44 @@ function BaseCard({ v }: { v: LunarTabView }) {
   );
 }
 
+/** （M4 修复 G2，R-38）掩体的钱：Boring 自己的现金付、不受资本计划管；不够 warnDays 天时警告，给关联交易和 Boring 私募两个入口。 */
+function BoringFunds({ v }: { v: LunarTabView }) {
+  const f = v.boring;
+  const s = gameStore.state;
+  const low = f.runwayDays !== null && f.runwayDays < f.warnDays;
+  const rp = s && f.transferUsd !== null ? previewRelatedParty(s, 'spacex', 'boring', f.transferUsd) : null;
+  const eq = s && f.equityUsd !== null ? previewEquity(s, 'boring', f.equityUsd) : null;
+  const tr = f.transferUsd ?? 0, er = f.equityUsd ?? 0;
+  return (
+    <>
+      <ValueList label="掩体的钱">
+        <ValueRow label="Boring 现金" text={formatUsd(f.cashUsd)} tone={f.stalled ? 'bad' : low ? 'warn' : 'default'}
+          detail={f.runwayDays !== null
+            ? `够在建掩体 ${formatDays(f.runwayDays)}（每天 ${formatUsd(f.dailyUsd)}）；掩体由 Boring 自己的现金付，不受资本计划管`
+            : '没有在建的掩体项目；掩体由 Boring 自己的现金付，不受资本计划管'} />
+      </ValueList>
+      {f.stalled && <Hint>掩体缺钱停工：Boring 的现金用完了，在建掩体今天一分钱没拨到。给 Boring 注资才能复工。</Hint>}
+      {!f.stalled && low && <Hint>Boring 的现金不够在建掩体 {f.warnDays} 天了，花完掩体就停工。</Hint>}
+      {(f.stalled || low) && f.topUpUsd > 0 && (
+        <>
+          <p class="fineprint">补到够 {formatDays(f.topUpDays)}还差 {formatUsd(f.topUpUsd)}。</p>
+          {rp && (
+            <ConfirmAction label={`SpaceX 付掘进款 ${formatUsd(tr)}（关联交易）`} disabled={rp.blocked !== null} variant="primary"
+              question={`确认由 SpaceX 按关联交易（供货结算）付给 Boring ${formatUsd(tr)}？本年关联交易累计将是 ${formatUsd(rp.yearAfterUsd)}，额度 ${formatUsd(rp.limitUsd)}。`}
+              confirmLabel="确认付款" action={{ type: 'relatedPartyTransfer', from: 'spacex', to: 'boring', usd: tr, kind: 'supply' }} />
+          )}
+          {eq && (
+            <ConfirmAction label={`Boring 私募 ${formatUsd(er)}`} disabled={eq.blocked !== null}
+              question={`确认 Boring 私募？卖出 ${formatUsd(er)} 市值的新股，到账 ${formatUsd(eq.netUsd)}，老股东稀释 ${formatPct(eq.dilutionShare, { decimals: 2 })}，不能撤回。`}
+              confirmLabel="确认私募" action={{ type: 'raiseEquity', entity: 'boring', usd: er }} />
+          )}
+          {!rp && !eq && <p class="fineprint">今年的关联交易额度和本季度的 Boring 私募额度都用完了：可以在公司页签的融资里超额划转（会被罚款）。</p>}
+        </>
+      )}
+    </>
+  );
+}
+
 function ShelterCard({ v }: { v: LunarTabView }) {
   const sh = v.shelter;
   return (
@@ -48,6 +86,7 @@ function ShelterCard({ v }: { v: LunarTabView }) {
       <ValueList label="掩体">
         <ValueRow label="已掘出 / 需要" text={`${formatNumber(sh.shieldedM3)} / ${formatNumber(sh.needM3)} m³`} detail={`订下 ${formatNumber(sh.volumeM3)} m³ · 掘进机 ${formatNumber(sh.machines)} 台`} />
       </ValueList>
+      <BoringFunds v={v} />
     </Card>
   );
 }

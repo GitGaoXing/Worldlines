@@ -144,9 +144,9 @@ describe('门槛在等什么', () => {
     s.orbital.productionPerYear = 0;
     expect(phaseWait(s)!.key).toBe('satProduction');
   });
-  it('阶段一以外返回 null', () => {
+  it('阶段一到三以外返回 null（阶段二、三的估计见 m4-fix-g2.test.ts）', () => {
     const s = settled();
-    s.phase.current = 2;
+    s.phase.current = 4;
     expect(phaseWait(s)).toBeNull();
   });
 });

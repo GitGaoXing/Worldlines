@@ -105,6 +105,15 @@ import {
 import { SPS_TX_USD_PER_W } from '../data/balance';
 import { lunarAutonomy, lunarAvailabilityAt } from './lunar';
 
+// M4 修复 G2：月壤产线的进口价与立项人手上限（R-35）、项目的钱从哪来与缺钱停工、Boring 的掩体钱（R-38）
+import {
+  importedRegolithPlantKgPerYear, isRegolithPlantTemplate, projectCostUsd, projectLabourBlockedReason, projectLabourLoad, projectSelfFunded,
+  projectStalled, regolithPlantPriceMul,
+} from './projects';
+import {
+  BORING_CASH_TOPUP_DAYS, BORING_CASH_WARN_DAYS, LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR, PROJECT_LABOUR_BLOCK_MULTIPLE,
+} from '../data/balance';
+
 // ============================================================================
 // 状态栏
 // ============================================================================
@@ -156,7 +165,8 @@ export function selectStatusBar(s: GameState): StatusBarView {
     grokGapMonths: gapMonths(s),
     kardashev: playerKardashev(s),
     nearestCommitment: nc ? { projectId: nc.project.id, label: nc.project.label, dueDay: nc.commitment.dueDay, daysLeft: nc.commitment.dueDay - s.day } : null,
-    bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding, waitingLabel: b.waiting ? b.waiting.label : null },
+    // G2（R-37）：资源卡着时 waiting 也可能是“停了”的项，状态栏那时照旧显示在卡的一环（停了的说明在瓶颈卡片上）
+    bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding, waitingLabel: !b.isBinding && b.waiting ? b.waiting.label : null },
     blockedByDecision: s.events.pending !== null,
     baseDaysPerMinute: daysPerMinute(s.phase.current),
   };
@@ -236,9 +246,15 @@ export interface ProjectView {
   overdueDays: number;
   /** 当前档位的日费用，美元/日。 */
   dailyCostUsd: number;
-  /** 花的钱记在哪条投资线上（资本计划的份额管它）。 */
+  /** 花的钱记在哪条投资线上（资本计划的份额管它）；自己出钱、不受资本计划管的项目（G2 / R-38：Boring 的掩体等）为 null。 */
   capexLine: CapexLine | null;
   capexLineLabel: string;
+  /** （R-38）钱从哪来的一句话（谁出钱、记在哪条线上或不受资本计划管），与 projects.payProject 的实际路径一致。 */
+  moneySource: string;
+  /** （R-38）由某家公司自己的现金付、不受资本计划管（projects.projectSelfFunded）。 */
+  selfFunded: boolean;
+  /** （R-38）自己出钱的项目今天缺钱停工（projects.projectStalled）时的说明；没停工为 null。 */
+  stallText: string | null;
   fundingOptions: FundingOptionView[];
   /** 砍掉时收回的钱，美元。 */
   cancelRecoveryUsd: number;
@@ -412,12 +428,32 @@ function flowRows(prev: FlowBook, ytd: FlowBook): FlowRowView[] {
   return rows;
 }
 
+/**
+ * （M4 修复 G2，R-38）项目的钱从哪来：与 projects.payProject → economy.trySpend 的实际路径一致——受管资金池（未合并时 SpaceX，合并后集团）
+ * 的项目记在资本计划的投资线上；别的公司（Boring；未合并时 Tesla）的项目由它自己的现金付、不受资本计划管；Terafab 两家各出一半。
+ */
+function projectMoneySource(s: GameState, t: ProjectTemplateId, unit: UnitId): { selfFunded: boolean; payer: string; text: string } {
+  const line = CAPEX_LINE_OF[PROJECT_TEMPLATES[t].costLine];
+  const where = line ? `记在资本计划的「${CAPEX_LINE_LABELS[line]}」线上` : '不受资本计划限制';
+  const governed = s.finance.merged ? '集团' : 'SpaceX';
+  if (t === 'terafab' || t === 'terafabModule') {
+    return { selfFunded: false, payer: governed, text: s.finance.merged ? `集团出钱，${where}` : `Tesla 与 SpaceX 各出一半：SpaceX 那份${where}，Tesla 那份从 Tesla 的现金出` };
+  }
+  if (projectSelfFunded(s, { template: t, unit })) {
+    const who = ENTITY_LABELS[UNIT_ENTITY[unit]];
+    return { selfFunded: true, payer: who, text: `${who} 自己的现金出钱，不受资本计划管` };
+  }
+  return { selfFunded: false, payer: governed, text: s.finance.merged ? `集团出钱，${where}` : `SpaceX 出钱，${where}` };
+}
+
 export function selectProjects(s: GameState): ProjectView[] {
   return s.projects.list.map((p) => {
     const tb = PROJECT_TEMPLATES[p.template];
-    const capexLine = CAPEX_LINE_OF[tb.costLine];
+    const src = projectMoneySource(s, p.template, p.unit);
+    const capexLine = src.selfFunded ? null : CAPEX_LINE_OF[tb.costLine];
     const plannedEndDay = p.startDay + p.plannedDays;
     const perDay = p.costUsd / p.plannedDays;
+    const stalled = p.status === 'active' && projectStalled(s, p);
     return {
       id: p.id, template: p.template, label: p.label, unitLabel: UNIT_LABELS[p.unit], status: p.status, funding: p.funding,
       progress: p.status === 'done' ? 1 : publicProgress(p), eta: projectEtaInterval(s, p), spentUsd: p.spentUsd, costUsd: p.costUsd,
@@ -425,6 +461,8 @@ export function selectProjects(s: GameState): ProjectView[] {
       overdueDays: p.status === 'active' ? Math.max(0, s.day - plannedEndDay) : 0,
       dailyCostUsd: p.status === 'active' ? projectDailyCostUsd(p) : 0,
       capexLine, capexLineLabel: capexLine ? CAPEX_LINE_LABELS[capexLine] : '不受资本计划限制',
+      moneySource: src.text, selfFunded: src.selfFunded,
+      stallText: stalled ? `${src.payer} 的现金用完了，今天一分钱没拨到，进度停着。给 ${src.payer} 注资才能复工${p.unit === 'boring' ? '（月面页签的掩体卡上有入口）' : '（公司页签的融资）'}。` : null,
       fundingOptions: FUNDING_LEVELS.map((l) => ({ level: l, label: FUNDING_LABELS[l], dailyUsd: perDay * FUNDING_COST[l], speed: FUNDING_SPEED[l] })),
       cancelRecoveryUsd: p.spentUsd * CANCEL_RECOVERY,
       commitment: p.commitment
@@ -709,27 +747,53 @@ export interface StartProjectPreview {
   /** 典型总花费（按区间的中位数拖期；拖期时按同样的日费用继续花）。 */
   typicalTotalUsd: number;
   capexLineLabel: string;
+  /** （R-38）钱从哪来的一句话（同 ProjectView.moneySource）。 */
+  moneySource: string;
   blocked: string | null;
   /** （M4-H2）整流天线的占地，km²（按直流输出折算，sps.rectennaAreaM2）；其他模板为 null。 */
   rectennaAreaKm2: number | null;
+  /**
+   * （G2 / R-35）人手占用：立项前、立项后在建项目要的人手是现有人手的几倍，这个项目自己占几倍，上限（超过不让立）。
+   * 超过 1 倍时所有在建项目按 1 / 倍数 的速度推进（最低 LABOUR_MIN_FACTOR）。阶段一人手不算，为 null。
+   */
+  labour: { before: number; after: number; own: number; limit: number } | null;
+  /** （R-35）月壤产线的进口价：已立项的累计规模（kg/年）、免费额度、这一笔起点与终点的边际单价倍数；其他模板为 null。 */
+  importPrice: { importedKgPerYear: number; freeKgPerYear: number; mulStart: number; mulEnd: number } | null;
+  /** （R-35）出钱的那家公司：名称、现金与年化经营现金流，美元；计划预算是“现金 + 一年经营现金流”的几倍（界面超过 1 倍时提醒）。 */
+  payer: { label: string; cashUsd: number; ocfPerYear: number; costRatio: number };
 }
 
 export function previewStartProject(s: GameState, t: ProjectTemplateId, size: number, powerSource: 'grid' | 'self' | null): StartProjectPreview {
   const tb = PROJECT_TEMPLATES[t];
   const ps = t === 'groundDataCenter' ? (powerSource ?? 'grid') : null;
-  const cost = templateCostUsd(t, size, ps);
+  // G2（R-35）：与立项、立项校验同一个价（月壤产线按已立项的累计规模递增计价；固定费用的一次性模板忽略规模）
+  const cost = projectCostUsd(s.projects.list, t, tb.costUsd !== null ? 1 : size, ps);
   const days = templatePlannedDays(t);
   // 拖期类别：可重复的模板完工过同类项目之后按 routine（与 projects.slipClassFor 一致）。
   const cls = tb.repeatable && s.projects.list.some((p) => p.template === t && p.status === 'done') ? 'routine' : tb.slip;
   const [a, b] = etaSpreadOf(cls);
-  const line = CAPEX_LINE_OF[tb.costLine];
+  const unit = tb.unit;
+  const src = projectMoneySource(s, t, unit);
+  const line = src.selfFunded ? null : CAPEX_LINE_OF[tb.costLine];
   const tv = selectProjectTemplates(s).find((x) => x.id === t);
+  const load = projectLabourLoad(s, t, cost);
+  const imported = isRegolithPlantTemplate(t) ? importedRegolithPlantKgPerYear(s.projects.list) : 0;
+  const payerEntity = UNIT_ENTITY[unit];
+  const pooled = s.finance.merged && (payerEntity === 'tesla' || payerEntity === 'spacex');
+  const payerCash = cashOf(s, payerEntity);
+  const payerOcf = pooled ? ocfPerYear(s, 'tesla') + ocfPerYear(s, 'spacex') : ocfPerYear(s, payerEntity);
   return {
     template: t, costUsd: cost, plannedDays: days, dailyUsd: cost / days,
     etaLoDay: s.day + days * a, etaHiDay: s.day + days * b, etaFactorLo: a, etaFactorHi: b, typicalTotalUsd: cost * Math.sqrt(a * b),
     capexLineLabel: line ? CAPEX_LINE_LABELS[line] : '不受资本计划限制',
-    blocked: tv?.blocked ?? (t === 'optimusLine' ? optimusLineBlockedReason(s, size) : null),
+    moneySource: src.text,
+    blocked: tv?.blocked ?? (t === 'optimusLine' ? optimusLineBlockedReason(s, size) : null) ?? projectLabourBlockedReason(s, t, cost),
     rectennaAreaKm2: t === 'rectenna' ? rectennaAreaM2(size) / 1e6 : null,
+    labour: load ? { ...load, limit: PROJECT_LABOUR_BLOCK_MULTIPLE } : null,
+    importPrice: isRegolithPlantTemplate(t)
+      ? { importedKgPerYear: imported, freeKgPerYear: LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR, mulStart: regolithPlantPriceMul(imported), mulEnd: regolithPlantPriceMul(imported + size) }
+      : null,
+    payer: { label: pooled ? '集团' : ENTITY_LABELS[payerEntity], cashUsd: payerCash, ocfPerYear: payerOcf, costRatio: cost / Math.max(1, payerCash + Math.max(0, payerOcf)) },
   };
 }
 
@@ -2601,6 +2665,49 @@ export interface LunarTabView {
   spsPowerW: number;
   /** （M4-H2）月球质量份额的近 364 天窗口：装配进卫星的月面质量与从地球送上轨道的质量，kg（份额 = 月面 ÷ (月面 + 地球)）。 */
   moonMassWindow: { moonKg: number; earthKg: number };
+  /** （M4 修复 G2，R-38）掩体的钱：Boring 自己的现金付、不受资本计划管。见 selectBoringFunds。 */
+  boring: BoringFundsView;
+}
+
+/** （R-38）Boring 的掩体钱：现金够在建的 Boring 项目付几天、要不要补、从哪补（入口都是已有的行动：关联交易、Boring 私募）。 */
+export interface BoringFundsView {
+  cashUsd: number;
+  /** 在建、拨着款的 Boring 项目每天要的钱（按各自的资金档），美元/日。 */
+  dailyUsd: number;
+  /** 现金够付几天；没有在建的 Boring 项目时为 null。少于 warnDays 天时界面用警告色。 */
+  runwayDays: number | null;
+  warnDays: number;
+  /** 有在建的 Boring 项目今天缺钱停工（projects.projectStalled）。 */
+  stalled: boolean;
+  /** 补到 topUpDays 天还差多少，美元（不差为 0）。 */
+  topUpUsd: number;
+  topUpDays: number;
+  /**
+   * 从受管资金池（未合并时 SpaceX，合并后集团）按关联交易补：金额 = 差额、当年额度余量（超额要罚款）、SpaceX 现金三者取小，
+   * 行动 relatedPartyTransfer（spacex → boring，'supply'，与默认策略同一种）；补不了（不差、额度用完、没钱）为 null。
+   */
+  transferUsd: number | null;
+  /** 关联交易补完还差的部分由 Boring 私募：金额不超过本季度的私募额度；不差或不能私募为 null。 */
+  equityUsd: number | null;
+}
+
+function selectBoringFunds(s: GameState): BoringFundsView {
+  let daily = 0, stalled = false;
+  for (const p of s.projects.list) {
+    if (p.status !== 'active' || UNIT_ENTITY[p.unit] !== 'boring') continue;
+    if (p.funding > 0) daily += projectDailyCostUsd(p);
+    if (projectStalled(s, p)) stalled = true;
+  }
+  const cash = cashOf(s, 'boring');
+  const topUp = daily > 0 ? Math.max(0, daily * BORING_CASH_TOPUP_DAYS - cash) : 0;
+  const room = Math.max(0, RELATED_PARTY_LIMIT_USD_PER_YEAR - s.finance.relatedParty.yearUsd);
+  const tr = Math.min(topUp, room, cashOf(s, 'spacex'));
+  const rest = topUp - Math.max(0, tr);
+  const eq = rest > 0 && equityBlockedReason(s, 'boring') === null ? Math.min(rest, equityRoom(s, 'boring')) : 0;
+  return {
+    cashUsd: cash, dailyUsd: daily, runwayDays: daily > 0 ? cash / daily : null, warnDays: BORING_CASH_WARN_DAYS, stalled,
+    topUpUsd: topUp, topUpDays: BORING_CASH_TOPUP_DAYS, transferUsd: tr > 0 ? tr : null, equityUsd: eq > 0 ? eq : null,
+  };
 }
 
 export function selectLunarTab(s: GameState): LunarTabView {
@@ -2635,6 +2742,7 @@ export function selectLunarTab(s: GameState): LunarTabView {
     spacePowerParts: { orbitalW: s.orbital.metrics.powerW, spsW: s.orbital.sps.metrics.generationW, lunarW: b.powerW },
     spsPowerW: s.orbital.sps.metrics.generationW,
     moonMassWindow: { moonKg: L.window.moonSumKg, earthKg: L.window.earthSumKg },
+    boring: selectBoringFunds(s),
   };
 }
 

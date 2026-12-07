@@ -1255,10 +1255,14 @@ const RESEARCH_NEED_FALLBACK_M4: readonly ResearchNeed[] = ['optimus', 'labour',
 const BINDING_NEED: Readonly<Record<GroupConstraint, ResearchNeed>> = {
   cash: 'cash', chips: 'chips', power: 'power', launch: 'launch', labour: 'labour',
 };
-const WAIT_NEED: Readonly<Record<PhaseWaitKey, ResearchNeed>> = {
+const WAIT_NEED: Readonly<Record<PhaseWaitKey, ResearchNeed | null>> = {
   reflightProject: 'launch', reflightFlights: 'launch', refuelProject: 'launch', refuelDemo: 'launch', satLine: 'orbital', satProduction: 'orbital',
-  // M4-I-b：阶段三的三项都归月面（与 THRESHOLD_NEED 的 moonShare / spaceW 同一个需求，研究顺序不变）
+  // M4 修复 G2（R-37）：阶段二的估计只给界面，不对应需求（阶段二原来没有估计；需求照旧由 THRESHOLD_NEED 按门槛顺序给，默认玩家逐位不变）
+  orbitalLine: null, orbitalProduction: null, launchCapacity: null,
+  optimusTarget: null, optimusCapacity: null, optimusLine: null, optimusRamp: null, optimusRecall: null, terafabModule: null,
+  // M4-I-b：阶段三的三项都归月面（与 THRESHOLD_NEED 的 moonShare / spaceW 同一个需求，研究顺序不变）；G2 新加的“停了”与“等 ROB”同样归月面
   lunarBase: 'lunar', massDriverProject: 'lunar', lunarGrowth: 'lunar',
+  lunarNoPlants: 'lunar', lunarOptimus: 'lunar', lunarPower: 'lunar', lunarCargo: 'lunar', spsZero: 'lunar', robWait: 'lunar',
 };
 /** 阶段门槛项（phases.phaseThresholds 的 key）→ 没达成时要缓解的需求。阶段一的门槛走 phaseWait（更细），这里管阶段二起。 */
 const THRESHOLD_NEED: Readonly<Record<string, ResearchNeed>> = { orbitalW: 'orbital', optimus: 'optimus', moonShare: 'lunar', spaceW: 'lunar' };

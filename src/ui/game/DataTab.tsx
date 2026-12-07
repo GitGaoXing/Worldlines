@@ -17,8 +17,8 @@ function BottleneckCard({ v }: { v: DataTabView }) {
   const g = v.bottleneck.group;
   return (
     <Card title="瓶颈分析" subtitle="利用率 = 需求 / 供给，从紧到松排列。最紧且很高的那一环正在卡住扩张。" level={3}>
-      {!g.isBinding && g.waiting && (
-        <p class="fineprint">现在没有哪种资源在卡；阶段门槛在等：{g.waiting.label}（按公开信息粗估还要约 {formatDays(g.waiting.daysLeft)}）。</p>
+      {g.waiting && (
+        <p class="fineprint">{g.waiting.stalled ? (g.isBinding ? '另外，阶段门槛的进展停了：' : '现在没有哪种资源在卡，但阶段门槛的进展停了：') : '现在没有哪种资源在卡；阶段门槛在等：'}{g.waiting.label}{g.waiting.daysLeft !== null ? `（按公开信息粗估还要约 ${formatDays(g.waiting.daysLeft)}）` : ''}。{g.waiting.advice ?? ''}</p>
       )}
       <ul class="bn-list">
         {g.readings.map((r) => {

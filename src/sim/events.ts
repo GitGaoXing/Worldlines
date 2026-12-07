@@ -12,16 +12,20 @@
 //   resolveEventDecision），alignmentIncident → oversight。
 //
 // 【M2 的行为】stepEvents 每天检查排程（tick 顺序 1，在 companies 之前）：
-// - 季度董事会：第一次在 BOARD_INTERVAL_DAYS（第二季度第一天），之后每 BOARD_INTERVAL_DAYS 天一次，
+// - 董事会：第一次在开局后一个间隔（阶段一 = 91 天，第二季度第一天），之后每个间隔一次，
 //   开 'board' 决策（草稿 economy.makeBoardDecision）。开局的资本计划已经定好，所以第 0 天不开。
+//   （M4 修复 G2，调度方 R-36）间隔按现实分钟定（BOARD_INTERVAL_MINUTES），排期时按当时所在阶段的流速折成游戏日（boardIntervalDays）：
+//   阶段一、二 91 天（与原来的季度逐位相同），阶段三 182 天，阶段四 273 天，阶段五起 364 天。
 // - 租约到期前 LEASE_DECISION_LEAD_DAYS：每份活跃租约开一次 'leaseExpiry'（草稿 compute.makeLeaseExpiryDecision）。
 //   announced 里记 'lease:<id>' 防重复。
-// - 模型发布：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± MODEL_RELEASE_JITTER)，用 'release' 流抖动；
+// - 模型发布：间隔 = MODEL_RELEASE_INTERVAL_DAYS × (1 ± MODEL_RELEASE_JITTER)，用 'release' 流抖动（按游戏日，不随阶段流速变，R-36）；
 //   开 'modelRelease'（草稿 research.makeModelReleaseDecision）。
+//   旧存档：nextBoardDay 存的是绝对日期，读档后已经排好的那一次董事会照旧在原日期开，开完排下一次时才按新间隔（不升存档版本）。
 // - 世界线事件只记日志：世界层里程碑（world.state.ms 里新出现的键，只在世界层步进后的那一天检查；开局已有的键静默登记），
 //   投资寒冬的开始与结束（isWinter 的跳变），监管减速的开始与结束（world.state.govUntil）。日志不透露隐藏参数（寒冬时长、
 //   监管减速的结束日）。M2 的效果（融资变贵、估值打折、租金下跌）通过纯查询 isWinter(s) 给 economy、compute 读。
 // - announced 防重复：'winter'、'winterEnd'、'gov'、'govEnd'、'ms:<键>'、'lease:<id>'。寒冬、监管减速在一条世界线上至多一次。
+//   （M4 修复 G2）'stall:<项目 id>'：项目“缺钱停工”的日志已经记过（projects 经 setAnnouncedFlag 写，复工、完工、砍掉时清除）。
 // - 目标密度：基础流速下每 1–2 分钟一个决策（DECISION_DENSITY_MINUTES）。
 // 发射异常（launch）、项目节点（projects）由各自模块在发生时调用 openDecision。
 //
@@ -40,7 +44,7 @@
 // 随机流：'events'（地基之前就已存在、从未被抽过）。
 
 import {
-  BOARD_INTERVAL_DAYS, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER,
+  BOARD_INTERVAL_MINUTES, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER,
   REG_AR_HEARING_DELAY_YEARS, REG_BASE_FACTOR, REG_BONUS_MAX, REG_BONUS_MIN, REG_COMPLY_COST_USD, REG_COMPLY_CREDIBILITY, REG_COMPLY_SHIFT_YEARS, REG_CRED_SPAN,
   REG_DEFY_BONUS, REG_DEFY_CREDIBILITY, REG_DEFY_FINE_USD, REG_FACTOR_MAX, REG_FACTOR_MIN, REG_FOLLOWUP_YEARS, REG_LOBBY_BONUS,
   REG_LOBBY_COST_USD, REG_LOBBY_FAIL_CREDIBILITY, REG_LOBBY_SUCCESS_P, WM_AGI_ANNOUNCE_CREDIBILITY, WM_AGI_SCRUTINY_BONUS,
@@ -52,6 +56,7 @@ import { applyAction } from './actions';
 import { makeLeaseExpiryDecision } from './compute';
 import { makeModelReleaseDecision } from './research';
 import { uniform } from './random';
+import { daysForMinutes } from './pacing';
 import type { MilestoneKey } from './world';
 import type { EntityId } from './ids';
 import type { ActionResult } from './actions';
@@ -110,7 +115,7 @@ export interface EventsState {
   /** 下一条日志的顺序号。 */
   nextLogSeq: number;
   nextDecisionId: number;
-  /** 下一次季度董事会的日子。 */
+  /** 下一次董事会的日子（阶段一、二每季度一次，阶段三起按现实分钟折算后更稀，见 boardIntervalDays）。 */
   nextBoardDay: number;
   /** 下一次模型发布的日子。 */
   nextModelReleaseDay: number;
@@ -381,6 +386,30 @@ function hasKey(ev: EventsState, key: string): boolean {
   return false;
 }
 
+/**
+ * （M4 修复 G2，R-38）给别的模块用的“这件事已经记过日志”标记：announced 里的 prefix + id（projects 用 'stall:<项目 id>' 让
+ * “缺钱停工”只记一次）。查询不拼字符串（热路径不分配）。
+ */
+export function announcedFlag(s: GameState, prefix: string, id: string): boolean {
+  return hasAnnounced(s.events, prefix, id);
+}
+
+/** 设置或清除上面的标记（只在状态变化时才拼字符串、改数组；调用方负责在事情结束时清除，数组才有上限）。 */
+export function setAnnouncedFlag(s: GameState, prefix: string, id: string, on: boolean): void {
+  const ev = s.events;
+  if (hasAnnounced(ev, prefix, id) === on) return;
+  if (on) ev.announced.push(prefix + id);
+  else ev.announced.splice(ev.announced.indexOf(prefix + id), 1);
+}
+
+/**
+ * 董事会的间隔，游戏日（R-36）：BOARD_INTERVAL_MINUTES 按 phase 阶段的流速（倍速 ×1）折算，取整、至少 1 天。
+ * 阶段一、二 91（与原来的季度逐位相同），阶段三 182，阶段四 273，阶段五起 364。排期和董事会的标题（economy）都读它。
+ */
+export function boardIntervalDays(phase: number): number {
+  return Math.max(1, Math.round(daysForMinutes(BOARD_INTERVAL_MINUTES, phase)));
+}
+
 /** 下一次模型发布距今的天数（'release' 流抖动）。 */
 function nextModelReleaseGap(s: GameState): number {
   const u = uniform(s.rng, 'release');
@@ -445,13 +474,14 @@ function checkWorldEvents(s: GameState): void {
 export function stepEvents(s: GameState): void {
   const ev = s.events;
   // 排程初始化（第一次调用）：开局已有的里程碑静默登记。
-  if (ev.nextBoardDay < 0) ev.nextBoardDay = s.day + BOARD_INTERVAL_DAYS;
+  if (ev.nextBoardDay < 0) ev.nextBoardDay = s.day + boardIntervalDays(s.phase.current);
   if (ev.nextModelReleaseDay < 0) ev.nextModelReleaseDay = s.day + nextModelReleaseGap(s);
   if (s.day === 0) checkWorldMilestones(s, true);
 
-  // 季度董事会
+  // 董事会（间隔按现在所在阶段的流速折算；旧存档里排好的那一次照旧，下一次起按新规则）
   if (s.day >= ev.nextBoardDay) {
-    while (ev.nextBoardDay <= s.day) ev.nextBoardDay += BOARD_INTERVAL_DAYS;
+    const gap = boardIntervalDays(s.phase.current);
+    while (ev.nextBoardDay <= s.day) ev.nextBoardDay += gap;
     openDecision(s, makeBoardDecision(s));
   }
   // 租约到期

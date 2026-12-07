@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { BOARD_INTERVAL_DAYS, DAYS_PER_YEAR, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER } from '../src/data/balance';
+import { DAYS_PER_YEAR, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
-import { closePending, isWinter, stepEvents } from '../src/sim/events';
+import { boardIntervalDays, closePending, isWinter, stepEvents } from '../src/sim/events';
 import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
 import { totalCash } from '../src/sim/economy';
 import { POOL_IDS } from '../src/sim/ids';
+
+// M4 修复 G2（R-36）：董事会的间隔改按现实分钟定义；阶段一折算回游戏日正好是原来的 91 天。
+const BOARD_INTERVAL_DAYS = boardIntervalDays(1);
 
 const SEED = 99;
 

@@ -32,7 +32,7 @@ function stopText(r: OfflineReport): string {
   if (r.stoppedBy === 'decision' && r.stoppedDecision) {
     const k = KIND_LABELS[r.stoppedDecision.kind as keyof typeof KIND_LABELS] ?? '事件';
     const title = r.stoppedDecision.title;
-    // 标题多半已经以类别开头（如「季度董事会：…」），这时不再重复类别名
+    // 标题多半已经以类别开头（如「董事会：…」），这时不再重复类别名
     const what = title.startsWith(k) ? `「${title}」` : `${k}「${title}」`;
     return `停在待决的事：${what}，时间已停，等你回答。`;
   }

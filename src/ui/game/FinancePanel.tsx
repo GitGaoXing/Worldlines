@@ -83,7 +83,7 @@ export function CapitalPlanCard({ v }: { v: CompanyTabView }) {
   return (
     <Card title="资本计划" subtitle={`管 ${p.poolLabel} 的投资（Tesla 等其他公司只看现金）。份额只在钱不够分时起作用：需求不到份额的线把余量让给别的线；份额为 0 的线拿不到钱。`} level={3}>
       <ValueList label="资本计划概况">
-        <ValueRow label="当前计划" text={p.label} detail={`松紧：${p.stanceLabel}（每年动用约 ${formatPct(p.reserveDrawPerYear)} 现金储备）；松紧由季度董事会定`} />
+        <ValueRow label="当前计划" text={p.label} detail={`松紧：${p.stanceLabel}（每年动用约 ${formatPct(p.reserveDrawPerYear)} 现金储备）；松紧由董事会定`} />
         <ValueRow label="每月可投" text={month(p.dailyBudgetUsd)} detail={p.constrained ? '钱不够分，份额正在起作用' : '钱够分，各线想花多少给多少'} tone={p.constrained ? 'warn' : 'default'} />
         <ValueRow label={`${p.poolLabel} 现金`} text={formatUsd(p.poolCashUsd)} />
       </ValueList>

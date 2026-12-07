@@ -40,6 +40,11 @@
 //   立项另查 optimus.optimusLineBlockedReason（单线规模、产线条数上限）；完工效果（新产线）在 optimus.ts。
 // - （M4-L）整流天线（模板 rectenna，阶段三起）：size = 直流输出 W，计划费用 = 规模 × RECTENNA_COST_PER_W；完工效果
 //   （orbital.sps.rectennaW 加 size）在 sps.ts，由 stepOrbital 读 completedToday 兑现。
+// - （M4 修复 G2，调度方 R-35）月壤产线的进口价：三条月壤产线的立项费用按“已立项、没砍掉的累计规模”递增计价（projectCostUsd、
+//   regolithPlantPricedSize；常数在 balance「M4-D」末尾），立项、校验、预览同一个价。阶段二起立项另查人手上限（projectLabourBlockedReason：
+//   立完之后在建项目要的人手超过现有人手的 PROJECT_LABOUR_BLOCK_MULTIPLE 倍不让立）。
+// - （R-38）自己出钱、不受资本计划管的项目（projectSelfFunded：Boring 的掩体，未合并时 Tesla 的项目）当天一分钱都没花到就是“缺钱停工”：
+//   停工、复工各记一条日志；标记 'stall:<项目 id>' 记在 events.announced（经 events.setAnnouncedFlag），完工、砍掉时清掉；项目卡读 projectStalled。
 
 import {
   CANCEL_RECOVERY, COMMIT_AGGRESSIVE_SPAN, COMMIT_BOOST_BASE_WEIGHT, COMMIT_HIRING_BOOST_MAX, COMMIT_MATERIAL_COST_USD, COMMIT_MIN_LEAD_DAYS,
@@ -48,16 +53,17 @@ import {
   FUNDING_COST, FUNDING_SPEED, LUNAR_STORAGE_COST_FACTOR,
   MILESTONE_DELAY_CREDIBILITY_COST, PROJECTS_AT_START, PROJECT_MILESTONE_PROGRESS, PROJECT_MIN_COST_USD, PROJECT_TEMPLATES, RECTENNA_COST_PER_W,
   SELF_POWER_STORAGE_HOURS, SLIP_FLOOR, SLIP_ROUTINE_RANGE, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, OPTIMUS_CAPEX_PER_UNIT_YEAR,
+  LUNAR_PLANT_IMPORT_EXP, LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR, LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR, PROJECT_LABOUR_BLOCK_MULTIPLE,
   type FundingLevel, type ProjectTemplateId, type SlipClass,
 } from '../data/balance';
 import { START } from '../data/start2027';
-import { UNIT_ENTITY, type EntityId, type UnitId } from './ids';
-import { logEvent, openDecision, regulatorySlowdownFactor } from './events';
+import { ENTITY_LABELS, UNIT_ENTITY, type EntityId, type UnitId } from './ids';
+import { announcedFlag, logEvent, openDecision, regulatorySlowdownFactor, setAnnouncedFlag } from './events';
 import { phaseName } from './phases';
 import { techProjectLock } from './tech';
-import { addAssetSale, creditRelatedSupply, trySpend } from './economy';
+import { addAssetSale, creditRelatedSupply, governedPool, poolOf, trySpend } from './economy';
 import { teslaCostRate } from './companies';
-import { labourFactor, optimusLineBlockedReason } from './optimus';
+import { labourDemandPersonYears, labourFactor, labourOfDailyUsd, labourSupplyPersonYears, optimusLineBlockedReason } from './optimus';
 import { jobsToGrokSlipFactor } from './oversight';
 import { drawSeed, hashUnit, lognormalRange } from './random';
 import { formatGameDate } from './calendar';
@@ -389,6 +395,111 @@ export function projectDailyCostUsd(p: Project): number {
 }
 
 // ============================================================================
+// M4 修复 G2（调度方 R-35）：月壤产线的进口价、立项的人手上限；（R-38）自己出钱的项目缺钱停工
+// ============================================================================
+
+/** 三条月壤产线的模板（从地球买的部分按累计立项规模递增计价）。 */
+const REGOLITH_PLANT_TEMPLATES: readonly ProjectTemplateId[] = ['regolithSolarPlant', 'regolithRadiatorPlant', 'regolithStructurePlant'];
+
+export function isRegolithPlantTemplate(t: ProjectTemplateId): boolean {
+  return REGOLITH_PLANT_TEMPLATES.includes(t);
+}
+
+/** 进口价的 P：已立项、没砍掉的月壤产线规模合计，kg/年（三条合计，在建 + 完工；自复制长出来的不算）。 */
+export function importedRegolithPlantKgPerYear(list: readonly Project[]): number {
+  let kg = 0;
+  for (const p of list) if (p.status !== 'cancelled' && isRegolithPlantTemplate(p.template)) kg += p.size;
+  return kg;
+}
+
+/** 边际单价倍数 m(P) = (1 + max(0, P − FREE) / REF)^EXP 从 0 积到 P（P 不超过额度时就是 P）。 */
+function importPriceIntegral(P: number): number {
+  const F = LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR, R = LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR, k = LUNAR_PLANT_IMPORT_EXP;
+  return P <= F ? P : F + (R / (k + 1)) * ((1 + (P - F) / R) ** (k + 1) - 1);
+}
+
+/** 已立项 P kg/年 时，下一点月壤产线的边际单价是模板表单价的几倍（界面显示用）。 */
+export function regolithPlantPriceMul(P: number): number {
+  const x = P - LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR;
+  return x > 0 ? (1 + x / LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR) ** LUNAR_PLANT_IMPORT_EXP : 1;
+}
+
+/**
+ * 已立项 before kg/年 时再买 size kg/年 的“计价规模”（乘模板表单价就是费用）= 边际单价倍数从 before 积到 before + size。
+ * 全在额度以内时就是 size（与线性价逐位相同；默认玩家的种子 2.2 Mt/年 落在这里）。积分对路径可加：拆成几个小项目买、建完再买，合起来一样贵；
+ * 砍掉的项目不算（钱只退 CANCEL_RECOVERY，砍了重立不会更便宜）。
+ */
+export function regolithPlantPricedSize(before: number, size: number): number {
+  if (before + size <= LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR) return size;
+  return importPriceIntegral(before + size) - importPriceIntegral(before);
+}
+
+/**
+ * 立项的正常档计划费用，美元：月壤产线按已立项的累计规模递增计价（R-35），其余模板同 templateCostUsd。
+ * 立项（makeProject）、立项校验（handleProjectAction）、立项预览（selectors.previewStartProject）都用它。固定费用的一次性模板忽略 size。
+ */
+export function projectCostUsd(list: readonly Project[], t: ProjectTemplateId, size: number, powerSource: 'grid' | 'self' | null): number {
+  const tb = PROJECT_TEMPLATES[t];
+  if (tb.costUsd !== null) return tb.costUsd;
+  if (tb.costPerSize !== null && isRegolithPlantTemplate(t)) return tb.costPerSize * regolithPlantPricedSize(importedRegolithPlantKgPerYear(list), size);
+  return templateCostUsd(t, size, t === 'groundDataCenter' ? powerSource : null);
+}
+
+/**
+ * 立一个计划费用 costUsd 的项目前后的人手占用 = 在建项目要的人手 ÷ 现有人手（新项目按立项时的正常档 FUNDING_COST[2] 算）；
+ * own 是这个项目自己占的倍数。需求与供给用 optimus.ts 人手压力的同一套式子（labourDemandPersonYears、labourSupplyPersonYears、
+ * labourOfDailyUsd），只是读今天的项目清单与存量（人手压力是昨天 stepOptimus 算的）。阶段一人手不算（optimus.labourFactor 恒为 1），返回 null。
+ */
+export function projectLabourLoad(s: GameState, t: ProjectTemplateId, costUsd: number): { before: number; after: number; own: number } | null {
+  if (s.phase.current < 2) return null;
+  const sup = labourSupplyPersonYears(s);
+  if (!(sup > 0)) return null;
+  const dem = labourDemandPersonYears(s.projects.list);
+  const own = labourOfDailyUsd((costUsd / templatePlannedDays(t)) * FUNDING_COST[2]);
+  return { before: dem / sup, after: (dem + own) / sup, own: own / sup };
+}
+
+/** 倍数 → 「2.4」「876」「4.2 万」。 */
+function fmtMultiple(x: number): string {
+  if (x >= 1e4) return `${+(x / 1e4).toFixed(1)} 万`;
+  if (x >= 100) return `${Math.round(x)}`;
+  return `${+x.toFixed(1)}`;
+}
+
+/** 立项的人手上限（R-35）：立完之后人手占用超过 PROJECT_LABOUR_BLOCK_MULTIPLE 倍时的原因；可以立为 null。预览与立项校验共用。 */
+export function projectLabourBlockedReason(s: GameState, t: ProjectTemplateId, costUsd: number): string | null {
+  const load = projectLabourLoad(s, t, costUsd);
+  if (load === null || !(load.after > PROJECT_LABOUR_BLOCK_MULTIPLE)) return null;
+  return `人手不够：立了它，在建项目要的人手是现有人手（人类员工加工厂里的 Optimus）的 ${fmtMultiple(load.after)} 倍，`
+    + `上限 ${fmtMultiple(PROJECT_LABOUR_BLOCK_MULTIPLE)} 倍（超过以后所有项目都按最低速度拖着）。先等在建项目完工，或者把规模调小`;
+}
+
+/** “缺钱停工”的日志标记前缀（events.announced 里的 'stall:<项目 id>'）。 */
+const STALL_FLAG = 'stall:';
+
+/** 项目是不是由某家公司自己的现金付、不受资本计划管（Boring 的掩体；未合并时 Tesla 的项目）。Terafab 两家分摊，不算。 */
+export function projectSelfFunded(s: GameState, p: Pick<Project, 'template' | 'unit'>): boolean {
+  if (p.template === 'terafab' || p.template === 'terafabModule') return false;
+  return poolOf(s, UNIT_ENTITY[p.unit]) !== governedPool(s);
+}
+
+/** 自己出钱的项目当天因缺钱停工了没有（停工那天记日志，复工时清除；见 stepProjects）。 */
+export function projectStalled(s: GameState, p: Pick<Project, 'id'>): boolean {
+  return announcedFlag(s, STALL_FLAG, p.id);
+}
+
+/** R-38：自己出钱的项目一分钱都没花到就是停工，停工、复工各记一条日志（只在状态变化时）。 */
+function noteStall(s: GameState, p: Project, paid: boolean): void {
+  const was = announcedFlag(s, STALL_FLAG, p.id);
+  if (paid === was) {
+    const who = ENTITY_LABELS[projectEntity(p)];
+    setAnnouncedFlag(s, STALL_FLAG, p.id, !paid);
+    if (paid) logEvent(s, 'project', `「${p.label}」复工：${who} 又有钱了`, 'good');
+    else logEvent(s, 'project', `「${p.label}」缺钱停工：${who} 的现金用完了。这个项目由 ${who} 自己出钱、不受资本计划管，给 ${who} 注资才能复工`, 'bad');
+  }
+}
+
+// ============================================================================
 // 立项（内部）
 // ============================================================================
 
@@ -476,7 +587,7 @@ function makeProject(
     trueDays: plannedDays * slip,
     workDays: 0,
     funding: 2,
-    costUsd: templateCostUsd(t, sz, ps),
+    costUsd: projectCostUsd(st.list, t, sz, ps), // R-35：月壤产线按已立项的累计规模计价（立项前的 P0，不含自己）
     spentUsd: 0,
     paidUsd: 0,
     paidTeslaUsd: 0,
@@ -520,6 +631,7 @@ function chargeLate(s: GameState, p: Project, c: Commitment, targetLoss: number)
 function completeProject(s: GameState, p: Project): void {
   p.status = 'done';
   p.doneDay = s.day;
+  setAnnouncedFlag(s, STALL_FLAG, p.id, false); // R-38：停工标记（合并前停工、合并后才完工的 Tesla 项目）随项目结束清掉
   s.projects.completedToday.push(p.id);
   const days = s.day - p.startDay;
   logEvent(s, 'project', `「${p.label}」完工：用时 ${days} 天（计划 ${p.plannedDays} 天），花费 ${fmtUsd(p.spentUsd)}`, 'good');
@@ -604,6 +716,8 @@ export function stepProjects(s: GameState): void {
         const sh = storageShareOfCost(p);
         if (sh > 0) creditRelatedSupply(s, 'tesla', got * sh, 'storage', teslaCostRate());
       }
+      // R-38：自己出钱的项目（Boring 的掩体等）钱用完就停工，停工、复工各记一次日志（项目卡读同一个标记）
+      if (want > 0 && projectSelfFunded(s, p)) noteStall(s, p, got > 0);
     }
     // 2. 完工
     if (p.workDays >= p.trueDays) { completeProject(s, p); continue; }
@@ -684,8 +798,10 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
         if (why !== null) return fail('blocked', why);
       }
       if (a.template === 'groundDataCenter' && a.powerSource === null) return fail('invalid', '地面数据中心要选择供电方式：并网或自建电源');
-      const cost = templateCostUsd(a.template, tb.costUsd !== null ? 1 : a.size, a.template === 'groundDataCenter' ? a.powerSource : null);
+      const cost = projectCostUsd(s.projects.list, a.template, tb.costUsd !== null ? 1 : a.size, a.template === 'groundDataCenter' ? a.powerSource : null);
       if (!(cost >= PROJECT_MIN_COST_USD)) return fail('invalid', `项目规模太小：计划花费 ${fmtUsd(cost)}，至少要 ${fmtUsd(PROJECT_MIN_COST_USD)}`);
+      const labour = projectLabourBlockedReason(s, a.template, cost); // R-35：人手上限（阶段二起）
+      if (labour !== null) return fail('blocked', labour);
       startProject(s, a.template, a.size, a.powerSource);
       return { ok: true };
     }
@@ -705,6 +821,7 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
       if (p.status !== 'active') return fail('blocked', '项目已经结束');
       p.status = 'cancelled';
       p.doneDay = s.day;
+      setAnnouncedFlag(s, STALL_FLAG, p.id, false); // R-38：停工标记随项目结束清掉
       // 只退游戏内实付的钱（开局前花掉的不退），按各家实付比例；是资产处置，不是营收。
       const back = p.paidUsd * CANCEL_RECOVERY;
       if (p.template === 'terafab' || p.template === 'terafabModule') {

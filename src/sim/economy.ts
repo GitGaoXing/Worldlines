@@ -7,7 +7,7 @@
 // 【M2 的行为】
 // - 收入由各模块调 earn 记账（Tesla、SpaceX 的经营线在 companies；租金、Grok 服务在 compute），本模块只汇总，
 //   并按实体记当天的营收与经营现金流（营收 − opex − 利息 − 罚款），平滑后用于预算、杠杆和市值。
-// - 资本计划（季度董事会）= 各投资线的份额 allocation + 松紧档 plan.stance。它只管“受管资金池”：
+// - 资本计划（董事会）= 各投资线的份额 allocation + 松紧档 plan.stance。它只管“受管资金池”：
 //   未合并时是 SpaceX 的池子，合并后是 group（六条投资线基本都是 SpaceX 付）。Tesla、Neuralink、Boring 只看现金。
 //   受限的只有六条投资线对应的支出线（launchOps、groundCapex、orbitalCapex、chips、research、projects）；
 //   opex、interest、fines 只看现金。规则（每天在 stepEconomy 末尾为下一天发额度）：
@@ -28,7 +28,7 @@
 // - 市值：目标 = 起点倍数 × 平滑年化营收 × 信誉系数 × (1 + projects.valuationBoost) × 寒冬系数 × 增发压力系数；
 //   起点倍数 = START 市值 / 起点年化营收（所以开局市值等于 START）；市值按 MARKET_CAP_SMOOTH_DAYS 向目标靠拢。
 //   Neuralink、Boring 没有营收：估值 = START 估值 × 寒冬系数 × 增发压力系数。
-// - 季度董事会（events 排程，kind 'board'）：makeBoardDecision / resolveEconomyDecision。
+// - 董事会（events 按 boardIntervalDays 排程，kind 'board'）：makeBoardDecision / resolveEconomyDecision。
 //
 // 【不变量】所有现金池 ≥ 0 且有限；债务 ≥ 0。trySpend 保证前者。
 
@@ -45,7 +45,7 @@ import {
 import { START } from '../data/start2027';
 import { isMonthStart, isQuarterStart, isYearStart, quarterIndex } from './calendar';
 import { ENTITY_IDS, ENTITY_LABELS, POOL_IDS, makePressure, type EntityId, type PoolId, type Pressure, type PublicEntityId } from './ids';
-import { isWinter, logEvent } from './events';
+import { boardIntervalDays, isWinter, logEvent } from './events';
 import { adjustCredibility, valuationBoost } from './projects';
 import { isMergerReview, spacexStartProgramSpendPerYear } from './companies';
 import { staffCostFactor } from './oversight';
@@ -85,7 +85,7 @@ function copyBook(from: FlowBook, to: FlowBook): void {
   for (let i = 0; i < FLOW_LINES.length; i++) { const k = FLOW_LINES[i]; to[k] = from[k]; }
 }
 
-/** 资本分配的投资线（季度董事会分配可支配预算）。 */
+/** 资本分配的投资线（董事会分配可支配预算）。 */
 export const CAPEX_LINES = ['launch', 'ground', 'orbital', 'chips', 'research', 'projects'] as const;
 export type CapexLine = (typeof CAPEX_LINES)[number];
 /** 各投资线的份额，之和为 1。 */
@@ -890,7 +890,7 @@ export function handleEconomyAction(s: GameState, a: EconomyAction): ActionResul
 }
 
 // ============================================================================
-// 季度董事会
+// 董事会
 // ============================================================================
 
 function sharesText(sh: Readonly<Record<CapexLine, number>>): string {
@@ -908,7 +908,7 @@ function stanceDetail(s: GameState, stance: CapitalStance): string {
 }
 
 /**
- * 季度董事会的决策草稿（events.ts 在每个季度初调用，再交给 events.openDecision）。
+ * 董事会的决策草稿（events.ts 按 boardIntervalDays 排期调用，再交给 events.openDecision；阶段一、二每季度一次，阶段三起更稀）。
  * 选项是几套有名字的资本计划（份额 + 松紧），外加“维持现状”；body 写上季度的经营现金流、现金余额、哪条线钱不够。
  */
 export function makeBoardDecision(s: GameState): DecisionDraft {
@@ -932,10 +932,25 @@ export function makeBoardDecision(s: GameState): DecisionDraft {
     const p = CAPITAL_PLANS[id];
     options.push({ id, label: p.label, detail: `${sharesText(p.shares)}。${stanceDetail(s, p.stance)}。` });
   }
-  return { kind: 'board', title: '季度董事会：下季度的资本计划', body, options, defaultOptionId: 'keep', ref: null };
+  // M4 修复 G2（R-36）：董事会按现实分钟排，阶段三起不再是每季度一次，标题写这份计划管多久（到下一次董事会）。
+  const span = boardSpan(boardIntervalDays(s.phase.current));
+  const every = span.quarterly ? '' : `阶段越往后时间走得越快，董事会现在每${span.every}开一次。`;
+  return { kind: 'board', title: `董事会：${span.title}的资本计划`, body: body + every, options, defaultOptionId: 'keep', ref: null };
 }
 
-/** 季度董事会等经济类决策的处理。返回 ok 即视为已处理。 */
+/** 董事会间隔（天）→ 标题里的「下季度」「接下来半年」……与“每半年开一次”里的「半年」（其他按月数）。 */
+function boardSpan(days: number): { quarterly: boolean; title: string; every: string } {
+  const months = Math.round(days / (DAYS_PER_YEAR / 12));
+  switch (months) {
+    case 3: return { quarterly: true, title: '下季度', every: '季度' };
+    case 6: return { quarterly: false, title: '接下来半年', every: '半年' };
+    case 9: return { quarterly: false, title: '接下来九个月', every: '九个月' };
+    case 12: return { quarterly: false, title: '接下来一年', every: '年' };
+    default: return { quarterly: false, title: `接下来约 ${months} 个月`, every: `约 ${months} 个月` };
+  }
+}
+
+/** 董事会等经济类决策的处理。返回 ok 即视为已处理。 */
 export function resolveEconomyDecision(s: GameState, d: Decision, optionId: string): ActionResult {
   if (d.kind !== 'board') return fail('invalid', '这个决策不归经济模块处理');
   if (optionId === 'keep') { logEvent(s, 'decision', `董事会：维持「${s.finance.plan.label}」`, 'info'); return { ok: true }; }
