@@ -3,7 +3,7 @@
 // 【所有权】
 // - 切片 state.replication（全部已完成轮次的观测、公开后验的缓存、流速倍数 paceScale）：只有本文件改写。
 // - 舰队 Fleet 的数据放在所属切片里（belt.fleet 归 belt.ts，swarm.fleet 归 swarm.ts），但 fleetKg、defectShare、pendingKg、siteFresh、
-//   cycle、cyclesDone、stamp 只许经本文件的改写接口变：startCycle、finishCycle、addPendingSeeds、clearDefects、removeFleetKg。
+//   cycle、cyclesDone、stamp 只许经本文件的改写接口变：startCycle、finishCycle、addPendingSeeds、clearDefects、scaleDefects、removeFleetKg。
 //   share（复制份额 s）与 verify（验证档 c）是玩家的设置，所属包直接写（下一轮开始时锁定）。
 //   I-9（checkReplicationInvariants）用 stamp 查：改写接口每次写完都把 fleetKg、defectShare 抄进 stamp，别处直接改就对不上。
 //
@@ -14,9 +14,11 @@
 //   cycleDays  = max(1, round(T_days × knownMult × exp(REPL_CYCLE_LOG_SD × z)))，endDay = startDay + cycleDays（隐藏：界面、策略不许读）
 //   开始时：pendingKg 并入 K（种子不带缺陷，d 按质量稀释）；锁定 s、c、自主档、送电系数；记下这一轮一次扣掉的地球配套（调用方扣）。
 //   结束时（day ≥ endDay；调用方在自己的槽里查 cycleDueToday）：
-//     K_eff = K(1 − d) × outputMult；newKg = K_eff × s × REPL_YIELD；产品的投入 = K_eff × (1 − s)（产品产率归调用方乘）；
+//     好工厂 G = K(1 − d)，坏工厂 B = K·d；om = outputMult（夹到 [0, 1]）对全部产出都乘（坏工厂抢原料时谁都少产）。
+//     好工厂的后代 G·s·Y·om（其中 ε 份带缺陷）；坏工厂也复制：后代 B·s·Y·om 全带缺陷（坏工厂造出来的更坏）；产品的投入只来自好工厂：G·(1 − s)·om。
 //     ε = DEFECT_BASE × VERIFY_DEFECT_MULT[c] × techEffect('replicationDefect') × (1 + DEFECT_INHERIT × d) × s；
-//     d' = (dK + ε·newKg) / (K + newKg)；K' = K + newKg；记观测、重算后验与 paceScale。
+//     newKg = (G + B)·s·Y·om = K·s·Y·om；newDefectKg = ε·G·s·Y·om + B·s·Y·om；d' = (B + newDefectKg) / (K + newKg)；K' = K + newKg；记观测、重算后验与 paceScale。
+//     （s = 1 一直复制、不验证时 d 单调上升，过得了警戒线；抽检、全检慢得多；“清除”丢质量 K·d，“隔离复检”每轮 scaleDefects 修好一部分、不丢质量。）
 //   一轮之内 K、d、产品都不变（硬要求 1：消耗在开始时一次扣，产出在结束时一次交付，一轮之内没有随 T 连续变化的可见量）。
 //
 // 【公开后验】（设计 5.3）replicationGrid / replicationPosterior：纯函数，只读公开观测和 PRIORS 里 Tsp、Tfloor 的形状（不读 world.params）。
@@ -165,9 +167,11 @@ export interface CycleInputs {
 
 /** finishCycle 的结果（调用方按自己的产品产率与去向分配）。 */
 export interface CycleResult {
-  /** 新工厂，kg（已并进 K）。 */
+  /** 新工厂（全部后代，好工厂的加坏工厂的），kg（已并进 K）。 */
   newKg: number;
-  /** 产品的投入，kg = K_eff × (1 − s)；产品质量 = 它 × 产品产率（FILM_YIELD 等，调用方乘）。 */
+  /** 新工厂里带缺陷的质量，kg（好工厂后代里的 ε 份 + 坏工厂的全部后代）。 */
+  newDefectKg: number;
+  /** 产品的投入，kg = K(1 − d)·om·(1 − s)（只有好工厂做产品）；产品质量 = 它 × 产品产率（FILM_YIELD 等，调用方乘）。 */
   productInputKg: number;
   /** 这一轮新增的缺陷份额 ε。 */
   defectAdded: number;
@@ -209,6 +213,18 @@ export function clearDefects(s: GameState, f: Fleet): number {
   f.defectShare = 0;
   touch(s, f);
   return lost;
+}
+
+/**
+ * 修复缺陷（“隔离复检”每轮结束时调）：d ← d × mult（mult 夹到 [0, 1]），K 不变。返回修好的坏工厂质量，kg = K·d·(1 − mult)。
+ * 与 clearDefects 的区别：clearDefects 把坏工厂拆掉（丢质量 K·d，K ← K(1 − d)，d ← 0）；scaleDefects 不丢质量，坏工厂就地修好变成好工厂，只是只修一部分。
+ */
+export function scaleDefects(s: GameState, f: Fleet, mult: number): number {
+  const m = mult > 0 ? (mult < 1 ? mult : 1) : 0;
+  const fixed = f.fleetKg * f.defectShare * (1 - m);
+  f.defectShare *= m;
+  touch(s, f);
+  return fixed;
 }
 
 /** 从舰队拿走 kg 的工厂（回收进计算层等；C5）。d 不变。返回实际拿走的质量，kg。 */
@@ -300,19 +316,21 @@ export function cycleDueToday(s: Readonly<GameState>, f: Readonly<Fleet>): boole
 
 /**
  * 结束进行中的一轮（见文件头的账）：交付新工厂、算缺陷、记观测、重算后验与 paceScale、结算复制题、按需开参数题。
- * outputMult（默认 1，∈ [0, 1]）：缺陷泛滥时有效产出的折扣（A5 的 'defectRunaway'“不管”分支）。没有进行中的一轮时返回 null。
+ * outputMult（默认 1，∈ [0, 1]）：缺陷泛滥时的产出折扣（A5 的 'defectRunaway'“不管”分支）；对全部产出（好、坏后代与产品）同比例乘。没有进行中的一轮时返回 null。
  */
 export function finishCycle(s: GameState, f: Fleet, fleetId: FleetId, outputMult = 1): CycleResult | null {
   const c = f.cycle;
   if (c === null) return null;
   const K = f.fleetKg, d = f.defectShare;
   const om = outputMult > 0 ? (outputMult < 1 ? outputMult : 1) : 0;
-  const kEff = K * (1 - d) * om;
-  const newKg = kEff * c.share * REPL_YIELD;
-  const productInputKg = kEff * (1 - c.share);
+  const good = K * (1 - d), bad = K * d;
   const eps = DEFECT_BASE * VERIFY_DEFECT_MULT[c.verify] * techEffect(s, 'replicationDefect') * (1 + DEFECT_INHERIT * d) * c.share;
+  const goodKids = good * c.share * REPL_YIELD * om, badKids = bad * c.share * REPL_YIELD * om;
+  const newKg = goodKids + badKids;
+  const newDefectKg = eps * goodKids + badKids;
+  const productInputKg = good * om * (1 - c.share);
   const k2 = K + newKg;
-  f.defectShare = k2 > 0 ? (d * K + eps * newKg) / k2 : 0;
+  f.defectShare = k2 > 0 ? (bad + newDefectKg) / k2 : 0;
   f.fleetKg = k2;
   const obs: CycleObs = { fleet: fleetId, n: c.n, startDay: c.startDay, days: c.endDay - c.startDay, knownMult: c.knownMult };
   const r = s.replication;
@@ -325,7 +343,7 @@ export function finishCycle(s: GameState, f: Fleet, fleetId: FleetId, outputMult
   touch(s, f);
   settleCycleQuestion(s, c.questionId, obs);
   maybeAskParamQuestion(s);
-  return { newKg, productInputKg, defectAdded: eps, obs };
+  return { newKg, newDefectKg, productInputKg, defectAdded: eps, obs };
 }
 
 // ============================================================================

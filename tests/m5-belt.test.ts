@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BELT_FAB_KG, BELT_SEED_FILM_SHARE, BELT_SEED_USD_PER_KG, BELT_TREATY_MIN_VERIFY, BELT_TREATY_SIGN_CREDIBILITY, BELT_TUG_BACKLOG_MAX_DAYS,
   BELT_VITAMIN_ASK_GAP_DAYS, BELT_VITAMIN_ORDER_CASH_SHARE, BELT_VITAMIN_SHARE_MATURE, BELT_VITAMIN_USD_PER_KG, BELT_FAST_COST_MULT, BELT_FAST_TRANSIT_DAYS, DEFECT_ALARM,
-  DEFECT_QUARANTINE_CYCLES, DEFECT_RUNAWAY, FILM_YIELD, PHASE4_IMPORT_FREE_DAYS, PHASE4_SPACE_POWER_W, REPL_YIELD,
+  DEFECT_QUARANTINE_CYCLES, DEFECT_QUARANTINE_MULT, DEFECT_RUNAWAY, FILM_YIELD, PHASE4_IMPORT_FREE_DAYS, PHASE4_SPACE_POWER_W, REPL_YIELD,
 } from '../src/data/balance';
 import { START } from '../src/data/start2027';
 import { applyAction, type Action } from '../src/sim/actions';
@@ -21,7 +21,7 @@ import {
 } from '../src/sim/belt';
 import { cashOf } from '../src/sim/economy';
 import { phaseComplete, phaseThresholds } from '../src/sim/phases';
-import { addPendingSeeds } from '../src/sim/replication';
+import { addPendingSeeds, scaleDefects } from '../src/sim/replication';
 import { previewBeltShipment, selectAllViews, selectBelt } from '../src/sim/selectors';
 import { cloneState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects } from '../src/sim/tech';
@@ -314,6 +314,31 @@ describe('M5 A5：缺陷（警报、清除、隔离复检、不管、泛滥时�
     expect(s.belt.fleet.defectShare).toBeLessThan(d1 * 0.6);
   }, SLOW);
 
+  it('隔离复检每轮结束 scaleDefects(×DEFECT_QUARANTINE_MULT)：不丢质量；玩家的那一轮不修；两轮后 d 小于原来的 0.15 倍', () => {
+    const s = runaway(0.3);
+    const ans = { defectRunaway: 'quarantine', spaceTreaty: 'refuse' };
+    const f = s.belt.fleet;
+    untilCycles(s, 1, ans);
+    const dAlarm = f.defectShare;
+    day(s, ans);
+    untilCycles(s, 2, ans); // 第二轮是玩家的档，不修
+    expect(s.belt.quarantineCycle).toBe(true); // 第三轮（强制全检）已开
+    expect(f.defectShare).toBeGreaterThanOrEqual(dAlarm);
+    // 第三轮结束：newKg = K·s·Y·om，坏的 = d·K + ε·好后代 + 坏后代，然后 × 0.3
+    const K = f.fleetKg, d = f.defectShare, om = defectOutputMult(d);
+    const eps = 0.02 * 0.05 * (1 + 2 * d) * 0.5;
+    const good = K * (1 - d) * 0.5 * om, bad = K * d * 0.5 * om;
+    const dFin = (K * d + eps * good + bad) / (K + good + bad);
+    untilCycles(s, 3, ans);
+    expect(close(f.fleetKg, K + good + bad, 1e-9)).toBe(true); // scaleDefects 不丢质量
+    expect(close(f.defectShare, DEFECT_QUARANTINE_MULT * dFin, 1e-9)).toBe(true);
+    const d3 = f.defectShare;
+    untilCycles(s, 4, ans);
+    expect(s.belt.quarantineCycle).toBe(false);
+    expect(f.defectShare).toBeLessThan(d3 * 0.5);
+    expect(f.defectShare).toBeLessThan(dAlarm * 0.15);
+  }, SLOW);
+
   it('不管：缺陷在警戒线以上不再提醒；回到警戒线以下重新武装', () => {
     const s = runaway(0.3);
     const ans = { defectRunaway: 'ignore', spaceTreaty: 'refuse' };
@@ -323,7 +348,11 @@ describe('M5 A5：缺陷（警报、清除、隔离复检、不管、泛滥时�
     untilCycles(s, 2, ans);
     expect(s.belt.fleet.defectShare).toBeGreaterThanOrEqual(DEFECT_ALARM);
     expect(s.events.pending?.kind).not.toBe('defectRunaway');
-    while (s.belt.fleet.defectShare >= DEFECT_ALARM) untilCycles(s, s.belt.fleet.cyclesDone + 1, ans);
+    // 坏工厂也复制，d 不会自己掉回去：玩家（这里直接调 scaleDefects）修好以后，下一轮结束才重新武装
+    scaleDefects(s, s.belt.fleet, 0.1);
+    expect(s.belt.fleet.defectShare).toBeLessThan(DEFECT_ALARM);
+    untilCycles(s, s.belt.fleet.cyclesDone + 1, ans);
+    expect(s.belt.fleet.defectShare).toBeLessThan(DEFECT_ALARM);
     expect(s.belt.defectAlarm).toBe('none');
   }, SLOW);
 
@@ -336,7 +365,7 @@ describe('M5 A5：缺陷（警报、清除、隔离复检、不管、泛滥时�
     const K = s.belt.fleet.fleetKg;
     expect(beltPublicView(s).defect.outputMult).toBeCloseTo(0.8, 12);
     untilCycles(s, 1);
-    expect(close(s.belt.fleet.fleetKg - K, K * 0.4 * 0.8 * REPL_YIELD, 1e-9)).toBe(true);
+    expect(close(s.belt.fleet.fleetKg - K, K * 1 * 0.8 * REPL_YIELD, 1e-9)).toBe(true); // 全部后代（好 + 坏）× om
   }, SLOW);
 });
 

@@ -37,9 +37,9 @@
 //   techEffect('satComputeWPerKg')）；mercurySeeds × REPL_YIELD → swarm.receiveBeltSeeds（B5）。芯片厂建成后 fab 那份按就地薄膜算，
 //   超出 BELT_FAB_KG 的部分也是。芯片厂要 microFab 标志。
 //
-// 【缺陷】（设计 6.2）d ≥ DEFECT_ALARM 时（一轮结束时查）开 'defectRunaway'：清除（clearDefects）/ 隔离复检（默认：接下来
-//   DEFECT_QUARANTINE_CYCLES 轮强制全检；设计稿的“每轮 d × 0.3”经接口做不到，改成靠全检后几乎无缺陷的新工厂稀释）/ 不管（不再提醒，
-//   直到 d 回到警戒线以下）。d ≥ DEFECT_RUNAWAY 时坏工厂抢原料，有效产出乘 1 − DEFECT_RUNAWAY_SLOPE × (d − DEFECT_RUNAWAY)。
+// 【缺陷】（设计 6.2；W-13：坏工厂也复制，d 能一路涨过警戒线）d ≥ DEFECT_ALARM 时（一轮结束时查）开 'defectRunaway'：清除（clearDefects，
+//   拆掉坏工厂，丢质量 K·d）/ 隔离复检（默认：接下来 DEFECT_QUARANTINE_CYCLES 轮强制全检，且这几轮每轮结束时 scaleDefects 把 d 乘
+//   DEFECT_QUARANTINE_MULT，不丢质量）/ 不管（不再提醒，直到 d 回到警戒线以下）。d ≥ DEFECT_RUNAWAY 时坏工厂抢原料，有效产出乘 1 − DEFECT_RUNAWAY_SLOPE × (d − DEFECT_RUNAWAY)。
 //
 // 【信息边界】（设计第 17 节）本文件不读世界线参数，也不读 cycle.endDay（只用 replication.cycleDueToday）；一轮之内所有公开量
 //   （视图、日志、决策文案）都不随 T 变；tools/check-leak.ts 的 T 一节与 tests/m5-belt 换 T 逐字比较。
@@ -53,7 +53,7 @@ import {
   BELT_FAB_KG, BELT_FAST_COST_MULT, BELT_FAST_TRANSIT_DAYS, BELT_IMPORT_WINDOW_WEEKS, BELT_POWER_FACTOR_MIN, BELT_REF_CYCLE_YEARS,
   BELT_SEED_FILM_SHARE, BELT_SEED_USD_PER_KG, BELT_TREATY_MIN_VERIFY, BELT_TREATY_REFUSE_CREDIBILITY, BELT_TREATY_SIGN_CREDIBILITY,
   BELT_TUG_BACKLOG_MAX_DAYS, BELT_VITAMIN_ASK_GAP_DAYS, BELT_VITAMIN_ORDER_CASH_SHARE, BELT_VITAMIN_SHARE_MATURE, BELT_VITAMIN_USD_PER_KG, CHIP_YIELD, DAYS_PER_WEEK,
-  DAYS_PER_YEAR, DEEPSPACE_CYCLE_MULT_BY_AUTONOMY, DEEPSPACE_SHIPMENTS_MAX, DEFECT_ALARM, DEFECT_QUARANTINE_CYCLES, DEFECT_RUNAWAY,
+  DAYS_PER_YEAR, DEEPSPACE_CYCLE_MULT_BY_AUTONOMY, DEEPSPACE_SHIPMENTS_MAX, DEFECT_ALARM, DEFECT_QUARANTINE_CYCLES, DEFECT_QUARANTINE_MULT, DEFECT_RUNAWAY,
   DEFECT_RUNAWAY_SLOPE, FILM_YIELD, PHASE4_IMPORT_FREE_DAYS, PHASE4_SPACE_POWER_W, REPL_FIRST_CYCLE_MULT, REPL_YIELD, VERIFY_CYCLE_MULT,
 } from '../data/balance';
 import { START } from '../data/start2027';
@@ -63,7 +63,7 @@ import { lunarPlantsKgPerYear, playerSpacePowerW } from './lunar';
 import { ASTEROID_BELT_CENTER_AU, hohmannHalfPeriodDays, solarFluxWm2 } from './physics';
 import { adjustCredibility } from './projects';
 import {
-  MAX_VERIFY, addPendingSeeds, clearDefects, currentPosterior, cycleDueToday, cyclePredictiveInterval, finishCycle, fleetPublicView, initFleet,
+  MAX_VERIFY, addPendingSeeds, clearDefects, scaleDefects, currentPosterior, cycleDueToday, cyclePredictiveInterval, finishCycle, fleetPublicView, initFleet,
   powerCycleMult, startCycle, type Fleet, type FleetPublicView, type VerifyLevel,
 } from './replication';
 import { SPS_PRICE_USD_PER_W_YEAR } from './sps';
@@ -176,6 +176,8 @@ export interface BeltState {
   stallDays: number;
   /** “隔离复检”还剩几轮强制全检。 */
   quarantineLeft: number;
+  /** 进行中这一轮是隔离复检的一轮（开轮时置位；结束时据此 scaleDefects 并清掉）。 */
+  quarantineCycle: boolean;
   defectAlarm: BeltDefectAlarm;
   /** 下一次可以提醒 'vitaminOrder' 的最早日子（一轮结束时提前到当天）。 */
   vitaminAskDay: number;
@@ -197,7 +199,7 @@ export function initBelt(_ctx?: InitContext): BeltState {
     split: { fab: 0, local: 1, inner: 0, chips: 0, mercurySeeds: 0 },
     filmLocalKg: 0, filmInnerKg: 0, filmInTransit: [],
     chipsW: 0, beamW: 0, beamLockedW: 0,
-    wait: 'none', stallDays: 0, quarantineLeft: 0, defectAlarm: 'none', vitaminAskDay: 0, treaty: 'unasked',
+    wait: 'none', stallDays: 0, quarantineLeft: 0, quarantineCycle: false, defectAlarm: 'none', vitaminAskDay: 0, treaty: 'unasked',
     cum: {
       seedsKg: 0, seedsUsd: 0, vitaminsOrderedKg: 0, vitaminsUsd: 0, vitaminsArrivedKg: 0, vitaminsUsedKg: 0, importLoggedKg: 0, filmKg: 0, beamUsd: 0,
     },
@@ -312,7 +314,7 @@ function nextCycleVitaminsKg(s: Readonly<GameState>): number {
   const k = f.fleetKg + f.pendingKg;
   if (!(k > 0)) return 0;
   const d = (f.defectShare * f.fleetKg) / k;
-  const newKg = k * (1 - d) * defectOutputMult(d) * f.share * REPL_YIELD;
+  const newKg = k * defectOutputMult(d) * f.share * REPL_YIELD; // 坏工厂也复制：全部后代
   return newKg * vitaminShare(s);
 }
 
@@ -495,6 +497,10 @@ function finishBeltCycle(s: GameState): void {
   const r = finishCycle(s, f, 'belt', defectOutputMult(f.defectShare));
   if (r === null) return;
   b.beamLockedW = 0;
+  if (b.quarantineCycle) { // 隔离复检的一轮：同一天、finishCycle 之后修好七成坏工厂（不丢质量）
+    b.quarantineCycle = false;
+    scaleDefects(s, f, DEFECT_QUARANTINE_MULT);
+  }
   const sp = b.split;
   const inKg = r.productInputKg;
   // 薄膜（芯片厂构件、就地、运往内侧）
@@ -565,7 +571,7 @@ function tryStartBeltCycle(s: GameState): BeltWait {
   });
   f.verify = saved;
   if (c === null) return 'none';
-  if (b.quarantineLeft > 0) b.quarantineLeft--;
+  if (b.quarantineLeft > 0) { b.quarantineLeft--; b.quarantineCycle = true; }
   if (vit > 0) {
     const left = b.vitamins.stockKg - vit;
     b.vitamins.stockKg = left > 0 ? left : 0;
@@ -674,7 +680,7 @@ function vitaminNeedKg(s: Readonly<GameState>, baseDays: number, horizon: number
   const d = (f.defectShare * f.fleetKg) / k0;
   const mult = nextKnownMult(s);
   const siteMul = f.siteFresh ? REPL_FIRST_CYCLE_MULT : 1;
-  const grow = (1 - d) * defectOutputMult(d) * f.share * REPL_YIELD;
+  const grow = defectOutputMult(d) * f.share * REPL_YIELD; // 坏工厂也复制；产品只来自好工厂 (1 − d)
   // 芯片厂：有 microFab 标志、split 里有它的份额时，每轮的产品按份额投进去
   const fabShare = techUnlocked(s as GameState, 'microFab') ? b.split.fab : 0;
   let prog = b.fab.progressKg;
@@ -684,7 +690,7 @@ function vitaminNeedKg(s: Readonly<GameState>, baseDays: number, horizon: number
   if (c !== null) {
     const rest = baseDays * c.knownMult - (s.day - c.startDay);
     t0 = rest > 0 ? rest : 0;
-    k = k0 + f.fleetKg * (1 - d) * c.share * REPL_YIELD;
+    k = k0 + f.fleetKg * c.share * REPL_YIELD;
     prog += f.fleetKg * (1 - d) * (1 - c.share) * FILM_YIELD * fabShare;
   }
   // horizon 天内开的各轮：第一轮按下一轮的已知修正（新场址 ×REPL_FIRST_CYCLE_MULT），之后不再有场址倍数
@@ -767,11 +773,11 @@ function defectDraft(s: Readonly<GameState>): DecisionDraft {
   return {
     kind: 'defectRunaway',
     title: '小行星带：缺陷在扩散',
-    body: `舰队里带缺陷的工厂已占 ${(d * 100).toFixed(1)}%（警戒线 ${Math.round(DEFECT_ALARM * 100)}%）。坏工厂造出来的更坏；`
+    body: `舰队里带缺陷的工厂已占 ${(d * 100).toFixed(1)}%（警戒线 ${Math.round(DEFECT_ALARM * 100)}%）。坏工厂照样复制，造出来的更坏；`
       + `超过 ${Math.round(DEFECT_RUNAWAY * 100)}% 后它们会开始抢原料，整支舰队的产出跟着掉。`,
     options: [
       { id: 'clear', label: '清除', detail: `拆掉带缺陷的工厂（约 ${fmtKg(f.fleetKg * d)}），缺陷归零；丢掉的质量要靠后面的轮次长回来` },
-      { id: 'quarantine', label: '隔离复检', detail: `接下来 ${DEFECT_QUARANTINE_CYCLES} 轮强制全检（每轮慢 ${Math.round((VERIFY_CYCLE_MULT[MAX_VERIFY] - 1) * 100)}%），新工厂几乎不带缺陷，把缺陷份额稀释下来` },
+      { id: 'quarantine', label: '隔离复检', detail: `接下来 ${DEFECT_QUARANTINE_CYCLES} 轮强制全检（每轮慢 ${Math.round((VERIFY_CYCLE_MULT[MAX_VERIFY] - 1) * 100)}%），新工厂几乎不带缺陷，每轮结束还能修好约 ${Math.round((1 - DEFECT_QUARANTINE_MULT) * 100)}% 的坏工厂；不丢质量` },
       { id: 'ignore', label: '不管', detail: '照常复制；缺陷回到警戒线以下之前不再提醒' },
     ],
     defaultOptionId: 'quarantine',
@@ -1026,7 +1032,7 @@ export function resolveBeltDecision(s: GameState, d: Decision, optionId: string)
       } else if (optionId === 'quarantine') {
         b.quarantineLeft = DEFECT_QUARANTINE_CYCLES;
         b.defectAlarm = 'none';
-        logEvent(s, 'belt', `小行星带舰队隔离复检：接下来 ${DEFECT_QUARANTINE_CYCLES} 轮强制全检`, 'info');
+        logEvent(s, 'belt', `小行星带舰队隔离复检：接下来 ${DEFECT_QUARANTINE_CYCLES} 轮强制全检，每轮结束修好约 ${Math.round((1 - DEFECT_QUARANTINE_MULT) * 100)}% 的坏工厂`, 'info');
       } else if (optionId === 'ignore') {
         b.defectAlarm = 'ignored';
         logEvent(s, 'belt', '没有处理小行星带舰队的缺陷', 'bad');

@@ -33,7 +33,7 @@ import { defaultPolicy } from '../src/sim/policy';
 import { createStreams, deriveStreamSeed, gaussian, STREAM_IDS } from '../src/sim/random';
 import {
   addPendingSeeds, checkReplicationInvariants, clearDefects, currentPosterior, cycleBaseDaysFromTeff, cycleDueToday, cyclePredictiveP, finishCycle,
-  fleetPublicView, initReplication, knownMultOf, paceScaleFromPosterior, paramPosteriorP, priorGrid, removeFleetKg, replicationGrid,
+  fleetPublicView, initReplication, knownMultOf, paceScaleFromPosterior, paramPosteriorP, priorGrid, removeFleetKg, replicationGrid, scaleDefects,
   replicationPosterior, startCycle, type CycleInputs, type CycleObs,
 } from '../src/sim/replication';
 import { Z95 } from '../src/sim/rng';
@@ -464,9 +464,9 @@ describe('M5 地基：复制引擎一轮的账', () => {
     s.day = c2.endDay;
     const K1 = f.fleetKg, d1 = f.defectShare;
     const r2 = finishCycle(s, f, 'belt', 0.8)!;
-    const kEff = K1 * (1 - d1) * 0.8;
-    expect(r2.newKg).toBeCloseTo(kEff * 0.5 * REPL_YIELD, 9);
-    expect(r2.productInputKg).toBeCloseTo(kEff * 0.5, 9);
+    // 新账（W-13）：坏工厂也复制，newKg 是全部后代 K·s·Y·om；产品只来自好工厂 K(1 − d)·om·(1 − s)
+    expect(r2.newKg).toBeCloseTo(K1 * 0.5 * REPL_YIELD * 0.8, 9);
+    expect(r2.productInputKg).toBeCloseTo(K1 * (1 - d1) * 0.8 * 0.5, 9);
     expect(r2.defectAdded).toBeCloseTo(DEFECT_BASE * VERIFY_DEFECT_MULT[2] * (1 + 2 * d1) * 0.5, 15);
     expect(s.replication.obs.length).toBe(2);
     expect(checkReplicationInvariants(s)).toBeNull();
@@ -824,5 +824,121 @@ describe('M5 地基：信息边界', () => {
       expect(/\bcycle\??\.endDay\b/.test(src), f).toBe(false);
       expect(/\bfleet\??\.cycle\b/.test(src), f).toBe(false);
     }
+  });
+});
+
+// ============================================================================
+// W-13 DFX：坏工厂也复制；scaleDefects
+// ============================================================================
+
+describe('M5 DFX：缺陷引擎（坏工厂也复制、scaleDefects）', () => {
+  const inputs: CycleInputs = { autonomy: 0, powerFactor: 1, heatMult: 1, matterMult: 1, vitaminsKg: 0 };
+
+  /** 开好一轮、再把舰队的 d 改成 d0（连同 I-9 的 stamp；造状态）。返回 s 与舰队。 */
+  function ready(K: number, d0: number, share: number, verify: 0 | 1 | 2): { s: ReturnType<typeof createInitialState>; f: ReturnType<typeof createInitialState>['belt']['fleet'] } {
+    const s = createInitialState(5, { worldLine: 'reference' });
+    const f = s.belt.fleet;
+    addPendingSeeds(f, K);
+    f.share = share;
+    f.verify = verify;
+    const c = startCycle(s, f, 'belt', inputs)!;
+    f.defectShare = d0;
+    f.stamp.defect = d0;
+    s.day = c.endDay;
+    return { s, f };
+  }
+
+  it('手算点一：K = 1000、d = 0.2、s = 1、不验证、om = 1', () => {
+    const { s, f } = ready(1000, 0.2, 1, 0);
+    const r = finishCycle(s, f, 'belt')!;
+    const eps = 0.02 * 1 * (1 + 2 * 0.2) * 1; // 0.028
+    expect(r.defectAdded).toBeCloseTo(eps, 15);
+    expect(r.newKg).toBeCloseTo(1000, 9); // 好 800 + 坏 200
+    expect(r.newDefectKg).toBeCloseTo(eps * 800 + 200, 9); // 222.4
+    expect(r.productInputKg).toBe(0);
+    expect(f.fleetKg).toBeCloseTo(2000, 9);
+    expect(f.defectShare).toBeCloseTo((200 + 222.4) / 2000, 12); // 0.2112
+    expect(checkReplicationInvariants(s)).toBeNull();
+  });
+
+  it('手算点二：K = 1000、d = 0.1、s = 0.7、抽检、om = 0.5：三样产出同乘 om', () => {
+    const { s, f } = ready(1000, 0.1, 0.7, 1);
+    const r = finishCycle(s, f, 'belt', 0.5)!;
+    const eps = 0.02 * 0.3 * (1 + 2 * 0.1) * 0.7; // 0.00504
+    const goodKids = 900 * 0.7 * 0.5, badKids = 100 * 0.7 * 0.5; // 315、35
+    expect(r.newKg).toBeCloseTo(goodKids + badKids, 9);
+    expect(r.newDefectKg).toBeCloseTo(eps * goodKids + badKids, 9);
+    expect(r.productInputKg).toBeCloseTo(900 * 0.5 * 0.3, 9); // 只来自好工厂
+    expect(f.fleetKg).toBeCloseTo(1350, 9);
+    expect(f.defectShare).toBeCloseTo((100 + eps * goodKids + badKids) / 1350, 12);
+    // om 对三样产出同比例：同一状态 om = 1 时各量恰好是它的 2 倍
+    const t = ready(1000, 0.1, 0.7, 1);
+    const q = finishCycle(t.s, t.f, 'belt', 1)!;
+    expect(q.newKg).toBeCloseTo(2 * r.newKg, 9);
+    expect(q.newDefectKg).toBeCloseTo(2 * r.newDefectKg, 9);
+    expect(q.productInputKg).toBeCloseTo(2 * r.productInputKg, 9);
+  });
+
+  it('om 夹到 [0, 1]；d = 0 时没有坏工厂：newDefectKg = ε·newKg', () => {
+    const { s, f } = ready(1000, 0, 1, 0);
+    const r = finishCycle(s, f, 'belt', 7)!; // 夹到 1
+    expect(r.newKg).toBeCloseTo(1000, 9);
+    expect(r.newDefectKg).toBeCloseTo(0.02 * 1000, 9);
+    const u = ready(1000, 0.3, 1, 0);
+    const z = finishCycle(u.s, u.f, 'belt', -1)!; // 夹到 0：什么都不产
+    expect([z.newKg, z.newDefectKg, z.productInputKg]).toEqual([0, 0, 0]);
+    expect(u.f.defectShare).toBeCloseTo(0.3, 12);
+  });
+
+  /** s、验证档给定，一直复制，d 第一次 ≥ target 在第几轮（超过 maxN 或 K 溢出返回 -1）。 */
+  function roundsTo(share: number, verify: 0 | 1 | 2, target: number, maxN = 1000): number {
+    const s = createInitialState(5, { worldLine: 'reference' });
+    const f = s.belt.fleet;
+    addPendingSeeds(f, 1000);
+    f.share = share;
+    f.verify = verify;
+    let last = 0;
+    for (let n = 1; n <= maxN; n++) {
+      const c = startCycle(s, f, 'belt', inputs);
+      if (c === null) return -1;
+      s.day = c.endDay;
+      finishCycle(s, f, 'belt');
+      if (f.defectShare < last - 1e-12) throw new Error('d 不该下降');
+      last = f.defectShare;
+      if (f.defectShare >= target) return n;
+    }
+    return -1;
+  }
+
+  it('s = 1 一直复制、不验证：d 单调上升，第 15 轮过警戒线 0.15、第 47 轮过泛滥线 0.5；抽检、全检慢得多', () => {
+    expect(roundsTo(1, 0, 0.15)).toBe(15);
+    expect(roundsTo(1, 0, 0.5)).toBe(47);
+    expect(roundsTo(1, 1, 0.15)).toBe(48);
+    expect(roundsTo(1, 2, 0.15)).toBe(284);
+    expect(roundsTo(0.7, 0, 0.15)).toBe(25);
+    expect(roundsTo(1, 1, 0.15)).toBeGreaterThan(3 * roundsTo(1, 0, 0.15));
+    expect(roundsTo(1, 2, 0.15)).toBeGreaterThan(5 * roundsTo(1, 1, 0.15));
+  });
+
+  it('scaleDefects：d ← d × mult，K 不变（不丢质量），mult 夹到 [0, 1]，走 touch 过 I-9；与 clearDefects 的差别', () => {
+    const { s, f } = ready(1000, 0.4, 1, 0);
+    finishCycle(s, f, 'belt');
+    const K = f.fleetKg, d = f.defectShare;
+    const fixed = scaleDefects(s, f, 0.3);
+    expect(f.fleetKg).toBe(K);
+    expect(f.defectShare).toBeCloseTo(d * 0.3, 15);
+    expect(fixed).toBeCloseTo(K * d * 0.7, 9);
+    expect(checkReplicationInvariants(s)).toBeNull();
+    expect(scaleDefects(s, f, 5)).toBe(0); // 夹到 1：不变
+    expect(f.defectShare).toBeCloseTo(d * 0.3, 15);
+    scaleDefects(s, f, -2); // 夹到 0：全修好，仍不丢质量
+    expect([f.fleetKg, f.defectShare]).toEqual([K, 0]);
+    expect(checkReplicationInvariants(s)).toBeNull();
+    // 对照：清除丢 K·d
+    const t = ready(1000, 0.4, 1, 0);
+    finishCycle(t.s, t.f, 'belt');
+    const K2 = t.f.fleetKg, d2 = t.f.defectShare;
+    expect(clearDefects(t.s, t.f)).toBeCloseTo(K2 * d2, 9);
+    expect(t.f.fleetKg).toBeCloseTo(K2 * (1 - d2), 9);
   });
 });

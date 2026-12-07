@@ -1899,8 +1899,10 @@ export const DEFECT_ALARM = 0.15;
 /** 缺陷份额过这条线，坏工厂开始抢原料：一轮的有效产出再乘 1 − DEFECT_RUNAWAY_SLOPE × (d − 它)（夹到 [0, 1]）。设计 6.2。 */
 export const DEFECT_RUNAWAY = 0.5;
 export const DEFECT_RUNAWAY_SLOPE = 2;
-/** “隔离复检”强制全检（验证档 2）的轮数（设计 6.2）。d 靠全检后新工厂几乎不带缺陷来稀释（复制份额 1 时每轮约减半）。 */
+/** “隔离复检”强制全检（验证档 2）的轮数（设计 6.2）。这几轮里新工厂几乎不带缺陷，每轮结束时还要修好一部分坏工厂（DEFECT_QUARANTINE_MULT）。 */
 export const DEFECT_QUARANTINE_CYCLES = 2;
+/** “隔离复检”的每一轮结束时，缺陷份额乘它（replication.scaleDefects：就地修好七成坏工厂，不丢质量）。设计 6.2 原文的值（W-13）。I5 定标。 */
+export const DEFECT_QUARANTINE_MULT = 0.3;
 /** 两次 'vitaminOrder' 提醒之间至少隔多少天（一轮结束、后验更新时不受它限）。设定值，I5 按决策密度定。 */
 export const BELT_VITAMIN_ASK_GAP_DAYS = 91;
 /**
