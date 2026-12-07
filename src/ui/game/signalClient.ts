@@ -9,16 +9,22 @@
 // 【请求】同时最多一个在算、一个排队（只留最新的）。新输入是在算那组的延续（同种子、以它为前缀）时等它算完再接着算
 //   （Worker 里的增量缓存接得上）；否则（换了局、读了别的档）terminate 掉 Worker、新开一个从头算。Worker 在页签切走后保留。
 // 【出错】Worker 起不来、脚本出错或推断抛错：记下中文原因，旧结果照常显示，界面给“重试”。不退回主线程算（会卡住游戏）。
+// 【停更】（M5 H5b，设计 11.2、Q-6）面板追的世界里程碑（研发自动化、AGI、认知工作过半）全部公开之后，输入按 ui/meta/panelFreeze
+//   截断在最后一个公开的那一周：不再算新季度，保留最后一次的结果；快照的 frozenWeek 非空，界面写明（panelFrozenNote）。
+// 【侧缓存】（M5 H5b）每收到一份结果（含分段的部分结果）调一次 setResultSink 注册的回调（session 写进 ems.panel.<局>）。
+// 【答题】（M5 H5b）requestAnswer：年终里程碑题开题时向同一个 Worker 要面板答题者的概率（与后验共用 Worker 里的增量缓存）；
+//   Worker 被换掉（换局、出错）时还没回答的请求一律拒绝，由调用方下次再要。
 
 import { useEffect, useReducer } from 'preact/hooks';
 import type { PublicWorldEvent, SignalPanelResult } from '../../forecast/signalPanel';
 import type { SignalReading } from '../../sim/signals';
-import { readingCountsOf, readingPrefixKeys, timelineOf, type SignalFromWorker, type SignalToWorker } from './signalWorkerCore';
+import { readingCountsOf, readingPrefixKeys, timelineOf, type SignalToWorker, type SignalWorkerReply } from './signalWorkerCore';
+import { freezePanelInput } from '../meta/panelFreeze';
 
 /** Worker 的最小接口（测试里用假的）。 */
 export interface SignalWorkerLike {
   postMessage(msg: SignalToWorker): void;
-  onmessage: ((ev: { data: SignalFromWorker }) => void) | null;
+  onmessage: ((ev: { data: SignalWorkerReply }) => void) | null;
   onerror: ((ev: unknown) => void) | null;
   terminate(): void;
 }
@@ -63,7 +69,43 @@ export interface SignalPanelSnapshot {
   progress: { done: number; total: number } | null;
   /** 出错的原因；没出错为 null。 */
   error: string | null;
+  /**
+   * （M5 H5b）面板停更的那一周（世界层已推进的周数）：三个世界里程碑都已公开之后不再算新季度；没停更为 null。
+   * 停更后 wantedCount 是截断后的读数组数。
+   */
+  frozenWeek?: number | null;
 }
+
+/** 面板停更时界面上的一句说明（没停更为 null）。 */
+export function panelFrozenNote(snap: Pick<SignalPanelSnapshot, 'frozenWeek'>): string | null {
+  if (snap.frozenWeek === null || snap.frozenWeek === undefined) return null;
+  return '研发自动化、通用人工智能、认知工作过半都已公开：面板停止更新，下面是最后一次的结果。'
+    + '之后的推断看舰队页复制周期的公开后验。';
+}
+
+/** 一份面板结果（侧缓存的回调参数）。 */
+export interface SignalResultInfo {
+  seed: number;
+  /** 这份结果的输入时间线前缀键（readingPrefixKeys）。 */
+  key: string;
+  /** 覆盖的读数组数。 */
+  count: number;
+  /** 覆盖的最后一组读数的游戏日；一组都没用为 null。 */
+  asOfDay: number | null;
+  result: SignalPanelResult;
+}
+
+/** 面板答题者的请求：出题那天的面板输入（已按停更截断）与题目。 */
+export interface SignalAnswerAsk {
+  seed: number;
+  readings: SignalReading[];
+  events: PublicWorldEvent[] | null;
+  key: string;
+  askedDay: number;
+  deadlineT: number;
+}
+
+interface PendingAnswer { ask: SignalAnswerAsk; resolve: (r: { p: number | null; coverage: number }) => void; reject: (e: Error) => void }
 
 interface Want {
   seed: number;
@@ -73,10 +115,12 @@ interface Want {
   /** keys[L] = 时间线前 L 项的缓存键；counts[L] = 其中有几组读数。 */
   keys: string[];
   counts: number[];
+  /** 停更的那一周（没停更为 null）。 */
+  frozenWeek: number | null;
 }
 interface Job extends Want { id: number }
 
-const EMPTY: SignalPanelSnapshot = { seed: null, shown: null, wantedCount: 0, busy: false, progress: null, error: null };
+const EMPTY: SignalPanelSnapshot = { seed: null, shown: null, wantedCount: 0, busy: false, progress: null, error: null, frozenWeek: null };
 
 function lastKey(w: Want): string {
   return w.keys[w.keys.length - 1];
@@ -98,8 +142,42 @@ export class SignalPanelClient {
   private snap: SignalPanelSnapshot = EMPTY;
   private readonly listeners = new Set<() => void>();
   private nextId = 1;
+  private sink: ((info: SignalResultInfo) => void) | null = null;
+  /** 已经发给 Worker、还没回答的答题请求（按消息 id）。 */
+  private readonly answers = new Map<number, PendingAnswer>();
 
   constructor(private readonly create: () => SignalWorkerLike) {}
+
+  /** （M5 H5b）每收到一份结果调用一次（侧缓存）；null 取消。回调抛错不影响面板。 */
+  setResultSink(fn: ((info: SignalResultInfo) => void) | null): void {
+    this.sink = fn;
+  }
+
+  /**
+   * （M5 H5b）面板答题者：在 Worker 里算这道题的概率（排在 Worker 已收到的计算之后）。Worker 起不来、被换掉或出错时拒绝。
+   * readings、events 交给本对象保管，调用方不要再改。
+   */
+  requestAnswer(ask: SignalAnswerAsk): Promise<{ p: number | null; coverage: number }> {
+    return new Promise((resolve, reject) => {
+      let worker: SignalWorkerLike;
+      try {
+        worker = this.ensureWorker();
+      } catch (e) {
+        reject(e instanceof Error ? e : new Error(NO_WORKER_MESSAGE));
+        return;
+      }
+      const id = this.nextId++;
+      this.answers.set(id, { ask, resolve, reject });
+      try {
+        worker.postMessage({
+          type: 'answer', id, seed: ask.seed, readings: ask.readings, events: ask.events, key: ask.key, askedDay: ask.askedDay, deadlineT: ask.deadlineT,
+        });
+      } catch (e) {
+        this.answers.delete(id);
+        reject(new Error(`后台线程收不到题目：${e instanceof Error ? e.message : String(e)}`));
+      }
+    });
+  }
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -112,12 +190,13 @@ export class SignalPanelClient {
 
   /**
    * 当前这一局的输入（种子、全部读数、公开事件；events 不给 = 只用读数）。每次渲染后调用；输入没变时什么也不做。
-   * readings、events 交给本对象保管，调用方不要再改。
+   * readings、events 交给本对象保管，调用方不要再改。面板追的世界里程碑全部公开之后按停更规则截断（见文件头）。
    */
-  update(seed: number, readings: SignalReading[], events: PublicWorldEvent[] | null = null): void {
+  update(seed: number, allReadings: SignalReading[], allEvents: PublicWorldEvent[] | null = null): void {
+    const { readings, events, frozenWeek } = freezePanelInput(allReadings, allEvents);
     const keys = readingPrefixKeys(seed, readings, events);
     if (this.want && lastKey(this.want) === keys[keys.length - 1]) return;
-    const w: Want = { seed, readings, events, keys, counts: readingCountsOf(timelineOf(readings, events)) };
+    const w: Want = { seed, readings, events, keys, counts: readingCountsOf(timelineOf(readings, events)), frozenWeek };
     this.want = w;
     this.error = null;
     if (this.cache.has(lastKey(w))) {
@@ -196,6 +275,12 @@ export class SignalPanelClient {
       w.onerror = null;
       w.terminate();
     }
+    // 发给旧 Worker 的答题请求收不到回答了：拒绝，调用方下次再要
+    if (this.answers.size > 0) {
+      const pending = [...this.answers.values()];
+      this.answers.clear();
+      for (const a of pending) a.reject(new Error('后台线程换掉了，这道题的面板概率没算完'));
+    }
   }
 
   private fail(message: string): void {
@@ -204,15 +289,30 @@ export class SignalPanelClient {
     this.refresh();
   }
 
-  private onMessage(msg: SignalFromWorker): void {
+  private onMessage(msg: SignalWorkerReply): void {
+    if (msg && this.answers.has(msg.id)) {
+      const a = this.answers.get(msg.id) as PendingAnswer;
+      this.answers.delete(msg.id);
+      if (msg.type === 'answer') a.resolve({ p: msg.p, coverage: msg.coverage });
+      else a.reject(new Error(msg.type === 'error' ? msg.message : '后台线程的回答不对'));
+      return;
+    }
     const job = this.job;
-    if (!job || !msg || msg.id !== job.id) return;
+    if (!job || !msg || msg.id !== job.id || msg.type === 'answer') return;
     if (msg.type === 'error') {
       this.fail(`信号面板算不出来：${msg.message}`);
       return;
     }
     const key = job.keys[msg.items ?? msg.count];
-    if (key !== undefined) this.put(key, msg.result);
+    if (key !== undefined) {
+      this.put(key, msg.result);
+      if (this.sink) {
+        const c = msg.count;
+        try {
+          this.sink({ seed: job.seed, key, count: c, asOfDay: c > 0 && c <= job.readings.length ? job.readings[c - 1].day : null, result: msg.result });
+        } catch { /* 侧缓存写不进去不影响面板 */ }
+      }
+    }
     if (msg.type === 'partial') {
       this.progress = { done: msg.count, total: msg.total };
     } else {
@@ -255,7 +355,7 @@ export class SignalPanelClient {
     this.snap = {
       seed: w ? w.seed : null, shown, wantedCount: w ? w.readings.length : 0,
       busy: w !== null && this.error === null && !this.cache.has(lastKey(w)),
-      progress: this.job ? this.progress : null, error: this.error,
+      progress: this.job ? this.progress : null, error: this.error, frozenWeek: w ? w.frozenWeek : null,
     };
     for (const f of this.listeners) f();
   }
@@ -288,10 +388,12 @@ export function useSignalPanel(seed: number | null, readings: SignalReading[] | 
   }, [client, seed, readings, events]);
   const snap = client.getSnapshot();
   if (seed === null || !readings) return EMPTY;
-  if (snap.seed !== seed) return { seed, shown: null, wantedCount: readings.length, busy: true, progress: null, error: null };
-  if (snap.wantedCount !== readings.length) {
-    const shown = snap.shown && snap.shown.count <= readings.length ? snap.shown : null;
-    return { ...snap, shown, wantedCount: readings.length, busy: true, progress: null, error: null };
+  // 停更后客户端只要截断后的那几组（M5 H5b）：按同一规则数一下，免得永远显示“正在更新”
+  const wanted = freezePanelInput(readings, events).readings.length;
+  if (snap.seed !== seed) return { seed, shown: null, wantedCount: wanted, busy: true, progress: null, error: null, frozenWeek: null };
+  if (snap.wantedCount !== wanted) {
+    const shown = snap.shown && snap.shown.count <= wanted ? snap.shown : null;
+    return { ...snap, shown, wantedCount: wanted, busy: true, progress: null, error: null };
   }
   return snap;
 }

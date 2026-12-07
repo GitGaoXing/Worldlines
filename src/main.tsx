@@ -7,6 +7,7 @@ import './ui/styles/charts.css';
 import './ui/styles/pages.css';
 import './ui/styles/game.css';
 import './ui/styles/deepspace.css';
+import './ui/styles/meta.css';
 
 const root = document.getElementById('app');
 if (root) {

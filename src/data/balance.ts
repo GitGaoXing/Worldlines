@@ -20,8 +20,7 @@ export const BASE_DAYS_PER_MINUTE = DAYS_PER_YEAR / 12;
 /** 可选倍速（PLAN：×1、×4、×16；第二局起 ×64）。 */
 export const SPEED_MULTIPLIERS = [1, 4, 16] as const;
 /**
- * 第二局起开放的额外倍速。
- * @deprecated 没有读者：M5 预留（还没有“第二局”的流程，界面只读 SPEED_MULTIPLIERS）。按规则只追加不删。
+ * 第二局起开放的额外倍速（M5 H5b：跨局存档解锁 speed64 后、或失控旁观时，状态栏多这一档；tools/playtime.ts 的用时模型也读它，预先登记）。
  */
 export const SPEED_MULTIPLIER_META = 64;
 

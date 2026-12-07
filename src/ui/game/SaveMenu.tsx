@@ -6,6 +6,9 @@ import { Sheet } from '../components/Sheet';
 import { formatCount } from '../format';
 import { adoptLoad, gameStore, saves, useGame, useGameMeta } from './session';
 import { selectMeta } from '../../sim/selectors';
+import { MetaTransfer, RunHistory } from '../meta/MetaPanel';
+import { useMeta } from '../meta/metaSession';
+import { insightBalance } from '../meta/runMeta';
 
 /** 二次确认按钮保持「再点一次确认」状态的毫秒数。 */
 const CONFIRM_MS = 4000;
@@ -49,6 +52,7 @@ export function SaveMenu({ open, onClose }: { open: boolean; onClose: () => void
 
   const state = gameStore.state;
   const meta = useGame(selectMeta);
+  const metaSave = useMeta();
   const checkpoints = open ? saves.listCheckpoints() : [];
 
   const saveNow = () => {
@@ -135,6 +139,13 @@ export function SaveMenu({ open, onClose }: { open: boolean; onClose: () => void
             ))}
           </ul>
         )}
+      </section>
+
+      <section class="menu-sec" aria-labelledby="menu-meta">
+        <h3 class="menu-sec__title" id="menu-meta">跨局存档</h3>
+        <p class="fineprint">{metaSave.runs.length} 局揭晓记录 · 洞见余额 {insightBalance(metaSave)} 点{metaSave.unlocks.speed64 ? ' · ×64 已解锁' : ''}。</p>
+        {open && <RunHistory runs={metaSave.runs} max={3} />}
+        {open && <MetaTransfer />}
       </section>
 
       <section class="menu-sec" aria-labelledby="menu-end">

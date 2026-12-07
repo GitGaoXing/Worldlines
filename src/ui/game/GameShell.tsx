@@ -24,6 +24,8 @@ import { OptimusTab } from './OptimusTab';
 import { MoonTab } from './MoonTab';
 import { DeepSpaceTab } from './DeepSpaceTab';
 import { selectDeepSpaceBadge } from '../../sim/selectors';
+import { EndingScreen, RunModeBar, useRunView } from './EndingScreen';   // M5 H5b：结局画面与旁观条
+import { RevealPage } from '../reveal/RevealPage';                      // M5 H5b：揭晓页
 
 export type GameTab = 'company' | 'launch' | 'build' | 'optimus' | 'research' | 'moon' | 'deepspace' | 'world' | 'data';
 
@@ -102,6 +104,10 @@ export function GameShell({ tab }: { tab: GameTab }) {
   const deep = useGame(selectDeepSpaceBadge);
   const phase = deep ? deep.phase : 1;
   const barTabs = GAME_TABS.filter((t) => (t.minPhase ?? 0) <= phase || t.value === spec.value);
+  const run = useRunView();   // M5 H5b
+
+  // M5 H5b：这一局揭晓之后是揭晓页。key 让它换一个新的容器：否则 Preact 复用局内那个 div，揭晓页停在旁观时的滚动位置（调度方合入时补）
+  if (meta.hasGame && run?.over) return <div class="game game--start" key="reveal"><RevealPage /></div>;
 
   if (!meta.hasGame) {
     return (
@@ -116,6 +122,7 @@ export function GameShell({ tab }: { tab: GameTab }) {
       <header class="game__status" aria-label="状态栏">
         <StatusBar onMenu={() => setMenuOpen(true)} />
         <PhaseProgress />
+        <RunModeBar />
         <EventToast />
       </header>
 
@@ -138,7 +145,7 @@ export function GameShell({ tab }: { tab: GameTab }) {
         />
       </nav>
 
-      <DecisionSheet />
+      {run?.endingDecisionId ? <EndingScreen /> : <DecisionSheet />}
       <SaveMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
     </div>
   );

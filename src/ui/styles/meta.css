@@ -1,0 +1,105 @@
+/* meta.css — 局外界面（M5 H5b）：结局画面、旁观 / 承包商条、开局页的预案与仪器、跨局存档、揭晓页。按 390×844 设计，单列、不横向滚动。 */
+
+/* ---- 结局画面：整屏，盖住游戏（应用导航的 sticky 头是 z-index 20） */
+.ending {
+  position: fixed; inset: 0; z-index: 50; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg);
+}
+.ending__inner {
+  max-width: var(--col-max); margin: 0 auto;
+  padding: calc(var(--sp-5) + var(--safe-top, 0px)) max(var(--sp-4), var(--safe-right)) calc(var(--sp-6) + var(--safe-bottom)) max(var(--sp-4), var(--safe-left));
+  display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr);
+}
+.ending__sub { font-size: var(--fs-sm); color: var(--text-2); margin-top: calc(-1 * var(--sp-2)); }
+.ending__report {
+  display: grid; gap: var(--sp-3); padding: var(--sp-4);
+  border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--r-lg); background: var(--surface-1);
+}
+.ending--runaway .ending__report, .ending--sidekick .ending__report { border-left-color: var(--warn); }
+.ending--symbiosis .ending__report { border-left-color: var(--good); }
+.ending__sign { font-size: var(--fs-sm); color: var(--text-2); text-align: right; }
+.ending__stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-3); }
+.ending__stat { display: grid; gap: 2px; min-width: 0; }
+.ending__stat dt { font-size: var(--fs-xs); color: var(--text-2); }
+.ending__stat dd { font-size: var(--fs-md); overflow-wrap: anywhere; }
+.ending__actions { display: grid; gap: var(--sp-3); }
+.ending__choice { display: grid; gap: 4px; }
+.ending__choice .btn { width: 100%; justify-self: stretch; }
+
+/* ---- 旁观 / 承包商条（状态栏下面） */
+.runbar {
+  display: grid; gap: 4px; margin-top: 6px; padding: var(--sp-2) var(--sp-3);
+  border: 1px solid color-mix(in oklab, var(--warn) 60%, transparent); border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--warn) 10%, var(--surface-1));
+}
+.runbar__title { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.runbar__text { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.45; }
+.runbar__row { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; justify-content: space-between; }
+.runbar__confirm { display: inline-flex; gap: var(--sp-2); }
+
+/* ---- 开局页：预案与仪器 */
+.meta-loadout { display: grid; gap: var(--sp-2); padding: var(--sp-4); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); }
+.meta-loadout__head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.meta-loadout__sub { font-size: var(--fs-sm); font-weight: var(--fw-bold); margin-top: var(--sp-2); }
+.meta-list { list-style: none; display: grid; gap: var(--sp-2); }
+.meta-item { display: grid; gap: 4px; min-width: 0; }
+.meta-item.is-locked { padding: var(--sp-2) var(--sp-3); border: 1px dashed var(--border-strong); border-radius: var(--r-md); }
+.meta-item.is-locked .btn { justify-self: start; }
+.meta-item__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2); }
+.meta-item__price { margin-left: auto; font-size: var(--fs-sm); color: var(--text-1); }
+.meta-item .toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* ---- 跨局存档 */
+.meta-transfer { display: grid; gap: var(--sp-2); }
+.meta-transfer .btn { justify-self: start; }
+.meta-runs { list-style: none; display: grid; gap: var(--sp-2); }
+.meta-runs__item { display: grid; gap: 2px; font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+
+/* ---- 揭晓页 */
+.reveal__inner {
+  max-width: var(--col-max); margin: 0 auto;
+  padding: var(--sp-5) max(var(--sp-4), var(--safe-right)) calc(var(--sp-7) + var(--safe-bottom)) max(var(--sp-4), var(--safe-left));
+  display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr);
+}
+.reveal-sec { display: grid; gap: var(--sp-2); min-width: 0; }
+.reveal-sec__title { font-size: var(--fs-lg); font-weight: var(--fw-bold); }
+.reveal-sub { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.reveal__footer { display: grid; gap: var(--sp-2); }
+.reveal__footer .btn { width: 100%; justify-self: stretch; }
+
+/* 两列的键值块：窄屏下两列，键在上、值在下，长值自己换行（不横向滚动） */
+.kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-3); }
+.kv__item { display: grid; gap: 2px; min-width: 0; }
+.kv__item dt { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.4; }
+.kv__item dd { font-size: var(--fs-md); line-height: 1.4; overflow-wrap: anywhere; }
+/* 失控那天 / 揭晓那天：三列（键、两天） */
+.kv--3 { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.kv--3 .kv__item { grid-template-columns: 4.5em minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-2); align-items: baseline; }
+.kv--3 .kv__item dd { font-size: var(--fs-sm); }
+.kv--3 .kv__item--head dd { font-size: var(--fs-xs); color: var(--text-2); }
+.reveal-compare { display: grid; gap: var(--sp-2); margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--border); }
+
+.reveal-phases { list-style: none; display: grid; gap: 2px; margin-top: var(--sp-2); font-size: var(--fs-sm); }
+.reveal-phases li { display: flex; justify-content: space-between; gap: var(--sp-2); }
+
+.reveal-bins { list-style: none; display: grid; gap: 4px; font-size: var(--fs-sm); }
+.reveal-bins li { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--sp-2); padding: 4px 0; border-bottom: 1px solid var(--border); }
+
+.reveal-params { list-style: none; display: grid; gap: var(--sp-3); }
+.reveal-param { display: grid; gap: 6px; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border); min-width: 0; }
+.reveal-param__name { font-size: var(--fs-md); font-weight: var(--fw-bold); overflow-wrap: anywhere; }
+
+.reveal-ms { list-style: none; display: grid; gap: var(--sp-4); }
+.reveal-ms__item { display: grid; gap: 6px; min-width: 0; }
+.reveal-ms__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--sp-2); font-size: var(--fs-md); }
+.reveal-mini { display: block; height: auto; max-width: 100%; }
+.reveal-true { stroke: var(--text-1); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.reveal-hit { fill: transparent; }
+.reveal-hit:hover { fill: color-mix(in oklab, var(--accent) 40%, transparent); }
+.reveal-answers { list-style: none; display: grid; gap: 2px; }
+
+.reveal-qs { list-style: none; display: grid; gap: var(--sp-3); }
+.reveal-q { display: grid; gap: 6px; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border); min-width: 0; }
+.reveal-q__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2); }
+.reveal-q__out { margin-left: auto; font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.reveal-q__text { font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }

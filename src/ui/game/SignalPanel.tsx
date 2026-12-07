@@ -16,7 +16,7 @@ import { EXTRA_SIGNAL_LABELS } from '../../sim/signals';
 import { paramInfo } from '../forecast/labels';
 import { Hint } from './controls';
 import { useGame } from './session';
-import { panelLag, signalPanelClient, useSignalPanel, type SignalPanelLag, type SignalPanelSnapshot } from './signalClient';
+import { panelFrozenNote, panelLag, signalPanelClient, useSignalPanel, type SignalPanelLag, type SignalPanelSnapshot } from './signalClient';
 import { formatMetric } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
@@ -236,6 +236,7 @@ export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalP
   return (
     <Card title="信号面板" subtitle={`每个季度一组带噪声的公开读数。面板对几百条候选世界线按读数加权，给出隐藏参数和关键里程碑的 ${INTERVAL_PCT}% 区间；读数越多，区间越窄。`} level={3}>
       <StatusLine snap={snap} readingCount={readingCount} />
+      {panelFrozenNote(snap) && <Hint tone="info">{panelFrozenNote(snap)}</Hint>}
       {snap.shown && <ResultBlock result={snap.shown.result} />}
       <div class="sig-sec">
         <h4 class="sig-sec__title">{latest ? `最新读数（${latest.dateText}）` : '季度读数'}</h4>

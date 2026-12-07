@@ -21,17 +21,40 @@ export interface SignalPosteriorRequest {
   readings: SignalReading[];
   events?: PublicWorldEvent[] | null;
 }
-export type SignalToWorker = SignalPosteriorRequest;
+/**
+ * （M5 H5b）主线程 → Worker：面板答题者——这一组输入（出题那天的面板输入，已按停更规则截断）下，年终里程碑题
+ * “key 在 deadlineT 之前发生”的概率（ui/meta/panelAnswer.ts）。只在界面层用，不进 GameState。
+ */
+export interface SignalAnswerRequest {
+  type: 'answer';
+  id: number;
+  seed: number;
+  readings: SignalReading[];
+  events?: PublicWorldEvent[] | null;
+  key: string;
+  askedDay: number;
+  deadlineT: number;
+}
+export type SignalToWorker = SignalPosteriorRequest | SignalAnswerRequest;
 
 /**
- * Worker → 主线程。count 是结果覆盖的读数组数；items 是它覆盖的时间线长度（读数 + 事件，缓存键用；旧消息没有时等于 count）。
+ * Worker → 主线程（后验请求的回答）。count 是结果覆盖的读数组数；items 是它覆盖的时间线长度（读数 + 事件，缓存键用；旧消息没有时等于 count）。
  */
 export type SignalFromWorker =
   | { type: 'partial'; id: number; count: number; total: number; items?: number; result: SignalPanelResult }
   | { type: 'result'; id: number; count: number; items?: number; result: SignalPanelResult }
   | { type: 'error'; id: number; message: string };
+/** （M5 H5b）面板答题者的回答（p 为 null = 所有粒子都认为出题时已经发生，不评）；出错时回 SignalFromWorker 的 error。 */
+export interface SignalAnswerFromWorker { type: 'answer'; id: number; p: number | null; coverage: number }
+/** Worker 发回主线程的全部消息。 */
+export type SignalWorkerReply = SignalFromWorker | SignalAnswerFromWorker;
 
 export type PosteriorFn = (seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null) => SignalPanelResult;
+/** 面板答题者（Worker 里是 ui/meta/panelAnswer.panelMilestoneAnswer）。 */
+export type AnswerFn = (
+  seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null,
+  q: { key: string; askedDay: number; deadlineT: number },
+) => { p: number | null; coverage: number };
 
 /** 分段计算：还不知道每组读数要算多久时，第一段的组数（尽快给出第一份结果）。界面节奏，不是游戏性常数。 */
 export const SIGNAL_FIRST_CHUNK = 2;
@@ -188,9 +211,15 @@ function errorText(e: unknown): string {
 }
 
 /**
- * Worker 的消息处理函数。post 发回主线程；compute 是后验函数（Worker 里是 signalPosterior）；now 是毫秒时钟（只用来定段长）。
+ * Worker 的消息处理函数。post 发回主线程；compute 是后验函数（Worker 里是 signalPosterior）；now 是毫秒时钟（只用来定段长）；
+ * answer 是面板答题者（可选；不给时 answer 请求回 error），它的回答经 postAnswer 发回（不给时走 post）。answer 与 compute 共用
+ * signalPanel 的增量缓存：答完之后缓存停在这道题的输入上，所以这里把“算到哪儿”也记成它。
  */
-export function createSignalWorkerCore(post: (msg: SignalFromWorker) => void, compute: PosteriorFn, now: () => number): (msg: SignalToWorker) => void {
+export function createSignalWorkerCore(
+  post: (msg: SignalFromWorker) => void, compute: PosteriorFn, now: () => number, answer?: AnswerFn,
+  postAnswer?: (msg: SignalAnswerFromWorker) => void,
+): (msg: SignalToWorker) => void {
+  const sendAnswer = postAnswer ?? (post as unknown as (msg: SignalAnswerFromWorker) => void);
   // 本 Worker 里 signalPanel 的增量缓存现在停在哪儿（种子 + 读数 + 事件）；出错或换种子时作废
   let doneSeed: number | null = null;
   let done: readonly SignalReading[] = [];
@@ -199,6 +228,20 @@ export function createSignalWorkerCore(post: (msg: SignalFromWorker) => void, co
   let msPerReading: number | null = null;
 
   return (msg) => {
+    if (msg && msg.type === 'answer') {
+      const { id, seed, readings } = msg;
+      const events = msg.events ?? null;
+      try {
+        if (answer === undefined) throw new Error('这个 Worker 不会答题');
+        const r = answer(seed, readings, events, { key: msg.key, askedDay: msg.askedDay, deadlineT: msg.deadlineT });
+        doneSeed = seed; done = readings; doneEvents = events;
+        sendAnswer({ type: 'answer', id, p: r.p, coverage: r.coverage });
+      } catch (e) {
+        doneSeed = null; done = []; doneEvents = null;
+        post({ type: 'error', id, message: errorText(e) });
+      }
+      return;
+    }
     if (!msg || msg.type !== 'posterior') return;
     const { id, seed, readings } = msg;
     const events = msg.events ?? null;

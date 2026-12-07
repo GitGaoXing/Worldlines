@@ -530,14 +530,30 @@ describe('阶段流速：界面与离线（设计 7.2，R-12）', () => {
     expect(r.phaseNote).toBeNull();
   });
 
-  it('界面的游戏循环：每毫秒的游戏日 = pacing.daysPerMinute(阶段, 倍速) / 60,000', () => {
+  it('界面的游戏循环：每毫秒的游戏日 = pacing.daysPerMinute(阶段, 倍速, paceScale) / 60,000（阶段四起乘 paceScale，M5 H5b 合入时补上）', () => {
     const store = createGameStore();
     const s = started();
     s.phase.current = 4;
+    s.replication.paceScale = 1;
     store.loadState(s);
     store.setSpeed(4);
     expect(store.daysPerMs()).toBe(daysPerMinute(4, 4) / MS_PER_MINUTE);
     expect(store.daysPerMs()).toBeCloseTo((BASE_DAYS_PER_MINUTE * 4 * PHASE_SPEED_FACTOR[3]) / MS_PER_MINUTE, 15);
+    // 流速倍数：阶段四起游戏循环与推演、离线推进一样乘它（原来漏乘，真机上阶段四至六最多慢 PACE_SCALE_MAX 倍）
+    const s3 = started();
+    s3.phase.current = 4;
+    s3.replication.paceScale = 3;
+    store.loadState(s3);
+    store.setSpeed(4);
+    expect(store.daysPerMs()).toBe(daysPerMinute(4, 4, 3) / MS_PER_MINUTE);
+    expect(store.daysPerMs()).toBeCloseTo((3 * BASE_DAYS_PER_MINUTE * 4 * PHASE_SPEED_FACTOR[3]) / MS_PER_MINUTE, 15);
+    // 阶段三及以前不乘
+    const s2 = started();
+    s2.phase.current = 3;
+    s2.replication.paceScale = 3;
+    store.loadState(s2);
+    store.setSpeed(4);
+    expect(store.daysPerMs()).toBe(daysPerMinute(3, 4) / MS_PER_MINUTE);
   });
 
   it('跨进下一阶段就停：stoppedBy = phase，剩下的时间按开始时的流速换回现实毫秒，报告写一句；与在线逐日跑到同一天逐位相同', () => {

@@ -37,6 +37,7 @@ function stopText(r: OfflineReport): string {
     return `停在待决的事：${what}，时间已停，等你回答。`;
   }
   if (r.stoppedBy === 'phase' && r.phaseNote !== null) return r.phaseNote;   // M4-G：跨阶段停下（save/offline.ts）
+  if (r.stoppedBy === 'ended') return '这一局已经揭晓，时间不再推进。';      // M5 H5b
   if (r.capped) return `离开的时间超过上限，只补了 ${r.maxDays} 个游戏日。`;
   return '离线的时间都补完了。';
 }

@@ -10,17 +10,26 @@
 //   流速设置保持不变，决策回答后按原来的流速继续。
 // - 单次调用最多推进 MAX_DAYS_PER_CALL 天（页面从后台回来时不会卡住主线程）；超出的整天丢掉，只留小数部分。
 // - 订阅：subscribe(fn) 在每次变化后调用 fn(reason)；getVersion() 每次变化加一。钩子据此节流重渲染。
+// - （M5 H5b）×64：跨局存档解锁 speed64 后（setSpeed64Unlocked，由 session 按跨局存档同步）或失控旁观时多一档 SPEED_MULTIPLIER_META。
+//   这一局揭晓（run.over）之后时间不再推进：advance 返回 0（不调 stepDayInPlace，免得它抛 RunEndedError 变成 fault）。
+// - （M5 H5b）onForecastAnswer：玩家回答预测题（answerForecast，或在预测题上选“不作答”）成功后通知一次（qid、p；不作答 p = null），
+//   session 据此把第一次作答写进跨局存档的 firstAnswers。只是通知，不改状态。
 
 import { applyAction, type Action, type ActionErrorCode, type ActionLogEntry, type ActionResult } from '../../sim/actions';
 import { stepDayInPlace, DEFAULT_STEP_CONTEXT, type StepContext } from '../../sim/tick';
 import { createInitialState, type GameState, type NewGameOptions } from '../../sim/state';
-import { SPEED_MULTIPLIERS } from '../../data/balance';
+import { SPEED_MULTIPLIER_META, SPEED_MULTIPLIERS } from '../../data/balance';
 import { daysPerMinute } from '../../sim/pacing';
 
-/** 流速：0 = 暂停，其余是 SPEED_MULTIPLIERS 里的倍速。 */
-export type Speed = 0 | (typeof SPEED_MULTIPLIERS)[number];
+/** 流速：0 = 暂停，其余是 SPEED_MULTIPLIERS 里的倍速，或第二局起的 ×64（SPEED_MULTIPLIER_META）。 */
+export type Speed = 0 | (typeof SPEED_MULTIPLIERS)[number] | typeof SPEED_MULTIPLIER_META;
 
+/** 基础的几档（不含 ×64）。 */
 export const SPEEDS: readonly Speed[] = [0, ...SPEED_MULTIPLIERS];
+/** 解锁 ×64 之后的几档。 */
+export const SPEEDS_WITH_META: readonly Speed[] = [...SPEEDS, SPEED_MULTIPLIER_META];
+/** ×64 不可用时退回的一档（最快的基础倍速）。 */
+const FASTEST_BASE: Speed = SPEED_MULTIPLIERS[SPEED_MULTIPLIERS.length - 1];
 
 /** 一分钟的毫秒数（单位换算）。 */
 const MS_PER_MINUTE = 60_000;
@@ -65,6 +74,10 @@ export interface GameStore {
   /** 直接推进最多 n 天（调试、测试用），遇到待决决策停下；返回实际推进的天数。 */
   advanceDays(n: number): number;
   isBlocked(): boolean;
+  /** （M5 H5b）跨局存档的 speed64 解锁状态（session 同步）。关掉时正在 ×64 的退回 ×16。 */
+  setSpeed64Unlocked(on: boolean): void;
+  /** 现在能选的几档：解锁了 ×64、或这一局在失控旁观时含 ×64。 */
+  availableSpeeds(): readonly Speed[];
 
   subscribe(fn: (reason: ChangeReason) => void): () => void;
   getVersion(): number;
@@ -74,6 +87,20 @@ export interface GameStoreOptions {
   ctx?: StepContext;
   /** 新开一局或读档后的流速，默认 ×1。 */
   initialSpeed?: Speed;
+  /** （M5 H5b）玩家回答预测题成功后调用（p = null：选了“不作答”）。 */
+  onForecastAnswer?: (s: GameState, qid: string, p: number | null) => void;
+}
+
+/** 这个行动是不是在回答当前待决的预测题：是的话返回题 id 与概率（“不作答”为 null）。 */
+function forecastAnswerOf(s: GameState, action: Action): { qid: string; p: number | null } | null {
+  const d = s.events.pending;
+  if (d === null || d.kind !== 'forecastQuestion') return null;
+  let p: number | null;
+  if (action.type === 'answerForecast' && action.decisionId === d.id) p = action.probability;
+  else if (action.type === 'answerDecision' && action.decisionId === d.id) p = null;
+  else return null;
+  const q = s.signals.questions.find((x) => x.decisionId === d.id) ?? s.signals.questions.find((x) => x.id === d.ref);
+  return q === undefined ? null : { qid: q.id, p };
 }
 
 export function createGameStore(opts: GameStoreOptions = {}): GameStore {
@@ -86,6 +113,7 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
   let frac = 0;
   let fault: string | null = null;
   let version = 0;
+  let speed64 = false;
   const listeners = new Set<(r: ChangeReason) => void>();
 
   const emit = (r: ChangeReason): void => {
@@ -108,7 +136,7 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
     if (!s || fault !== null) return 0;
     let n = 0;
     try {
-      while (n < whole && s.events.pending === null) {
+      while (n < whole && s.events.pending === null && !s.run.over) {
         stepDayInPlace(s, ctx);
         n++;
       }
@@ -151,10 +179,16 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
         return r;
       }
       const day = state.day;
+      const fa = opts.onForecastAnswer ? forecastAnswerOf(state, action) : null;
       const r = applyAction(state, action);
       if (r.ok) {
         actionLog.push({ day, action });
         lastError = null;
+        if (fa !== null && opts.onForecastAnswer) {
+          try { opts.onForecastAnswer(state, fa.qid, fa.p); } catch { /* 跨局存档写不进去不影响这一局 */ }
+        }
+        // 揭晓之后、或离开旁观之后不该停在 ×64：没解锁时退回 ×16
+        if (!store.availableSpeeds().includes(speed)) speed = FASTEST_BASE;
       } else {
         lastError = { code: r.code, message: r.message, actionType: action.type, day };
       }
@@ -169,18 +203,30 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
     },
 
     setSpeed(sp) {
-      if (!SPEEDS.includes(sp) || !state || sp === speed || (fault !== null && sp !== 0)) return;
+      if (!store.availableSpeeds().includes(sp) || !state || sp === speed || (fault !== null && sp !== 0)) return;
       speed = sp;
       emit('speed');
     },
 
+    setSpeed64Unlocked(on) {
+      if (speed64 === on) return;
+      speed64 = on;
+      if (!store.availableSpeeds().includes(speed)) speed = FASTEST_BASE;
+      emit('speed');
+    },
+
+    availableSpeeds() {
+      return speed64 || state?.run.mode === 'spectator' ? SPEEDS_WITH_META : SPEEDS;
+    },
+
     daysPerMs() {
-      if (!state || speed === 0) return 0;
-      return daysPerMinute(state.phase.current, speed) / MS_PER_MINUTE;
+      if (!state || speed === 0 || state.run.over) return 0;
+      // 阶段四起乘流速倍数 paceScale（与推演、离线推进同一个 pacing.daysPerMinute；调度方 M5 H5b 合入时补上，原来漏乘）
+      return daysPerMinute(state.phase.current, speed, state.replication.paceScale) / MS_PER_MINUTE;
     },
 
     advanceByRealMs(ms) {
-      if (!state || !(ms > 0) || state.events.pending !== null) return 0;
+      if (!state || !(ms > 0) || state.events.pending !== null || state.run.over) return 0;
       const rate = store.daysPerMs();
       if (rate === 0) return 0;
       frac += ms * rate;

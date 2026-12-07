@@ -10,10 +10,7 @@ import { formatCredibility, formatDaysLeft, formatGrokGap, formatPace, formatPro
 import { gameStore, useGame, useGameMeta } from './session';
 import type { Speed } from './store';
 import { OfflineReportSheet } from './OfflineReport';
-
-const SPEED_OPTIONS: { value: string; label: string }[] = [
-  { value: '0', label: '暂停' }, { value: '1', label: '×1' }, { value: '4', label: '×4' }, { value: '16', label: '×16' },
-];
+import { useSpeedOptions } from './controls';
 
 /** 监督格数：整数不带小数，半格写 0.5。 */
 export function formatSlots(x: number): string {
@@ -26,6 +23,8 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
   const ov = useGame(selectOversightBadge);
   const deep = useGame(selectDeepSpaceBadge);
   const meta = useGameMeta();
+  // 流速档：基础四档；第一局揭晓后（跨局存档解锁 speed64）或失控旁观时多一档 ×64（M5 H5b）
+  const speedOpts = useSpeedOptions();
   if (!bar) return null;
   const blocked = bar.blockedByDecision;
   const nc = bar.nearestCommitment;
@@ -42,7 +41,7 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
         <SegmentedControl
           size="sm" label="时间流速" value={String(meta.speed)} disabled={blocked || meta.fault !== null}
           onChange={(v) => gameStore.setSpeed(Number(v) as Speed)}
-          options={SPEED_OPTIONS}
+          options={speedOpts}
         />
         <button type="button" class="icon-btn hud__menu" aria-label="菜单：存档与读档" onClick={onMenu}>
           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">

@@ -178,7 +178,7 @@ export function selectStatusBar(s: GameState): StatusBarView {
     // G2（R-37）：资源卡着时 waiting 也可能是“停了”的项，状态栏那时照旧显示在卡的一环（停了的说明在瓶颈卡片上）
     bottleneck: { key: b.binding, label: b.label, isBinding: b.isBinding, waitingLabel: !b.isBinding && b.waiting ? b.waiting.label : null },
     blockedByDecision: s.events.pending !== null,
-    baseDaysPerMinute: daysPerMinute(s.phase.current),
+    baseDaysPerMinute: daysPerMinute(s.phase.current, 1, s.replication.paceScale),   // 阶段四起含 paceScale（与游戏循环一致）
   };
 }
 

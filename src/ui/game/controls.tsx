@@ -8,6 +8,29 @@ import type { Action, ActionResult } from '../../sim/actions';
 import { ActionError, useAction } from './ActionButton';
 import { rebalanceShares } from './shares';
 import { formatPct } from '../format';
+import { gameStore, useGameMeta } from './session';
+import type { Speed } from './store';
+
+// ---- 流速档（M5 H5b：×64）
+
+/** 流速档的标签：暂停、×1、×4、×16、×64。 */
+export function speedLabel(sp: Speed): string {
+  return sp === 0 ? '暂停' : `×${sp}`;
+}
+
+/** 分段控件的选项。 */
+export function speedOptions(speeds: readonly Speed[]): { value: string; label: string }[] {
+  return speeds.map((sp) => ({ value: String(sp), label: speedLabel(sp) }));
+}
+
+/**
+ * 现在能选的流速档：基础四档；跨局存档解锁 speed64（第一次揭晓之后）或这一局在失控旁观时多一档 ×64。
+ * 状态栏的流速控件用它代替写死的四档（StatusBar.tsx 归 H5a：`options={useSpeedOptions()}` 一行）。
+ */
+export function useSpeedOptions(): { value: string; label: string }[] {
+  useGameMeta();
+  return speedOptions(gameStore.availableSpeeds());
+}
 
 /** 控件旁的一句提示（警告色）。 */
 export function Hint({ children, tone = 'warn' }: { children: ComponentChildren; tone?: 'warn' | 'info' }) {

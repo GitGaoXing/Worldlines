@@ -19,6 +19,11 @@ const KEY_META = 'ems.meta';
 export interface MetaStore {
   /** 读跨局存档；没有存过或坏了就返回一份新的（emptyMetaSave()），不抛错。 */
   load(): MetaSave;
+  /**
+   * （M5 H5b）同 load，另给出坏了的原因（没存过不算坏，error 为 null）。界面据此提示“跨局存档读不了、从空白开始”；
+   * 坏的原文在下一次 save 之前不动（玩家可以先导出别的备份）。
+   */
+  loadChecked(): { meta: MetaSave; error: string | null };
   /** 整份替换（导入、或界面自己改完 insight/unlocks/firstAnswers 之后写回）。 */
   save(meta: MetaSave): void;
   /** 追加一条 RunSummary，并把它的洞见计入 insight.earned（纯函数 buildRunSummary 已经算好 summary.insight）。 */
@@ -36,12 +41,13 @@ export interface MetaStoreOptions {
 export function createMetaStore(opts: MetaStoreOptions = {}): MetaStore {
   const storage = opts.storage ?? globalThis.localStorage;
 
-  const load = (): MetaSave => {
+  const loadChecked = (): { meta: MetaSave; error: string | null } => {
     const text = storage.getItem(KEY_META);
-    if (text === null) return emptyMetaSave();
+    if (text === null) return { meta: emptyMetaSave(), error: null };
     const r = deserializeMetaSave(text);
-    return r.ok ? r.meta : emptyMetaSave();
+    return r.ok ? { meta: r.meta, error: null } : { meta: emptyMetaSave(), error: r.error };
   };
+  const load = (): MetaSave => loadChecked().meta;
 
   const save = (meta: MetaSave): void => {
     storage.setItem(KEY_META, JSON.stringify(meta));
@@ -49,6 +55,7 @@ export function createMetaStore(opts: MetaStoreOptions = {}): MetaStore {
 
   return {
     load,
+    loadChecked,
     save,
     recordRun: (meta, summary) => ({
       ...meta,

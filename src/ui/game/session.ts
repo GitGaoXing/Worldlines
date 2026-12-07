@@ -14,15 +14,54 @@ import { createSaveManager, type SaveManager } from '../../save/storage';
 import type { LoadResult } from '../../save/codec';
 import { advanceOffline, carriedOfflineMsFrom, type OfflineReport } from '../../save/offline';
 import type { GameState } from '../../sim/state';
+import type { RunLoadout } from '../../sim/meta';
 import * as selectors from '../../sim/selectors';
+import { metaSession } from '../meta/metaSession';
+import { makeRunId, nextRunIndex, runKeyOf } from '../meta/runMeta';
+import { browserPanelCache } from '../meta/panelCache';
+import { startPanelSync } from '../meta/panelSync';
+import { signalPanelClient } from './signalClient';
 
 /** 运行中两次重渲染之间的最短间隔，毫秒（每秒最多 4 次）。 */
 export const RENDER_INTERVAL_MS = 250;
 
+/**
+ * （M5 H5b）校准只认第一次作答：玩家回答预测题（或选“不作答”）成功后，把 {局, 题, p} 写进跨局存档的 firstAnswers；
+ * 读档后重答不改（runMeta.withFirstAnswer）。挂在仓库的派发这一层，答题界面不用管。
+ */
+function recordFirstAnswer(s: GameState, qid: string, p: number | null): void {
+  metaSession().recordFirstAnswer(runKeyOf(s), qid, p);
+}
+
 /** 开发模式下模块热更新时沿用原来的仓库，不把正在玩的局丢掉（生产构建里 import.meta.hot 不存在）。 */
 const hotData = import.meta.hot?.data as { store?: GameStore } | undefined;
-export const gameStore: GameStore = hotData?.store ?? createGameStore();
+export const gameStore: GameStore = hotData?.store ?? createGameStore({ onForecastAnswer: recordFirstAnswer });
 if (hotData) hotData.store = gameStore;
+
+// （M5 H5b）×64 跟着跨局存档的 speed64 走（第一次揭晓之后免费解锁；导入别的跨局存档时也跟着变）
+gameStore.setSpeed64Unlocked(metaSession().get().unlocks.speed64);
+metaSession().subscribe(() => gameStore.setSpeed64Unlocked(metaSession().get().unlocks.speed64));
+
+// （M5 H5b）信号面板在后台跟上这一局、写侧缓存、年终里程碑题开题时要面板答题者的概率（只在有 Web Worker 的浏览器里）
+if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+  startPanelSync({ store: gameStore, client: signalPanelClient(), cache: browserPanelCache() });
+}
+
+/**
+ * （M5 H5b）开新的一局：局 id 用墙钟与随机数生成（只在界面层），第几局从跨局存档算，loadout 由开局页校验过（runMeta.assembleLoadout）。
+ * 清掉旧局的存档与年度检查点，开局后立刻存一次，并在跨局存档里记下进行中的局。
+ */
+export function startNewRun(seed: number, loadout: RunLoadout): void {
+  const meta = metaSession().get();
+  const rand = new Uint32Array(1);
+  crypto.getRandomValues(rand);
+  const runId = makeRunId(Date.now(), rand[0]);
+  saves.clear(); // 旧局的年度检查点不属于新局
+  clearCarriedOffline();
+  gameStore.newGame(seed, { loadout, runId, runIndex: nextRunIndex(meta) });
+  saves.saveNow();
+  metaSession().setActiveRun(runId);
+}
 
 /**
  * 离线推进跨阶段停下时没用掉的现实毫秒（离线报告的 leftoverMs）：存档的 savedAt 往前挪这么多，下次继续时这段时间照样算作“离线”

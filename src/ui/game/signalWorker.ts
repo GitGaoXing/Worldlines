@@ -3,13 +3,18 @@
 // 推断代码（forecast/signalPanel.ts 及其依赖）只打进这个 Worker 的包，不进主包。
 
 import { signalPosterior } from '../../forecast/signalPanel';
-import { createSignalWorkerCore, type SignalFromWorker, type SignalToWorker } from './signalWorkerCore';
+import { panelMilestoneAnswer } from '../meta/panelAnswer';
+import { createSignalWorkerCore, type SignalToWorker, type SignalWorkerReply } from './signalWorkerCore';
 
 interface WorkerScope {
-  postMessage(msg: SignalFromWorker): void;
+  postMessage(msg: SignalWorkerReply): void;
   onmessage: ((ev: { data: SignalToWorker }) => void) | null;
 }
 
 const scope = self as unknown as WorkerScope;
-const handle = createSignalWorkerCore((msg) => scope.postMessage(msg), (seed, readings, events) => signalPosterior(seed, readings, events), () => performance.now());
+const handle = createSignalWorkerCore(
+  (msg) => scope.postMessage(msg), (seed, readings, events) => signalPosterior(seed, readings, events), () => performance.now(),
+  (seed, readings, events, q) => panelMilestoneAnswer(seed, readings, events, q),   // M5 H5b：面板答题者
+  (msg) => scope.postMessage(msg),
+);
 scope.onmessage = (ev) => handle(ev.data);

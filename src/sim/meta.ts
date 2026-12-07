@@ -25,7 +25,7 @@ import { PRIORS } from '../data/priors';
 import { applyAction, applyActionUngated, type Action, type ActionResult, type DecisionAction, type MetaAction } from './actions';
 import { dayToYear } from './calendar';
 import { playerKardashev } from './derived';
-import { logEvent, openDecision, type Decision, type DecisionDraft } from './events';
+import { logEvent, MILESTONE_LABELS, openDecision, type Decision, type DecisionDraft } from './events';
 import { neuralinkLevel, type Autonomy } from './oversight';
 import { phaseComplete } from './phases';
 import type { Policy } from './policy';
@@ -547,9 +547,12 @@ export interface RevealTimeline {
 export function revealTimeline(s: Readonly<GameState>, bands: readonly PanelMilestoneBand[] = []): RevealTimeline | null {
   if (!revealAllowed(s)) return null;
   const ms = s.world.state.ms as Readonly<Record<string, number | undefined>>;
+  // 只列日期类的世界里程碑（与事件日志同一张表 MILESTONE_LABELS）：快照读数（G2028、capShare 等）不是日期，C0 与 ROUTINE50 重复，
+  // K1、K2 在下面的太空段单列（调度方 H5b 合入时修：原来把快照读数也当里程碑，按日期格式化成“1 年 3 月”这样的数）。
+  const isDateMilestone = (k: string): boolean => Object.prototype.hasOwnProperty.call(MILESTONE_LABELS, k);
   const keys: string[] = [];
-  for (const k of Object.keys(ms)) if (k !== 'K1' && k !== 'K2' && ms[k] !== undefined) keys.push(k);
-  for (const b of bands) if (!keys.includes(b.key)) keys.push(b.key);
+  for (const k of Object.keys(ms)) if (isDateMilestone(k) && ms[k] !== undefined) keys.push(k);
+  for (const b of bands) if (isDateMilestone(b.key) && !keys.includes(b.key)) keys.push(b.key);
   const milestones = keys.map((key): RevealMilestone => ({ key, trueT: ms[key] ?? null, bands: bands.filter((b) => b.key === key) }));
   const answers: RevealAnswerPoint[] = [];
   for (const q of s.signals.questions) {
