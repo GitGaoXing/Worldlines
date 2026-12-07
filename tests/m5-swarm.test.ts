@@ -8,7 +8,8 @@
 // 门槛、交接、T 不泄露走 stepDayInPlace（每天查全部不变量）。缺陷份额由引擎算，用例里不写死缺陷的收敛值（DFX 在改缺陷账）。
 
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DOMAIN_POLICIES } from '../src/sim/policy';
 import {
   BRAIN_RECYCLE_YIELD, CHIP_YIELD, COORD_BY_AUTONOMY, DAYS_PER_YEAR, FILM_YIELD, LAYER_YIELD, MERCURY_HEAT_MULT, MERCURY_OUTCRY_CONCEDE_CREDIBILITY,
   MERCURY_OUTCRY_MINED_SHARE, MERCURY_OUTCRY_MIN_VERIFY, MERCURY_OUTCRY_PUSH_CREDIBILITY, MERCURY_SEED_USD_PER_KG, PHASE5_CAPTURED_W, REPL_YIELD,
@@ -37,6 +38,11 @@ import { deserializeState } from '../src/save/codec';
 
 const E = START.engineering;
 const SLOW = 120_000;
+
+// M5 I5a：深空作业有了代做规则（policy.deepSpaceOps）。本文件的用例把深空委托出去只为得到相应的自主修正，计划由用例自己下；
+// 写这些用例时深空域的代做规则是空的，这里照旧把它换成空（调度员不改用例下的计划）。
+beforeAll(() => { vi.spyOn(DOMAIN_POLICIES, 'deepSpace').mockReturnValue([]); });
+afterAll(() => { vi.restoreAllMocks(); });
 const json = (x: unknown): string => JSON.stringify(x);
 const close = (a: number, b: number, rel = 1e-12): boolean => Math.abs(a - b) <= rel * Math.max(1, Math.abs(a), Math.abs(b));
 

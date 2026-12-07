@@ -168,12 +168,19 @@ import {
   STARSHIP_BUILD_DAYS, STARSHIP_BUILD_SLOTS, STARSHIP_MAX_FLIGHTS,
   POLICY_FRONTIER_MARGIN_OOM, POLICY_FRONTIER_STREAK_Q, POLICY_GROK_CAP_MARGIN_OOM, POLICY_GROK_TRAIN_FLOOR_MAX, SIDEKICK_LEAD_OOM,
   POLICY_P2_TERAFAB_LABOUR_MAX, GROK_TRAIN_SHARE_START,
+  ALIGN_DOMAIN_WEIGHT, ALIGN_RISK_GAIN, BELT_SEED_FILM_SHARE, BELT_TREATY_MIN_VERIFY, BRAIN_RECYCLE_YIELD, CHIP_YIELD, DEFECT_QUARANTINE_CYCLES, FILM_YIELD,
+  FINAL_COMPUTE_W, MERCURY_OUTCRY_MIN_VERIFY, PHASE4_SPACE_POWER_W, PHASE5_CAPTURED_W, REPL_YIELD, VERIFY_CYCLE_MULT,
+  POLICY_BELT_BEAM_MAX_SHARE, POLICY_BELT_GROW_SHARE, POLICY_BELT_SEED_CASH_SHARE, POLICY_BELT_SEED_KG, POLICY_BELT_SEED_ROUTE,
+  POLICY_BELT_TUG_LOAD_DAYS, POLICY_BELT_VITAMIN_MARGIN, POLICY_DEEPSPACE_AUTONOMY, POLICY_DEEPSPACE_HARVEST_MARGIN, POLICY_DEEPSPACE_SPLIT_HYSTERESIS,
+  POLICY_BELT_CHIP_RAMP, POLICY_BRAIN_GROW_SHARE, POLICY_MERCURY_INNER_SEED_KG, POLICY_MERCURY_VERIFY_D, POLICY_RISK_PROJECTION_WEEKS,
 } from '../data/balance';
 import { MEDIAN, STEPS_PER_YEAR, T0, sampleParams, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
 import { TECH_NODES, type TechBonusKey, type TechEffectKey, type TechNodeDef } from '../data/tech';
 import type { Action } from './actions';
+import { BELT_HOHMANN_DAYS, beltPublicView, defectOutputMult, quoteShipment, routeTugMult } from './belt';
 import { analyzeBottleneck, phaseWait, type PhaseWaitKey } from './bottleneck';
+import { chipMaxTempK, layerMassForComputeW } from './brain';
 import { dayToYear } from './calendar';
 import { isPhaseOneModuleId, moduleCapacityWPerYear, purchaseCapacityWPerYear, terafabModuleCostUsd, terafabOutputWPerYear } from './chips';
 import {
@@ -201,9 +208,12 @@ import { phaseThresholds } from './phases';
 import {
   projectCostUsd, projectDailyCostUsd, projectEntity, projectEtaInterval, projectLabourLoad, templateCostUsd, type Project,
 } from './projects';
+import { SOLAR_LUMINOSITY_W } from './physics';
+import { MAX_VERIFY, type FleetPublicView, type VerifyLevel } from './replication';
 import { SPS_ETA_GRID, SPS_ETA_GROUND, SPS_ETA_SPACE, SPS_KIT_KG_PER_W, SPS_NEED_PER_W } from './sps';
 import { createRng } from './rng';
-import type { ForecastQuestion } from './signals';
+import { questionKind, type ForecastQuestion } from './signals';
+import { SWARM_SHELL_M2, captureFraction, filmAreaPerKg, swarmOpen, swarmPublicView } from './swarm';
 import type { GameState } from './state';
 import { techEffect, techNode, techNodeBaseWork, techNodeWork, techPreResearchable, techProjectLock, techUnlocked } from './tech';
 import { horizonHours, initWorld, stepWorldInPlace, type MilestoneKey, type MilestoneRecord } from './world';
@@ -211,6 +221,8 @@ import {
   DELEGATION_DOMAINS, MAX_AUTONOMY, auditCostUsd, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt, governanceBudgetForCapacity,
   governedRevenuePerYear, isDelegated, jobsToGrokAllowed, jobsToGrokSlots, oversightUsage, pastResearchAutomation, riskEquilibriumIf, type Autonomy,
   type DelegationDomain,
+  alignmentGapOOM, deepSpaceLockedAutonomy, domainExposure, domainStalled, domainUnavailableReason, exposureShareIf, missProbability,
+  riskCapabilityFactor, weeksUntilRisk,
 } from './oversight';
 
 export type Policy = (s: Readonly<GameState>) => Action[];
@@ -408,7 +420,8 @@ function answerFor(v: View, d: Decision): string {
       // 还有余量（目标留了一成）。
       return pick('halt');
     default:
-      return d.defaultOptionId;
+      // M5 I5a：阶段四至六的决策（answerM5；不认识的、阶段一至三的都返回 null，选默认选项）
+      return answerM5(v, d) ?? d.defaultOptionId;
   }
 }
 
@@ -439,6 +452,12 @@ function regulationOngoing(s: GameState): boolean {
 function answerAction(v: View, d: Decision): Action {
   if (d.kind === 'forecastQuestion') {
     const q = v.s.signals.questions.find((x) => x.id === d.ref);
+    // M5 I5a：复制题、参数题（阶段四起才有）填开题时公开后验（面板）给的概率——舰队页的“后验预测区间”就是它
+    if (q && questionKind(q) !== 'milestone' && q.refP !== undefined && q.refP.panel !== undefined) {
+      const [pLo, pHi] = POLICY_FORECAST_P_RANGE;
+      const p = Math.round(q.refP.panel * 100) / 100;
+      return { type: 'answerForecast', decisionId: d.id, probability: p < pLo ? pLo : p > pHi ? pHi : p };
+    }
     if (q) return { type: 'answerForecast', decisionId: d.id, probability: forecastProbability(v.s, q) };
   }
   return { type: 'answerDecision', decisionId: d.id, optionId: answerFor(v, d) };
@@ -1436,14 +1455,24 @@ function desiredResearchQueue(v: View): string[] {
   return v.researchQueue;
 }
 
+/**
+ * 默认策略排进研究队列的节点最多到哪个阶段：当前阶段 + 1（预研下一阶段），但阶段三不预研阶段四的节点（M5 I5a，W-1）。
+ * 理由：阶段四至六的节点工作量很小（TECH_PHASE_WORK_MULT ×10），进阶段四后几天到几周就做完，预研省不了时间；默认策略在阶段三
+ * 也不发种子（阶段三的默认策略归 I5c），预研只会把阶段三的研究量从月面倍增迭代挪走、改动阶段一至三的基线。玩家照样可以在阶段三预研。
+ */
+function maxResearchNodePhase(phase: number): number {
+  return phase === LUNAR_PHASE ? phase : phase + 1;
+}
+
 function computeDesiredResearchQueue(v: View): string[] {
   const s = v.s, t = s.tech, phase = s.phase.current;
   const have = (id: string): boolean => t.done.includes(id) || t.preResearched.includes(id);
   const cand = new Map<string, TechNodeDef>();
+  const maxPhase = maxResearchNodePhase(phase);
   for (let grew = true; grew;) {
     grew = false;
     for (const n of TECH_NODES) {
-      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > phase + 1 || have(n.id) || n.approach !== undefined) continue;
+      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > maxPhase || have(n.id) || n.approach !== undefined) continue;
       if (n.prereqs.every((p) => have(p) || cand.has(p))) { cand.set(n.id, n); grew = true; }
     }
   }
@@ -1558,7 +1587,8 @@ function oversight(v: View, out: Action[]): void {
   const s = v.s, o = s.oversight;
   const plan = autoResearchPlan(v);
   const jobs = jobsToGrokPlan(v, plan);
-  let delegated = (plan !== null ? plan.autonomy > 0 : isDelegated(s, 'autoResearch')) || jobs > 0;
+  const ds = deepSpacePlan(v);   // M5 I5a：阶段 ≥ 4 才有（深空作业的委托）；阶段一至三为 null
+  let delegated = (plan !== null ? plan.autonomy > 0 : isDelegated(s, 'autoResearch')) || jobs > 0 || (ds !== null && ds.autonomy > 0);
   for (let i = 0; i < DELEGATION_DOMAINS.length && !delegated; i++) {
     const d = DELEGATION_DOMAINS[i];
     if (d !== 'autoResearch' && isDelegated(s, d)) delegated = true;
@@ -1566,6 +1596,7 @@ function oversight(v: View, out: Action[]): void {
   if (delegated || o.risk > 0) {
     let gov = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
     if (plan !== null && plan.governanceUsdPerYear > gov) gov = plan.governanceUsdPerYear;
+    if (ds !== null && ds.governanceUsdPerYear > gov) gov = ds.governanceUsdPerYear;
     const safety = safetyBudgetTarget(s);
     if (gov !== o.governanceUsdPerYear || safety !== o.safetyUsdPerYear) {
       out.push({ type: 'setOversightBudget', governanceUsdPerYear: gov, safetyUsdPerYear: safety });
@@ -1573,6 +1604,9 @@ function oversight(v: View, out: Action[]): void {
   }
   if (plan !== null && plan.autonomy !== o.delegations.autoResearch.autonomy) {
     out.push({ type: 'setDelegation', domain: 'autoResearch', autonomy: plan.autonomy });
+  }
+  if (ds !== null && ds.autonomy !== o.delegations.deepSpace.autonomy) {
+    out.push({ type: 'setDelegation', domain: 'deepSpace', autonomy: ds.autonomy });
   }
   if (jobs !== o.jobsToGrok.share) out.push({ type: 'setJobsToGrok', share: jobs });
 }
@@ -1584,7 +1618,7 @@ function oversight(v: View, out: Action[]): void {
  */
 function safetyBudgetTarget(s: Readonly<GameState>): number {
   const o = s.oversight, cur = o.safetyUsdPerYear;
-  const share = Math.min(POLICY_SAFETY_REVENUE_SHARE_MAX, POLICY_SAFETY_REVENUE_SHARE * Math.pow(POLICY_SAFETY_RAISE_ON_INCIDENT, o.incidents));
+  const share = safetyShareFor(s);   // M5 I5a：阶段 ≥ 4 风险投影报警时多加一档（阶段一至三同原式）
   const want = Math.max(POLICY_SAFETY_USD_PER_YEAR, share * governedRevenuePerYear(s));
   if (want > cur * (1 + POLICY_SAFETY_HYSTERESIS)) return want;
   return cur > POLICY_SAFETY_USD_PER_YEAR ? cur : POLICY_SAFETY_USD_PER_YEAR;
@@ -1675,6 +1709,379 @@ function boringFunding(v: View, out: Action[]): void {
   if (er > 0) out.push({ type: 'raiseEquity', entity: 'boring', usd: Math.min(rest, er) });
 }
 
+// ============================================================================
+// M5 I5a：阶段四至六（小行星带、水星、套娃脑、深空作业的委托；见文件头「M5 I5a」）
+// ============================================================================
+
+/** 阶段四起才有的这几段在阶段一至三一律返回空（阶段一至三逐位不变）。 */
+const LATE_PHASE = 4;
+
+/**
+ * 默认策略的旋钮（工具与测试用，I5b 策略变体的切入点）。默认值就是 balance 里的常数；sim 里没有代码改它。
+ * 委托出去的深空作业由调度员调 DOMAIN_POLICIES，同样读这里，所以变体对“自己做”和“委托”两种情形都生效。
+ */
+export interface PolicyKnobs {
+  /** 小行星带的种子规模，kg（默认 POLICY_BELT_SEED_KG；设计 9.3 第 4 条的种子规模敏感性改它）。 */
+  beltSeedKg: number;
+}
+const KNOBS: PolicyKnobs = { beltSeedKg: POLICY_BELT_SEED_KG };
+
+/** 在旋钮临时取 k 的情况下跑 f（跑完还原，抛错也还原）。 */
+export function withPolicyKnobs<T>(k: Readonly<Partial<PolicyKnobs>>, f: () => T): T {
+  const saved: PolicyKnobs = { ...KNOBS };
+  Object.assign(KNOBS, k);
+  try {
+    return f();
+  } finally {
+    Object.assign(KNOBS, saved);
+  }
+}
+
+/** 当前的旋钮（副本；测试与工具读）。 */
+export function policyKnobs(): Readonly<PolicyKnobs> {
+  return { ...KNOBS };
+}
+
+/**
+ * 拖船（buildout 域，阶段 ≥ 4）：种子还没发完、没有拖船运力也没在建时立一个，规模让种子在 POLICY_BELT_TUG_LOAD_DAYS 天内装完
+ * （按种子走的航线的拖船倍数）；钱不紧就加急（拖船在阶段四开头的关键路径上：没有它种子发不出去）。
+ */
+function beltTugBuildout(v: View, out: Action[]): void {
+  const s = v.s;
+  if (s.phase.current < LATE_PHASE) return;
+  const tugs = activeOf(v, 'beltTug');
+  for (const p of tugs) {
+    const want = v.cashTight ? 2 : 3;
+    if (p.funding !== want) out.push({ type: 'setProjectFunding', projectId: p.id, level: want });
+  }
+  if (tugs.length > 0 || s.belt.tugKgPerYear > 0 || doneOf(s, 'beltTug') || s.belt.cum.seedsKg >= KNOBS.beltSeedKg) return;
+  const size = Math.ceil((KNOBS.beltSeedKg * routeTugMult(POLICY_BELT_SEED_ROUTE) * DAYS_PER_YEAR) / POLICY_BELT_TUG_LOAD_DAYS);
+  out.push({ type: 'startProject', template: 'beltTug', size, powerSource: null });
+}
+
+/** 下一轮开始时的 K：进行中这一轮交付之后（坏工厂也复制），加上已经到了、等着并入的种子，kg。 */
+function fleetKgNext(f: FleetPublicView, outMult: number): number {
+  const c = f.cycle;
+  return (c !== null ? f.fleetKg * (1 + c.share * REPL_YIELD * outMult) : f.fleetKg) + f.pendingKg;
+}
+
+/** 进行中这一轮结束时的产品投入，kg（只有好工厂出产品；没有进行中的一轮为 0）。 */
+function fleetProductNow(f: FleetPublicView, outMult: number): number {
+  const c = f.cycle;
+  return c !== null ? f.fleetKg * (1 - f.defectShare) * (1 - c.share) * outMult : 0;
+}
+
+const near = (a: number, b: number): boolean => Math.abs(a - b) <= POLICY_DEEPSPACE_SPLIT_HYSTERESIS;
+
+/** 水星舰队（含待并入与在途种子）的质量，kg。 */
+function mercuryFleetTotalKg(s: GameState): number {
+  const f = s.swarm.fleet;
+  let kg = f.fleetKg + f.pendingKg;
+  for (const x of s.swarm.seeds) kg += x.kg;
+  return kg;
+}
+
+/**
+ * 小行星带（deepSpace 域，阶段 ≥ 4；读 beltPublicView 与公开后验）。
+ *   种子：拖船好了就按 POLICY_BELT_SEED_KG（旋钮 KNOBS.beltSeedKg）发（航线 POLICY_BELT_SEED_ROUTE；拖船排期、现金不够时先发能发的部分）；第一轮要的配套
+ *     跟种子同一次询问、同一条航线下单（种子到了不等配套）。芯片厂在第一轮就建成（见下），之后不再要配套。
+ *   产品去向（进行中这一轮的产品，按这一轮结束时的需要分）：先芯片厂（还没建成时，补到 BELT_FAB_KG）；再就地薄膜，补到下一轮用电
+ *     （送电先用，最多 SPS 发电的 POLICY_BELT_BEAM_MAX_SHARE）；其余：阶段四门槛还缺 → 门槛薄膜（见“选址”）；门槛够了或阶段 ≥ 5 →
+ *     芯片（芯片厂建成后；每轮新增的芯片算力最多是现有可卖算力的 POLICY_BELT_CHIP_RAMP 倍：一轮把算力抬几个量级，对齐风险的均衡值
+ *     一下子越过事故线，风险投影来不及先加安全、降档——设计补充 3.6），余下的给水星种子（预研完行星级采掘后），都不行就地铺薄膜。
+ *   选址（设计 6.4，用到 T 的估计）：门槛薄膜运回内侧（每 kg 发电 7.29 倍，但要走 458 天）还是就地（马上发电）：就地要多长
+ *     ln(7.29)/ln(1 + s) 轮，这几轮按公开后验中位 × 下一轮已知修正算，短于霍曼航程就就地，否则运回内侧。
+ *   复制份额：生长期 POLICY_BELT_GROW_SHARE；下一轮的产品够补齐门槛薄膜时降到“刚好够”的份额（部分收获，其余继续长）；门槛够了
+ *     或阶段 ≥ 5 为 0（产品全给芯片与水星种子：小行星带每轮约 1.9 倍，和水星舰队每轮翻倍贴现下来一样，早送更稳）。
+ *   验证档：签了条约就是条约的下限，否则不验证（缺陷由 'defectRunaway' 处理，见 answerM5）。
+ */
+function beltOps(v: View, out: Action[]): void {
+  const s = v.s;
+  if (s.phase.current < LATE_PHASE) return;
+  const bv = beltPublicView(s);
+  if (!bv.open) return;
+  const f = bv.fleet, pw = bv.power;
+  const om = defectOutputMult(f.defectShare);
+  const route = POLICY_BELT_SEED_ROUTE;
+  // 种子与第一轮配套
+  const left = KNOBS.beltSeedKg - bv.cum.seedsKg;
+  let launched = 0;
+  if (left > 0 && bv.canLaunchSeeds && bv.tug.kgPerYear > 0) {
+    const q = quoteShipment(s, 'seeds', left, route);
+    let kg = q.blocked === null ? left : Math.min(left, q.maxKg);
+    const afford = Math.floor((POLICY_BELT_SEED_CASH_SHARE * spendable(s, 'spacex', 'opex')) / bv.prices.seedUsdPerKg);
+    if (afford < kg) kg = afford;
+    if (kg > 0 && (kg >= left || kg >= KNOBS.beltSeedKg * POLICY_DEEPSPACE_SPLIT_HYSTERESIS) && quoteShipment(s, 'seeds', kg, route).blocked === null) {
+      out.push({ type: 'launchBeltSeeds', kg, route });
+      launched = kg;
+    }
+  }
+  const K = f.fleetKg + f.pendingKg;
+  const shareGrow = POLICY_BELT_GROW_SHARE;
+  if (!bv.fab.done && f.cyclesDone === 0 && f.cycle === null) {
+    const k0 = K + (bv.seeds.inTransitKg + launched) * (1 - BELT_SEED_FILM_SHARE);
+    const have = bv.vitamins.stockKg + bv.vitamins.inTransitKg;
+    const need = k0 * shareGrow * REPL_YIELD * bv.vitamins.share * POLICY_BELT_VITAMIN_MARGIN;
+    if (need > have * (1 + POLICY_DEEPSPACE_SPLIT_HYSTERESIS) && (launched > 0 || bv.seeds.inTransitKg > 0 || K > 0)) {
+      const kg = Math.ceil(need - have);
+      if (quoteShipment(s, 'vitamins', kg, route).blocked === null && kg * bv.prices.vitaminUsdPerKg <= spendable(s, 'spacex', 'opex')) {
+        out.push({ type: 'orderVitamins', kg, route });
+      }
+    }
+  }
+  if (!(K > 0) && !(bv.seeds.inTransitKg + launched > 0)) return;
+  // 进行中这一轮的产品与下一轮的 K
+  const wB = pw.filmWPerKgBelt, wI = pw.filmWPerKgInner;
+  const prod = fleetProductNow(f, om);
+  const film = prod * FILM_YIELD;
+  const kNext = f.cycle !== null || K > 0 ? fleetKgNext(f, om) : (bv.seeds.inTransitKg + launched) * (1 - BELT_SEED_FILM_SHARE);
+  // 1. 芯片厂
+  let fab = 0;
+  if (!bv.fab.done && bv.fab.unlocked) fab = film > 0 ? Math.min(1, (bv.fab.targetKg - bv.fab.progressKg) / film) : 1;
+  // 2. 下一轮的用电：送电先用（有上限），不够的从产品里分就地薄膜
+  const needW = kNext * pw.wPerKg;
+  const beamMax = pw.beamUnlocked ? pw.spsGenerationW * POLICY_BELT_BEAM_MAX_SHARE : 0;
+  const gap = needW - pw.localW - beamMax * pw.beamEfficiency;
+  let local = gap > 0 && film > 0 ? Math.min(1 - fab, gap / (film * wB)) : 0;
+  const beamWant = Math.max(0, needW - pw.localW - local * film * wB) / pw.beamEfficiency;
+  const beam = pw.beamUnlocked ? Math.min(beamMax, beamWant) : 0;
+  // 3. 其余：阶段四门槛薄膜（选址见函数头），门槛够了给水星种子 / 芯片
+  const rest = Math.max(0, 1 - fab - local);
+  const missingW = s.phase.current === 4
+    ? PHASE4_SPACE_POWER_W * POLICY_DEEPSPACE_HARVEST_MARGIN - bv.threshold.spacePowerW - bv.film.inTransitKg * wI : 0;
+  const extraCycles = Math.ceil(Math.log(wI / wB) / Math.log(1 + shareGrow));
+  const goLocal = extraCycles * bv.next.medianDays < BELT_HOHMANN_DAYS;
+  const wGate = goLocal ? wB : wI;
+  let inner = 0, merc = 0, chips = 0;
+  let share = shareGrow;
+  if (missingW > 0) {
+    if (goLocal) local += rest; else inner = rest;
+    // 部分收获：下一轮的产品（扣掉这一轮已分到门槛上的）够补齐门槛薄膜时，复制份额降到刚好够
+    const stillKg = (missingW - rest * film * wGate) / wGate;
+    const nextFilmMax = kNext * (1 - f.defectShare) * om * FILM_YIELD;
+    if (!(stillKg > 0)) share = 0;
+    else if (stillKg < nextFilmMax) share = Math.min(shareGrow, 1 - stillKg / nextFilmMax);
+  } else {
+    share = 0;
+    if (bv.fab.done && prod > 0 && bv.chipWPerKg > 0) {
+      chips = Math.min(rest, (POLICY_BELT_CHIP_RAMP * sellableW(s)) / (bv.chipWPerKg * CHIP_YIELD * prod));
+    }
+    if (bv.mercurySeedsUnlocked) merc = rest - chips;
+    else local += rest - chips;
+  }
+  const sp = bv.split;
+  if (!near(sp.fab, fab) || !near(sp.local, local) || !near(sp.inner, inner) || !near(sp.chips, chips) || !near(sp.mercurySeeds, merc)) {
+    if (fab + local + inner + chips + merc > 0) out.push({ type: 'setBeltSplit', fab, local, inner, chips, mercurySeeds: merc });
+  }
+  const verify: VerifyLevel = bv.treaty === 'signed' ? (BELT_TREATY_MIN_VERIFY as VerifyLevel) : 0;
+  if (Math.abs(f.share - share) > POLICY_DEEPSPACE_SPLIT_HYSTERESIS / 2 || f.verify !== verify) {
+    out.push({ type: 'setFleetPlan', fleet: 'belt', share, verify });
+  }
+  if (pw.beamUnlocked && Math.abs(pw.beamW - beam) > POLICY_DEEPSPACE_SPLIT_HYSTERESIS * Math.max(beam, pw.beamW)) {
+    out.push({ type: 'setBeamPower', w: beam });
+  }
+}
+
+/** 截获份额（协调为 coord）达到 c 要的光学厚度 τ（captureFraction 对 τ 单调增；二分）。c ≥ 能达到的上限时返回上限处的 τ。 */
+function opticalDepthFor(c: number, coord: number): number {
+  if (!(c > 0)) return 0;
+  let lo = 0, hi = 1;
+  while (captureFraction(hi, coord) < c && hi < 64) hi *= 2;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (captureFraction(mid, coord) < c) lo = mid; else hi = mid;
+  }
+  return hi;
+}
+
+/** 计算层（第 1 层，设计温度 tempK）要过 FINAL_COMPUTE_W × 余量时还差的质量，kg（扣掉已建与在建）。 */
+function layerMassMissingKg(s: GameState, tempK: number): number {
+  let built = s.brain.queuedKg;
+  for (const l of s.brain.layers) built += l.massKg;
+  return layerMassForComputeW(FINAL_COMPUTE_W * POLICY_DEEPSPACE_HARVEST_MARGIN, tempK) - built;
+}
+
+/** 第 1 层的设计温度：有规划用规划的，没有按芯片上限（'layerPlan' 的“快”）。 */
+function layerOneTempK(s: GameState): number {
+  const p = s.brain.plan;
+  return p !== null && p.length > 0 ? p[0].tempK : chipMaxTempK(s);
+}
+
+/**
+ * 水星舰队（deepSpace 域，阶段 ≥ 4；读 swarmPublicView）。
+ *   种子：小行星带的产品（beltOps；预研完行星级采掘就分，阶段四末门槛薄膜在途时已经在发）。阶段 ≥ 5 时水星还是空的、小行星带也没有
+ *     舰队，才从内侧现造 POLICY_MERCURY_INNER_SEED_KG。不在阶段四从内侧预发：水星舰队阶段五才开轮，预发的小种子先开的第一轮
+ *     （新址 ×2）反而把小行星带随后送到的大批种子挡在“待并入”里一年。
+ *   验证档：水星没有清除缺陷的决策，坏工厂也复制，d 只升不降；但 d 只少产品、不拖慢复制（水星一轮不打产出折扣），验证一档却让每轮慢 10%，
+ *     所以到 POLICY_MERCURY_VERIFY_D 才升档（让一局里 d 留在警戒线以下）；接受了观察员时不低于 MERCURY_OUTCRY_MIN_VERIFY。
+ *   阶段五：产品全进采集面；复制份额 1，直到下一轮的产品（扣掉这一轮已有的）够把截获补到门槛 × 余量，那一轮降到“刚好够”的份额（部分收获，
+ *     其余继续长，给阶段六）。截获要的面积按现在的协调程度反解 captureFraction。
+ *   阶段六：产品全进计算层，边长边收：复制份额 POLICY_BRAIN_GROW_SHARE（计算层一建成就有算力给训练与研究，BRAIN_OPS_SHARE），
+ *     舰队回收进计算层的材料够补齐第 1 层时整体回收（玩家的 deepSpacePlayer）。不像小行星带芯片那样限增速：限了以后前几轮几乎全复制，
+ *     等于“全复制、最后一次回收”，阶段六只剩 15–19 分钟，事故也只从 0–5 次降到 0–2 次。
+ *   耀斑：常设应对“收拢”（初值，不改）。
+ */
+function mercuryOps(v: View, out: Action[]): void {
+  const s = v.s;
+  if (s.phase.current < LATE_PHASE || !swarmOpen(s)) return;
+  const sv = swarmPublicView(s);
+  const f = sv.fleet;
+  const K = f.fleetKg + f.pendingKg;
+  if (s.phase.current >= 5 && sv.seedsAvailable && !(mercuryFleetTotalKg(s) > 0) && !(s.belt.fleet.fleetKg + s.belt.fleet.pendingKg > 0)) {
+    const afford = Math.floor((POLICY_BELT_SEED_CASH_SHARE * spendable(s, 'spacex', 'opex')) / sv.innerSeedUsdPerKg);
+    if (afford >= POLICY_MERCURY_INNER_SEED_KG) out.push({ type: 'launchMercurySeeds', kg: POLICY_MERCURY_INNER_SEED_KG, from: 'inner' });
+  }
+  if (!(K > 0)) return;
+  const d = f.defectShare;
+  let verify: VerifyLevel = 0;
+  for (let i = 0; i < POLICY_MERCURY_VERIFY_D.length; i++) if (d >= POLICY_MERCURY_VERIFY_D[i]) verify = (i + 1) as VerifyLevel;
+  if (sv.outcry === 'conceded' && verify < MERCURY_OUTCRY_MIN_VERIFY) verify = MERCURY_OUTCRY_MIN_VERIFY as VerifyLevel;
+  const prod = fleetProductNow(f, 1);
+  const kNext = fleetKgNext(f, 1);
+  const goodNext = kNext * (1 - d);
+  let share = 1;
+  let split = { collectors: 1, compute: 0, layers: 0 };
+  if (s.phase.current === 5) {
+    const c = (PHASE5_CAPTURED_W * POLICY_DEEPSPACE_HARVEST_MARGIN) / SOLAR_LUMINOSITY_W;
+    const areaNeed = opticalDepthFor(c, sv.coordination) * SWARM_SHELL_M2 - sv.areaM2;
+    const perKg = filmAreaPerKg(s) * FILM_YIELD;          // 每 kg 产品投入铺出的面积，m²
+    const stillKg = (areaNeed - prod * perKg) / perKg;   // 还要的产品投入（扣掉这一轮的），kg
+    if (goodNext > 0 && stillKg > 0 && stillKg < goodNext) share = 1 - stillKg / goodNext;
+    else if (!(stillKg > 0)) share = 0;
+  } else if (s.phase.current >= 6) {
+    split = { collectors: 0, compute: 0, layers: 1 };
+    share = POLICY_BRAIN_GROW_SHARE;
+  }
+  const sp = sv.split;
+  if (!near(sp.collectors, split.collectors) || !near(sp.compute, split.compute) || !near(sp.layers, split.layers)) {
+    out.push({ type: 'setSwarmSplit', ...split });
+  }
+  if (Math.abs(f.share - share) > POLICY_DEEPSPACE_SPLIT_HYSTERESIS / 2 || f.verify !== verify) {
+    out.push({ type: 'setFleetPlan', fleet: 'mercury', share, verify });
+  }
+}
+
+/** 深空作业的日常操作（deepSpace 域）：小行星带、水星。 */
+function deepSpaceOps(v: View, out: Action[]): void {
+  if (v.s.phase.current < LATE_PHASE) return;
+  beltOps(v, out);
+  mercuryOps(v, out);
+}
+
+/**
+ * 阶段六的玩家操作（不属于业务域：recycleFleet 不在深空作业的行动表里）：舰队回收进计算层的材料（× BRAIN_RECYCLE_YIELD）够补齐第 1 层时，
+ * 回收正好够的那部分（设计 9.1“什么时候拆舰队”：够了就拆，终局当天到）。
+ */
+function deepSpacePlayer(v: View, out: Action[]): void {
+  const s = v.s;
+  if (s.phase.current < 6 || s.brain.plan === null) return;
+  const missing = layerMassMissingKg(s, layerOneTempK(s));
+  if (!(missing > 0)) return;
+  const fleetKg = s.swarm.fleet.fleetKg;
+  if (fleetKg * BRAIN_RECYCLE_YIELD >= missing) out.push({ type: 'recycleFleet', kg: missing / BRAIN_RECYCLE_YIELD });
+}
+
+/** 开放的业务域与岗位的风险权重之和（oversight.exposureCore 的分母）。 */
+function openRiskWeight(s: GameState): number {
+  let w = ALIGN_DOMAIN_WEIGHT.jobs;
+  for (const d of DELEGATION_DOMAINS) if (domainUnavailableReason(s, d) === null) w += ALIGN_DOMAIN_WEIGHT[d];
+  return w;
+}
+
+/**
+ * 深空作业按 a 档委托、自动研究按 0 档、容量 cap 格时的风险均衡值（估计；深空优先，自动研究在剩下的风险里选档）。
+ * 由 oversight.exposureShareIf（自动研究 0 档，深空照现状）换掉深空那一项：Δ = 权重 × (miss(新档) − 现在的看不住份额) ÷ 分母（新档放得进容量，覆盖率为 1）。
+ */
+function riskEqDeepSpaceIf(s: GameState, a: number, cap: number): number {
+  const base = exposureShareIf(s, 0, s.oversight.jobsToGrok.share, cap);
+  const locked = deepSpaceLockedAutonomy(s);
+  const eff = a > locked ? a : locked;
+  const uNew = domainStalled(s, 'deepSpace') ? 0 : missProbability(alignmentGapOOM(s), eff, 'deepSpace');
+  const share = base + (ALIGN_DOMAIN_WEIGHT.deepSpace * (uNew - domainExposure(s, 'deepSpace'))) / openRiskWeight(s);
+  const x = share > 0 ? (share < 1 ? share : 1) : 0;
+  return ALIGN_RISK_GAIN * x * riskCapabilityFactor(s.oversight.capabilityOOM) * techEffect(s, 'alignmentRiskRate');
+}
+
+/** 风险照现在的均衡值走、不到 POLICY_RISK_PROJECTION_WEEKS 周就到事故线（设计补充 3.6 的投影；阶段 ≥ 4 才看）。 */
+function riskProjected(s: GameState): boolean {
+  if (s.phase.current < LATE_PHASE) return false;
+  const w = weeksUntilRisk(s, ALIGNMENT_INCIDENT_RISK);
+  return w !== null && w < POLICY_RISK_PROJECTION_WEEKS;
+}
+
+/**
+ * 深空作业的委托（阶段 ≥ 4，玩家的设置；同 autoResearchPlan 的写法）：目标档 POLICY_DEEPSPACE_AUTONOMY，从它往下找第一个
+ * “占用 × (1 + POLICY_AUTORESEARCH_HEADROOM) 放得进（必要时补治理预算，上限同自动研究）且风险均衡值（riskEqDeepSpaceIf）不超过
+ * POLICY_AR_RISK_EQ_MAX（升档再乘 1 − POLICY_AR_RISK_EQ_RAISE_MARGIN）”的档；都不行取 1 档（0 档一轮慢 3 倍）。
+ * 风险投影报警（riskProjected）、安全研究已加满、自动研究已经是 0 档时再降一档（设计补充 3.6：先加安全，再降档）。
+ */
+function deepSpacePlan(v: View): AutoResearchPlan | null {
+  const s = v.s, o = s.oversight;
+  if (s.phase.current < LATE_PHASE || !techUnlocked(s, 'dispatcher') || domainUnavailableReason(s, 'deepSpace') !== null) return null;
+  const cur = o.delegations.deepSpace.autonomy;
+  const others = oversightUsage(s) - domainSlots(s, 'deepSpace');
+  const govBase = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
+  const capBase = capacityWithGovernance(s, govBase);
+  const govMax = v.cashTight && v.cashLow ? govBase : Math.max(govBase, POLICY_GOVERNANCE_MAX_REVENUE_SHARE * governedRevenuePerYear(s));
+  let top = POLICY_DEEPSPACE_AUTONOMY;
+  if (riskProjected(s) && safetyShareFor(s) >= POLICY_SAFETY_REVENUE_SHARE_MAX && o.delegations.autoResearch.autonomy === 0) {
+    top = Math.max(1, Math.min(top, cur - 1));
+  }
+  for (let a = top; a >= 1; a--) {
+    const need = (others + domainSlotsAt(s, 'deepSpace', a)) * (1 + POLICY_AUTORESEARCH_HEADROOM);
+    let gov = govBase;
+    if (need > capBase) {
+      const g = governanceBudgetForCapacity(s, need);
+      if (g > govMax) continue;
+      if (g > govBase) gov = g;
+    }
+    const lim = POLICY_AR_RISK_EQ_MAX * (a > cur ? 1 - POLICY_AR_RISK_EQ_RAISE_MARGIN : 1);
+    if (riskEqDeepSpaceIf(s, a, capacityWithGovernance(s, gov)) > lim) continue;
+    return { autonomy: a as Autonomy, governanceUsdPerYear: gov };
+  }
+  return { autonomy: 1, governanceUsdPerYear: govBase };
+}
+
+/**
+ * 安全研究占受管营收的份额（safetyBudgetTarget 用）：POLICY_SAFETY_REVENUE_SHARE × POLICY_SAFETY_RAISE_ON_INCIDENT^事故数，到上限为止；
+ * 阶段 ≥ 4 风险投影报警时再多加一档（设计补充 3.6：提前加安全）。阶段一至三与原来相同。
+ */
+function safetyShareFor(s: Readonly<GameState>): number {
+  const o = s.oversight;
+  const raises = o.incidents + (riskProjected(s as GameState) ? 1 : 0);
+  return Math.min(POLICY_SAFETY_REVENUE_SHARE_MAX, POLICY_SAFETY_REVENUE_SHARE * Math.pow(POLICY_SAFETY_RAISE_ON_INCIDENT, raises));
+}
+
+/**
+ * 阶段四至六的决策（answerFor 不认识的种类走到这里；阶段一至三碰不到这些种类，'frontierWarning' 阶段一至三照旧选默认）。返回 null = 选默认选项。
+ * - 'defectRunaway'（W-17）：清除丢掉 d × K，要 ln(1/(1−d)) / ln(1 + s) 轮长回来；隔离复检是 DEFECT_QUARANTINE_CYCLES 轮各慢
+ *   (全检 ÷ 现在的验证档 − 1)。哪个少选哪个（警戒线 15% 时清除约 0.27 轮、隔离复检约 0.36 轮）。
+ * - 'swarmCollision'：还能提档、风险投影不报警时提高协调档；否则接受（默认）。暂停投放停 60 天，比碰撞损失贵。
+ * - 'layerPlan'：快（1 层，芯片上限温度）。均衡、冷的第 2 层要等第 1 层长到目标才分得到物质，终局只看第 1 层，多一层只多要物质。
+ * - 'frontierWarning'（阶段 ≥ 4）：把出租的算力收回来训练（深空算力起来以后训练跟得上前沿）。
+ * - 'vitaminOrder'（按 80% 上沿）、'spaceTreaty'（签）、'mercuryOutcry'（让步）、'matterSource'（快方案碰不到）：默认选项。
+ */
+function answerM5(v: View, d: Decision): string | null {
+  const s = v.s;
+  const has = (id: string): boolean => d.options.some((o) => o.id === id);
+  switch (d.kind) {
+    case 'defectRunaway': {
+      const f = s.belt.fleet, x = f.defectShare;
+      const lost = Math.log(1 / (1 - Math.min(x, 0.99))) / Math.log(1 + Math.max(f.share, POLICY_BELT_GROW_SHARE));
+      const slow = DEFECT_QUARANTINE_CYCLES * (VERIFY_CYCLE_MULT[MAX_VERIFY] / VERIFY_CYCLE_MULT[f.verify] - 1);
+      return lost <= slow ? (has('clear') ? 'clear' : null) : (has('quarantine') ? 'quarantine' : null);
+    }
+    case 'swarmCollision':
+      return has('raise') && !riskProjected(s) ? 'raise' : null;
+    case 'layerPlan':
+      return has('fast') ? 'fast' : null;
+    case 'frontierWarning':
+      return s.phase.current >= LATE_PHASE && has('train') ? 'train' : null;
+    default:
+      return null;
+  }
+}
+
 /** 日常操作的一段：属于哪个业务域，以及怎么算（读 View，往 out 里追加行动）。 */
 interface RoutinePart {
   domain: DelegationDomain;
@@ -1689,6 +2096,9 @@ const ROUTINE: readonly RoutinePart[] = [
   { domain: 'production', run: chipOrders },
   { domain: 'computeAlloc', run: computeAlloc },
   { domain: 'autoResearch', run: autoResearch },
+  // M5 I5a：阶段四起（阶段一至三返回空）
+  { domain: 'buildout', run: beltTugBuildout },
+  { domain: 'deepSpace', run: deepSpaceOps },
 ];
 
 /**
@@ -1746,6 +2156,7 @@ export const defaultPolicy: Policy = (s0) => {
     if (!isDelegated(s, r.domain)) r.run(v, out);
   }
   for (const a of settings) out.push(a);
+  deepSpacePlayer(v, out);
   finance(v, out);
   researchSpend(v, out);
   oversight(v, out);
@@ -1782,6 +2193,6 @@ export const DOMAIN_POLICIES: Readonly<Record<DelegationDomain, DomainPolicy>> =
   computeAlloc: domainPolicy('computeAlloc'),
   buildout: domainPolicy('buildout'),
   autoResearch: domainPolicy('autoResearch'),
-  // M5 地基：深空作业还没有代做规则（ROUTINE 里没有这个域的段，返回空；I5 写阶段四至六的默认策略时补）。
+  // M5 I5a：深空作业 = deepSpaceOps（小行星带、水星；阶段一至三返回空）。
   deepSpace: domainPolicy('deepSpace'),
 };

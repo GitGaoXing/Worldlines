@@ -7,11 +7,12 @@
 // 就地薄膜与配套库存连同 belt.cum 的账一起写（不变量对账）。缺陷份额只有引擎能写（I-9）：缺陷那几条用例连同 stamp 一起改，造“已经泛滥”的状态。
 
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   BELT_FAB_KG, BELT_SEED_FILM_SHARE, BELT_SEED_USD_PER_KG, BELT_TREATY_MIN_VERIFY, BELT_TREATY_SIGN_CREDIBILITY, BELT_TUG_BACKLOG_MAX_DAYS,
   BELT_VITAMIN_ASK_GAP_DAYS, BELT_VITAMIN_ORDER_CASH_SHARE, BELT_VITAMIN_SHARE_MATURE, BELT_VITAMIN_USD_PER_KG, BELT_FAST_COST_MULT, BELT_FAST_TRANSIT_DAYS, DEFECT_ALARM,
   DEFECT_QUARANTINE_CYCLES, DEFECT_QUARANTINE_MULT, DEFECT_RUNAWAY, FILM_YIELD, PHASE4_IMPORT_FREE_DAYS, PHASE4_SPACE_POWER_W, REPL_YIELD,
+  DAYS_PER_YEAR, POLICY_BELT_SEED_KG, POLICY_BELT_TUG_LOAD_DAYS,
 } from '../src/data/balance';
 import { START } from '../src/data/start2027';
 import { applyAction, type Action } from '../src/sim/actions';
@@ -24,14 +25,19 @@ import { phaseComplete, phaseThresholds } from '../src/sim/phases';
 import { addPendingSeeds, scaleDefects } from '../src/sim/replication';
 import { previewBeltShipment, selectAllViews, selectBelt } from '../src/sim/selectors';
 import { cloneState, type GameState } from '../src/sim/state';
-import { recomputeTechEffects } from '../src/sim/tech';
+import { recomputeTechEffects, techEffect } from '../src/sim/tech';
 import { advance, stepDayInPlace } from '../src/sim/tick';
-import { defaultPolicy } from '../src/sim/policy';
+import { defaultPolicy, DOMAIN_POLICIES } from '../src/sim/policy';
 import { deserializeState } from '../src/save/codec';
 
 const E = START.engineering;
 /** 跑几百天的用例的超时，毫秒（每天查不变量）。 */
 const SLOW = 120_000;
+
+// M5 I5a：深空作业有了代做规则（policy.deepSpaceOps）。本文件的用例把深空委托到档三只为让自主修正 = 1、一轮跑得短，计划由用例自己下；
+// 写这些用例时深空域的代做规则是空的，这里照旧把它换成空（调度员不改用例下的计划）。默认策略本身（defaultPolicy）不受影响。
+beforeAll(() => { vi.spyOn(DOMAIN_POLICIES, 'deepSpace').mockReturnValue([]); });
+afterAll(() => { vi.restoreAllMocks(); });
 const json = (x: unknown): string => JSON.stringify(x);
 const close = (a: number, b: number, rel = 1e-12): boolean => Math.abs(a - b) <= rel * Math.max(1, Math.abs(a), Math.abs(b));
 
@@ -316,6 +322,8 @@ describe('M5 A5：缺陷（警报、清除、隔离复检、不管、泛滥时�
 
   it('隔离复检每轮结束 scaleDefects(×DEFECT_QUARANTINE_MULT)：不丢质量；玩家的那一轮不修；两轮后 d 小于原来的 0.15 倍', () => {
     const s = runaway(0.3);
+    // M5 I5a 解锁阶段四节点以后，研究队列几天内就会做完月壤屏蔽（replicationDefect ×0.5）；先做完，免得它在中途改 ε
+    withTech(s, 'regolithShield');
     const ans = { defectRunaway: 'quarantine', spaceTreaty: 'refuse' };
     const f = s.belt.fleet;
     untilCycles(s, 1, ans);
@@ -326,7 +334,7 @@ describe('M5 A5：缺陷（警报、清除、隔离复检、不管、泛滥时�
     expect(f.defectShare).toBeGreaterThanOrEqual(dAlarm);
     // 第三轮结束：newKg = K·s·Y·om，坏的 = d·K + ε·好后代 + 坏后代，然后 × 0.3
     const K = f.fleetKg, d = f.defectShare, om = defectOutputMult(d);
-    const eps = 0.02 * 0.05 * (1 + 2 * d) * 0.5;
+    const eps = 0.02 * 0.05 * techEffect(s, 'replicationDefect') * (1 + 2 * d) * 0.5;
     const good = K * (1 - d) * 0.5 * om, bad = K * d * 0.5 * om;
     const dFin = (K * d + eps * good + bad) / (K + good + bad);
     untilCycles(s, 3, ans);
@@ -632,11 +640,13 @@ describe('M5 A5：beltTug 项目给的拖船运力、排期、配套下单', () 
     expect(bought * BELT_VITAMIN_USD_PER_KG).toBeLessThanOrEqual(BELT_VITAMIN_ORDER_CASH_SHARE * cash * 1.001);
   }, SLOW);
 
-  it('默认策略从不立项 beltTug（阶段四跑 120 天）', () => {
+  // M5 I5a：默认策略有了阶段四的深空作业（原用例“从不立项 beltTug”是 A5 时默认策略还没管小行星带）
+  it('默认策略阶段四开头立一艘 beltTug（种子要拖船），规模让种子在 POLICY_BELT_TUG_LOAD_DAYS 天内装完；不重复立项（阶段四跑 120 天）', () => {
     const s = cloneState(BASE);
     advance(s, 120, { policy: defaultPolicy });
-    expect(s.projects.list.some((p) => p.template === 'beltTug')).toBe(false);
-    expect(s.belt.tugKgPerYear).toBe(0);
+    const tugs = s.projects.list.filter((p) => p.template === 'beltTug');
+    expect(tugs.length).toBe(1);
+    expect(tugs[0].size).toBeGreaterThanOrEqual((POLICY_BELT_SEED_KG * DAYS_PER_YEAR) / POLICY_BELT_TUG_LOAD_DAYS);
   }, SLOW);
 });
 

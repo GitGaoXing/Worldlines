@@ -95,7 +95,8 @@ describe('C5 套娃脑：建造与物质守恒', () => {
     expect(s.brain.layers.length).toBe(1);
     const totalAfter = s.brain.layers.reduce((a, l) => a + l.massKg, 0) + s.brain.queuedKg;
     // 总物质（已建 + 在建）不因为改规划而丢失或增加，只是在层之间重新分配
-    expect(totalAfter).toBeCloseTo(totalBefore, 6);
+    // （M5 I5a：第 1 层目标改了以后两层的分法变了，1e30 kg 上差一两个末位；按相对误差比）
+    expect(Math.abs(totalAfter - totalBefore)).toBeLessThanOrEqual(1e-12 * totalBefore);
     expect(checkBrainInvariants(s)).toBeNull();
   });
 });

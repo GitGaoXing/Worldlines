@@ -500,6 +500,7 @@ function updateMetrics(s: GameState, coord: number): void {
   m.capturedW = SOLAR_LUMINOSITY_W * c * (s.day < w.stowUntilDay ? 1 - SWARM_STORM_SAFE_OUTPUT_LOSS : 1);
   m.generationW = m.capturedW * E.filmEfficiency.value;
   m.collisionLossPerYear = s.day < w.reorderUntilDay ? 0 : collisionLossPerYear(tau, coord);
+  // 计算环与套娃脑第 1 层共用一个供电池 BRAIN_BEAM_EFF × 截获（M5 I5a）：计算环先取，套娃脑用余下的（brain.brainBeamSupplyW）
   const ring = w.computeKg * ringWPerKg(s), supply = BRAIN_BEAM_EFF * m.capturedW;
   w.computeW = ring < supply ? ring : supply;
 }

@@ -292,8 +292,16 @@ describe('界面文字：不出现版本号', () => {
       expect(t).not.toContain('M4');
       expect(t).not.toContain('后续版本');
     }
-    const locked = nodes.find((n) => n.status === 'locked')!;
-    expect(locked.reason).toContain('这部分玩法还没做完');
+    // M5 I5a 以后节点表里没有锁定的节点：临时锁一个（hotChips）看选择器给锁定节点写的说明，查完复原
+    const def = techNode('hotChips') as { locked: boolean };
+    def.locked = true;
+    try {
+      const locked = selectResearchTab(s).branches.flatMap((b) => b.nodes).find((n) => n.status === 'locked')!;
+      expect(locked.id).toBe('hotChips');
+      expect(locked.reason).toContain('这部分玩法还没做完');
+    } finally {
+      def.locked = false;
+    }
   });
 });
 

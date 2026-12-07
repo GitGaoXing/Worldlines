@@ -171,8 +171,8 @@ describe('repeatEffectMul：两种写法的单调性与极限', () => {
 });
 
 describe('techNodeWork 的倍数', () => {
-  it('TECH_PHASE_WORK_MULT 照拍板：[1, 2, 10, 1000, 1, 1, 1]', () => {
-    expect([...TECH_PHASE_WORK_MULT]).toEqual([1, 2, 10, 1000, 1, 1, 1]);
+  it('TECH_PHASE_WORK_MULT 照拍板：[1, 2, 10, 1000, 10, 10, 10]（M5 I5a 定阶段四至六）', () => {
+    expect([...TECH_PHASE_WORK_MULT]).toEqual([1, 2, 10, 1000, 10, 10, 10]);
   });
 
   it('普通研究节点 = 档位值 × 阶段倍数；approach 节点第 k 级 = 档位值 × 阶段基数 × 2^k；发射降本迭代照 M4', () => {

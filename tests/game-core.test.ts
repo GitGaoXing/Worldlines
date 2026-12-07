@@ -224,6 +224,7 @@ describe('性能', () => {
     advance(s, days, { policy: defaultPolicy });
     const us = ((performance.now() - t0) * 1000) / days;
     console.log(`每个游戏日 ${us.toFixed(2)} 微秒（${days} 天，模块大多是桩）`);
-    expect(s.day).toBeGreaterThan(days);
+    // M5 I5a 以后默认策略能走到结局（参考线约 2075–2079 年），走到结局就停在那天
+    expect(s.day > days || s.run.ending !== null).toBe(true);
   });
 });

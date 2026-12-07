@@ -1,4 +1,4 @@
-// brain.ts — 阶段六：套娃脑（M5 设计第 8 节）。C5 实现（文件末尾「深空算力的聚合」一段归地基，见那里，不改）。
+// brain.ts — 阶段六：套娃脑（M5 设计第 8 节）。C5 实现；M5 I5a 改共用供电池、第 1 层目标面积、深空算力的出租份额（见下）。
 //
 // 【所有权】切片 state.brain。只有本文件改写它。
 //
@@ -18,8 +18,18 @@
 //
 // 【自行决定，写进报告】
 //   - BRAIN_BEAM_EFF（送电效率）与 BRAIN_EMISSIVITY 作为 balance.ts 的占位设定值（设计标注“待核”，R5 没有单独给这两个数）。
-//   - 层的“目标质量”用 i=1 的 W₁ = BRAIN_BEAM_EFF × swarm 截获功率（不含第 1 层直接吸收的阳光，避免循环依赖），
-//     i>1 的 W_i = 目标 W₁ × (1 − T_i / T_{i−1})；物质优先顺序按层号从内到外。
+//   - 层的“目标质量”：第 1 层取“送电 + 直接吸收的阳光正好填满辐射能力”的面积（M5 I5a 改，见下），i>1 的 W_i = 第 1 层目标功率 ×
+//     (1 − T_i / T_{i−1})；物质优先顺序按层号从内到外。
+//
+// 【M5 I5a 的改动】（调度方定的“共用供电池”；设计 15.2 的出口量级）
+//   - 戴森群的计算环与第 1 层共用一个供电池 BRAIN_BEAM_EFF × 截获功率：计算环先取（swarm.updateMetrics），这里只用余下的
+//     （brainBeamSupplyW）。不变量：计算环 + 第 1 层实际用的送电 ≤ 供电池。
+//   - 第 1 层的目标面积 A₁ = 送电 W₁ ÷ (εσT⁴ − ε × 当地光强)：层自己吸收的阳光（ε × 光强，层在 shellRadiusAu 上时是辐射能力的 ε 倍）
+//     加上送电正好填满辐射能力 εσT⁴ × A₁，与 recomputeMetrics 的吞吐式 min(辐射能力, 送电 + 直接吸收) 一致。C5 原来按 A₁ = W₁ ÷ εσT⁴
+//     取目标（不计直接吸收），层只长到能力 = 送电那么大，computeW 封在 0.5 × 截获，终局门槛要截获到 2×10²⁶ W（太阳光度的一半）；
+//     设计 15.2 的出口是截获约 3.8×10²⁵ W、第 1 层 7.7×10²² m²、1.5×10²³ kg、计算 1×10²⁶ W，只有计入直接吸收才对得上。
+//     目标不依赖已建面积（每 m² 的辐射与吸收都只由温度定），没有循环。
+//   - deepSpaceLeasedFlops：深空算力 × 当代芯片能效 × (合同 + 现货) ÷ 总有效功率（compute.ts 的分配按比例算到深空那份，Q-4）。
 //   - 'layerPlan'、'matterSource' 的开决策时机、文案、默认选项是 C5 自定（设计没有写具体文案）；matterSource 的触发线
 //     MATTER_SOURCE_ALERT_MULT = 1.5（规划里有 ≤ 300 K 的层、且水星枯竭倍数已经到它才开）。
 //   - 第二物质来源（second.minedKg）本包不建独立的开采管线（没有新的 Fleet），只用 matterCycleMult 的固定倍数代表物流代价；
@@ -138,15 +148,41 @@ function requiredMassKgForPower(powerW: number, tempK: number): number {
 }
 
 /**
- * 各层的目标质量（设计 8.4）：第 1 层目标功率 W₁ = BRAIN_BEAM_EFF × swarm 截获功率（不含第 1 层自己直接吸收的阳光，
- * 避免“目标依赖已建面积”的循环）；第 i（> 1）层 W_i = W₁ × (1 − T_i / T_{i−1})（按 Carnot 从上一层取功）。
+ * 各层的目标质量（设计 8.4）：第 1 层取“送电 brainBeamSupplyW + 自己直接吸收的阳光正好填满辐射能力”的面积（M5 I5a，见文件头；
+ * 目标只由温度定，不依赖已建面积）；第 i（> 1）层 W_i = 第 1 层目标功率 × (1 − T_i / T_{i−1})（按 Carnot 从上一层取功）。
  */
 function layerTargetMassesKg(s: Readonly<GameState>): number[] {
   const b = s.brain;
   if (b.plan === null || b.plan.length === 0) return [];
-  const w1 = BRAIN_BEAM_EFF * s.swarm.metrics.capturedW;
+  const w1 = brainBeamSupplyW(s);
   const temps = b.plan.map((p) => p.tempK);
-  return temps.map((t, i) => requiredMassKgForPower(i === 0 ? w1 : w1 * (1 - t / temps[i - 1]), t));
+  const p1 = layerOnePowerForSupplyW(w1, temps[0]);
+  return temps.map((t, i) => requiredMassKgForPower(i === 0 ? p1 : p1 * (1 - t / temps[i - 1]), t));
+}
+
+/**
+ * 第 1 层在温度 tempK、送电 supplyW 时“送电 + 直接吸收正好填满辐射能力”的功率，W = εσT⁴ × A₁，A₁ = supplyW ÷ (εσT⁴ − ε × 光强(r))
+ * （r = shellRadiusAu(T)；M5 I5a，见文件头）。分母不为正时（不会发生：ε < 1）退回 supplyW。
+ */
+function layerOnePowerForSupplyW(supplyW: number, tempK: number): number {
+  if (!(supplyW > 0)) return 0;
+  const cap = BRAIN_EMISSIVITY * STEFAN_BOLTZMANN * tempK ** 4;
+  const gap = cap - solarFluxWm2(shellRadiusAu(tempK, BRAIN_EMISSIVITY)) * BRAIN_EMISSIVITY;
+  return gap > 0 ? (supplyW / gap) * cap : supplyW;
+}
+
+/**
+ * 第 1 层在温度 tempK 时要过 computeW 这么多功率需要的质量，kg（= computeW ÷ εσT⁴ × 面密度）。默认策略估“还要多少计算层材料”用（公开：
+ * 只由温度、面密度定）。
+ */
+export function layerMassForComputeW(computeW: number, tempK: number): number {
+  return requiredMassKgForPower(computeW, tempK);
+}
+
+/** 套娃脑能用的送电，W = 供电池 BRAIN_BEAM_EFF × 截获 − 戴森群计算环先取的（M5 I5a：两者共用一个供电池，计算环先取）。 */
+export function brainBeamSupplyW(s: Readonly<GameState>): number {
+  const rest = BRAIN_BEAM_EFF * s.swarm.metrics.capturedW - s.swarm.computeW;
+  return rest > 0 ? rest : 0;
 }
 
 /** 把 queuedKg 按层号从内到外分给还没达到目标质量的层；分不完的留在 queuedKg（目标涨起来再继续分）。 */
@@ -178,7 +214,7 @@ function recomputeMetrics(s: GameState): void {
   const l0 = b.layers[0];
   const capacity0 = l0.areaM2 * BRAIN_EMISSIVITY * STEFAN_BOLTZMANN * l0.tempK ** 4;
   const direct0 = l0.areaM2 * solarFluxWm2(l0.radiusAu) * BRAIN_EMISSIVITY;
-  const supplyW = BRAIN_BEAM_EFF * s.swarm.metrics.capturedW;
+  const supplyW = brainBeamSupplyW(s);   // M5 I5a：计算环先取，这里用余下的
   m.computeW = Math.min(capacity0, supplyW + direct0);
   m.harnessedW = s.swarm.metrics.capturedW + direct0;
   let bits = 0;
@@ -391,6 +427,16 @@ export function checkBrainInvariants(s: Readonly<GameState>): string | null {
   // I-11 的另一半：经过计算层的 ≤ 利用的
   if (m.computeW > m.harnessedW * (1 + 1e-9) + 1e-6) return `I-11：计算层功率 ${m.computeW} W 超过利用的功率 ${m.harnessedW} W`;
   if (m.opsW > m.computeW * (1 + 1e-9) + 1e-6) return `经营算力 ${m.opsW} W 超过计算层功率 ${m.computeW} W`;
+  // I-11（M5 I5a）：计算环与第 1 层共用一个供电池，两者实际用的送电合计不超过它
+  if (b.layers.length > 0) {
+    const l0 = b.layers[0];
+    const direct0 = l0.areaM2 * solarFluxWm2(l0.radiusAu) * BRAIN_EMISSIVITY;
+    const beamUsed = m.computeW > direct0 ? m.computeW - direct0 : 0;
+    const pool = BRAIN_BEAM_EFF * s.swarm.metrics.capturedW;
+    if (s.swarm.computeW + beamUsed > pool * (1 + 1e-9) + 1e-6) {
+      return `I-11：计算环 ${s.swarm.computeW} W + 计算层用的送电 ${beamUsed} W 超过供电池 ${pool} W`;
+    }
+  }
   // 物质守恒：收到的 = 各层已建 + 在建 + 损失
   const built = b.layers.reduce((acc, l) => acc + l.massKg, 0);
   const book = built + b.queuedKg + b.ledger.lostKg;
@@ -413,10 +459,19 @@ export function deepSpaceComputeW(s: Readonly<GameState>): number {
   return s.belt.chipsW + s.swarm.computeW + s.brain.metrics.opsW;
 }
 
+/** 深空算力 deepW 瓦折成的 FLOP/s：按当代芯片能效 chips.flopsPerJ（就地按当代设计造；M5 I5a 自行决定）。compute.ts 与不变量共用。 */
+export function deepSpaceFlops(s: Readonly<GameState>, deepW: number): number {
+  return deepW > 0 ? deepW * s.chips.flopsPerJ : 0;
+}
+
 /**
- * 深空算力里出租给世界的那部分，FLOP/s（Q-4：只有这部分进世界层的 EXO.extraComputeRel；tick.ts 读）。地基里深空算力为 0，
- * 出租份额也还没有定义，恒为 0。接入 compute.ts 时改这里（出租份额 × 深空算力 × 每瓦算力）。
+ * 深空算力里出租给世界的那部分，FLOP/s（Q-4：只有这部分进世界层的 EXO.extraComputeRel；tick.ts 读）。M5 I5a（W-2）：
+ * compute.ts 把深空算力和地面、在轨的一起分配，出租（合同 + 现货）按比例落到深空那份 = 深空 FLOP/s × (合同 + 现货) ÷ 总有效功率。
+ * 阶段 < 4 深空算力为 0，返回 0（x + 0 逐位不变）。
  */
-export function deepSpaceLeasedFlops(_s: Readonly<GameState>): number {
-  return 0;
+export function deepSpaceLeasedFlops(s: Readonly<GameState>): number {
+  const deepW = deepSpaceComputeW(s);
+  if (!(deepW > 0)) return 0;
+  const m = s.compute.metrics, leased = m.leasedW + m.spotW;
+  return leased > 0 && m.totalW > 0 ? deepSpaceFlops(s, deepW) * (leased / m.totalW) : 0;
 }

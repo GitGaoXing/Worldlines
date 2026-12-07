@@ -11,7 +11,7 @@ import {
   ALIGN_TECH_K_MUL, BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, GROK_RESEARCH_USD_PER_YEAR_START, LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
   LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, OFFLINE_MAX_DAYS, OFFLINE_SPEED_MULTIPLIER, PAD_ANNUAL_CAP_MULTIDAILY, PAD_TURNAROUND_DAYS_MULTIDAILY,
   PAD_TURNAROUND_DAYS_REUSE, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, PHASE_SPEED_FACTOR, PROJECT_TEMPLATES,
-  SHELL_DEFS, STARSHIP_MAX_FLIGHTS, TECH_QUEUE_MAX, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY,
+  SHELL_DEFS, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY,
   type ProjectTemplateId,
 } from '../src/data/balance';
 import { START } from '../src/data/start2027';
@@ -113,7 +113,8 @@ const SOURCES = tsFiles(SRC).map((f) => ({
   lines: readFileSync(f, 'utf8').split('\n').map((l) => (/^\s*\*/.test(l) ? '' : l.replace(/\/\/.*$/, ''))),
 }));
 function readersOf(fn: 'techEffect' | 'techBonus' | 'techUnlocked', key: string): string[] {
-  const re = new RegExp(`\\b${fn}\\(\\s*\\w+\\s*,\\s*'${key}'\\s*\\)`);
+  // M5 I5a：第一个参数允许带类型断言（brain.ts 的 techBonus(s as GameState, 'chipTempGainK')；阶段六节点解锁后才进下面的检查）
+  const re = new RegExp(`\\b${fn}\\(\\s*\\w+(?:\\s+as\\s+\\w+)?\\s*,\\s*'${key}'\\s*\\)`);
   const out: string[] = [];
   for (const f of SOURCES) f.lines.forEach((l, i) => { if (re.test(l)) out.push(`${f.file}:${i + 1}`); });
   return out;
@@ -263,26 +264,26 @@ describe('节点效果数值（设计 8.2、8.3 与调度方补的）', () => {
   });
 });
 
-describe('阶段四以后仍锁定、阶段三解锁', () => {
-  // M5 地基（设计第 20 节）加了 microFab（阶段四）、hotChips（阶段六），也锁着（阶段 ≥ 4 一律锁定，解锁归调度方定）
-  const LOCKED = ['solarBackbone', 'reversibleCompute', 'swarmAssembly', 'selfReplication', 'regolithShield', 'planetaryMining',
+describe('阶段三解锁；阶段四至六由 M5 I5a 解锁', () => {
+  // M5 地基（设计第 20 节）加了 microFab（阶段四）、hotChips（阶段六）；M5 I5a（W-1）把阶段 ≥ 4 的 13 个节点一起解锁
+  const LATE = ['solarBackbone', 'reversibleCompute', 'swarmAssembly', 'selfReplication', 'regolithShield', 'planetaryMining',
     'recursiveImprovement', 'neuralinkL3', 'neuralinkL4', 'dropletRadiator', 'collectionFilm', 'microFab', 'hotChips'];
 
-  it('13 个节点锁定（= 阶段 ≥ 4）；阶段三里前置全做完也排不进队列、不能预研，硬塞进队列也不推进', () => {
-    expect(TECH_NODES.filter((n) => n.locked).map((n) => n.id).sort()).toEqual([...LOCKED].sort());
-    for (const n of TECH_NODES) expect(n.locked, n.id).toBe(n.phase >= 4);
+  it('13 个阶段 ≥ 4 的节点都不锁定；阶段三里只能预研阶段四的（前置做完时），阶段五、六的要等到前一阶段；到所属阶段才能按当前规则研究', () => {
+    expect(TECH_NODES.filter((n) => n.phase >= 4).map((n) => n.id).sort()).toEqual([...LATE].sort());
+    for (const n of TECH_NODES) expect(n.locked, n.id).toBe(false);
     const s = started();
     s.phase.current = 3;
-    markDone(s, ...TECH_NODES.filter((n) => !n.locked).map((n) => n.id));
-    for (const id of LOCKED) {
-      expect(techPreResearchable(s, node(id)), id).toBe(false);
-      expect(applyAction(s, { type: 'setResearchQueue', queue: [id] }), id).toMatchObject({ ok: false, code: 'blocked' });
+    markDone(s, ...TECH_NODES.filter((n) => n.phase <= 3).map((n) => n.id));
+    for (const id of LATE) {
+      const n = node(id);
+      expect(techResearchable(s, n), id).toBe(false);
+      expect(techPreResearchable(s, n), id).toBe(n.phase === 4 && n.prereqs.every((p) => s.tech.done.includes(p)));
     }
-    s.tech.queue = LOCKED.slice(0, TECH_QUEUE_MAX);
-    techDay(s);
-    expect(s.tech.progress).toEqual({});
-    expect(s.tech.preResearched).toEqual([]);
-    expect(LOCKED.some((id) => s.tech.done.includes(id))).toBe(false);
+    s.phase.current = 4;
+    for (const id of LATE.filter((x) => node(x).phase === 4)) {
+      expect(techResearchable(s, node(id)), id).toBe(node(id).prereqs.every((p) => s.tech.done.includes(p)));
+    }
   });
 
   it('阶段三的节点：阶段三里前置做完就能研究；阶段二里可以预研、不能按当前阶段的规则研究', () => {

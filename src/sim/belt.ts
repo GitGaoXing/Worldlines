@@ -7,7 +7,7 @@
 //   1. 拖船运力 tugKgPerYear = 已完工的 beltTug 项目规模之和（W-3；阶段三完工的也算上）。
 //   2. 到达：种子（BELT_SEED_FILM_SHARE 是薄膜，就地铺开；其余是工厂，replication.addPendingSeeds）、配套（进库存）、运往内侧的薄膜（进 filmInnerKg）。
 //      阶段三发出、阶段三就到了的种子在途待命，进入阶段四的第一天到达（设计 6.1：种子到达后只待命）。
-//   3. 送电的机会成本：进行中这一轮锁定的送电 beamLockedW 少卖的 SPS 电（按 SPS 当天的售电比例 × 售电价，记 'opex'；见「送电」）。
+//   3. 送电少卖的 SPS 电（读数）：进行中这一轮锁定的送电 beamLockedW 让 SPS 少卖的电 × 售电价，记进 cum.beamUsd（不扣钱：sps.ts 已经少卖，见「送电」）。
 //   4. 一轮到期（replication.cycleDueToday）→ finishCycle（缺陷过 DEFECT_RUNAWAY 时传有效产出折扣）→ 产品按 split 分去向（见「产品」）→
 //      缺陷警报（'defectRunaway'）、条约（'spaceTreaty'，舰队第一轮结束时开一次）。
 //   5. metrics：发电（就地 + 内侧薄膜）、用电（K × BELT_POWER_W_PER_KG）、下一轮的送电系数 e（预览，按现在的 beamW 设置）。
@@ -30,7 +30,8 @@
 //   techEffect('filmWPerKg')。用电 = (K + pendingKg) × BELT_POWER_W_PER_KG（W-6：replicationEnergyPerKg ÷ 参考一轮 0.5 年 ≈ 32 W/kg，不随 T 变）。
 //   可用电 = 就地薄膜发电 + min(beamW, SPS 发电) × powerBeamEfficiencyAu（要 powerBeaming 标志）。e = clamp(可用 / 用电, BELT_POWER_FACTOR_MIN, 1)。
 //   一轮开始时锁定 e（引擎）和送电 beamLockedW（这里），中途改 beamW 下一轮才生效（坑 3）。可用电为 0 时不开轮（“断电”）；电少只让一轮变慢。
-//   送电的代价：sps.ts 照常卖电（不在 A5 的文件表里），这里按锁定的送电占 SPS 发电的比例 × 当天的售电额扣钱，近似“少卖的电”（报告给调度方）。
+//   送电的代价（M5 I5a，W-14）：sps.ts 先从 SPS 发电里扣掉锁定的送电再朝地球送、再卖，少卖的钱就是代价（不再另扣 'opex'）；
+//   这里只按 sps.spsSoldWFor 算少卖了多少（SPS 售电被需求上限弃掉的那部分电拿去送，不少卖），记进 cum.beamUsd 给界面看。
 //
 // 【产品】（设计 6.4、6.5）一轮结束：产品投入 productInputKg 按 split 分——fab / local / inner 按薄膜算（× FILM_YIELD）：芯片厂进度、就地薄膜、
 //   运往内侧（霍曼航程后进 filmInnerKg）；chips × CHIP_YIELD → chipsW（每 kg 按 START.engineering.computePayloadSpecificPower ×
@@ -57,7 +58,7 @@ import {
   DEFECT_RUNAWAY_SLOPE, FILM_YIELD, PHASE4_IMPORT_FREE_DAYS, PHASE4_SPACE_POWER_W, REPL_FIRST_CYCLE_MULT, REPL_YIELD, VERIFY_CYCLE_MULT,
 } from '../data/balance';
 import { START } from '../data/start2027';
-import { formatUsdZh, spendable, trySpend, trySpendExact } from './economy';
+import { formatUsdZh, spendable, trySpendExact } from './economy';
 import { logEvent, openDecision, type Decision, type DecisionDraft } from './events';
 import { lunarPlantsKgPerYear, playerSpacePowerW } from './lunar';
 import { ASTEROID_BELT_CENTER_AU, hohmannHalfPeriodDays, solarFluxWm2 } from './physics';
@@ -66,7 +67,7 @@ import {
   MAX_VERIFY, addPendingSeeds, clearDefects, scaleDefects, currentPosterior, cycleDueToday, cyclePredictiveInterval, finishCycle, fleetPublicView, initFleet,
   powerCycleMult, startCycle, type Fleet, type FleetPublicView, type VerifyLevel,
 } from './replication';
-import { SPS_PRICE_USD_PER_W_YEAR } from './sps';
+import { SPS_PRICE_USD_PER_W_YEAR, spsSoldWFor } from './sps';
 import { receiveBeltSeeds } from './swarm';
 import { techEffect, techUnlocked } from './tech';
 import type { ActionResult, BeltAction } from './actions';
@@ -618,12 +619,12 @@ export function stepBelt(s: GameState): void {
   const b = s.belt, f = b.fleet;
   refreshTug(s);
   if (b.seeds.length > 0 || b.vitamins.inTransit.length > 0 || b.filmInTransit.length > 0) arrivals(s);
-  // 送电的机会成本（锁定的送电占 SPS 发电的比例 × 当天的售电额）
+  // 送电少卖的 SPS 电（读数，不扣钱；W-14：sps.ts 从发电里扣掉锁定的送电）
   if (b.beamLockedW > 0) {
-    const sm = s.orbital.sps.metrics;
-    if (sm.generationW > 0 && sm.soldW > 0) {
-      const share = b.beamLockedW < sm.generationW ? b.beamLockedW / sm.generationW : 1;
-      b.cum.beamUsd += trySpend(s, 'spacex', (share * sm.soldW * SPS_PRICE_USD_PER_W_YEAR) / DAYS_PER_YEAR, 'opex');
+    const g = s.orbital.sps.metrics.generationW;
+    if (g > 0) {
+      const lost = spsSoldWFor(s, g) - spsSoldWFor(s, g > b.beamLockedW ? g - b.beamLockedW : 0);
+      if (lost > 0) b.cum.beamUsd += (lost * SPS_PRICE_USD_PER_W_YEAR) / DAYS_PER_YEAR;
     }
   }
   if (cycleDueToday(s, f)) finishBeltCycle(s);
@@ -867,6 +868,8 @@ export interface BeltPublicView {
   film: { localKg: number; innerKg: number; inTransitKg: number };
   fab: { unlocked: boolean; progressKg: number; targetKg: number; done: boolean; doneDay: number | null };
   chipsW: number;
+  /** 每 kg 芯片（芯片厂建成后的产品）的计算功率，W/kg（M5 I5a：默认策略按它控制芯片的增速）。 */
+  chipWPerKg: number;
   split: BeltSplit;
   mercurySeedsUnlocked: boolean;
   defect: { share: number; alarm: number; runaway: number; outputMult: number; alarmState: BeltDefectAlarm; quarantineLeft: number };
@@ -934,6 +937,7 @@ export function beltPublicView(s: Readonly<GameState>): BeltPublicView {
       doneDay: b.fab.done ? b.fab.doneDay : null,
     },
     chipsW: b.chipsW,
+    chipWPerKg: chipWPerKg(s as GameState),
     split: { ...b.split },
     mercurySeedsUnlocked: beltMercurySeedsAvailable(s),
     defect: {

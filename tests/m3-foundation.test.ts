@@ -114,12 +114,12 @@ describe('M3 地基：新切片与桩', () => {
 });
 
 describe('M3 地基：数据表', () => {
-  it('科技节点 id 唯一、前置存在、阶段四以后锁定、项目承载的节点不吃研究人力', () => {
+  it('科技节点 id 唯一、前置存在、一律不锁定、项目承载的节点不吃研究人力', () => {
     const ids = new Set<string>();
     for (const n of TECH_NODES) { expect(ids.has(n.id)).toBe(false); ids.add(n.id); }
     for (const n of TECH_NODES) {
       for (const p of n.prereqs) expect(ids.has(p), `${n.id} 的前置 ${p}`).toBe(true);
-      if (n.phase >= 4) expect(n.locked, n.id).toBe(true);   // M4-G：阶段三解锁（原为 phase >= 3）
+      expect(n.locked, n.id).toBe(false);   // M5 I5a（W-1）：阶段四至六解锁（M4-G 解锁阶段三；原为 phase >= 3 锁定）
       if (n.carrier.kind === 'project') expect(n.workPersonYears).toBe(0);
     }
   });

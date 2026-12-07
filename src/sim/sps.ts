@@ -33,6 +33,8 @@
 //   SPS_WORLD_AI_SHARE_MAX，价 = START 每瓦年电费 × SPS_POWER_PRICE_FACTOR。收入记 SpaceX 的 'otherRevenue'（收入线表在 economy、
 //   界面的 FLOW_LABELS 在 selectors.ts 是穷举的，加新线要改界面文件，不在本包范围），读数 metrics.revenueUsdPerYear 单列。
 //   用不掉也卖不掉的弃掉（curtailedW），所以送到地面 deliveredW = 自用 + 售出。
+//   （M5 I5a，W-14）阶段四起小行星带一轮开始时锁定的送电 belt.beamLockedW 从发电里先扣掉（那部分电送去 2.7 AU，不再朝地球送、不再卖），
+//   波束按扣过的发电算；阶段 < 4 锁定的送电恒为 0，逐位不变。送电少卖的钱不另扣（小行星带只把它记进 belt.cum.beamUsd 作读数，spsSoldWFor）。
 // - 整流天线：项目模板 rectenna（size = 直流输出 W），完工当天 rectennaW += size。
 // - 读数 metrics：每天在 stepOrbital 末尾重算（stepSpsPower），不分配内存。
 
@@ -361,15 +363,16 @@ export function stepSpsPower(s: GameState): void {
     if (it.spec.sps === true) { dw += it.count * it.spec.powerW; dk += it.count * it.spec.massKg; }
   }
   m.kitsInTransitW = tw; m.kitsInTransitKg = tk; m.kitsInDepotW = dw; m.kitsInDepotKg = dk;
-  // 送电：波束 → 整流天线（封顶）→ 并网；先自用，再售出，其余弃掉
-  const beam = gen * SPS_GEO_ECLIPSE_AVAILABILITY * SPS_ETA_SPACE;
+  // 送电：波束 → 整流天线（封顶）→ 并网；先自用，再售出，其余弃掉。M5 I5a（W-14）：先扣掉锁定给小行星带的送电
+  const lock = s.belt.beamLockedW;
+  const earthGen = lock > 0 ? (gen > lock ? gen - lock : 0) : gen;
+  const beam = earthGen * SPS_GEO_ECLIPSE_AVAILABILITY * SPS_ETA_SPACE;
   const raw = beam * SPS_ETA_GROUND;
   const dc = raw < sp.rectennaW ? raw : sp.rectennaW;
   const potential = dc * SPS_ETA_GRID;
   const extra = s.ground.metrics.effectiveW - START.spacex.computePower.value;
   const self = extra > 0 ? (potential < extra ? potential : extra) : 0;
-  const capW = s.markets.snapshot.aiPowerGW * W_PER_GW * SPS_WORLD_AI_SHARE_MAX;   // M4-M：全球 AI 用电读季度市场快照
-  const cap = capW > 0 ? capW : 0;
+  const cap = spsDemandCapW(s);
   const rest = potential - self;
   const sold = rest < cap ? rest : cap;
   m.beamW = beam;
@@ -382,6 +385,27 @@ export function stepSpsPower(s: GameState): void {
   m.priceUsdPerWYear = SPS_PRICE_USD_PER_W_YEAR;
   m.revenueUsdPerYear = sold * SPS_PRICE_USD_PER_W_YEAR;
   if (sold > 0) earn(s, 'spacex', m.revenueUsdPerYear / DAYS_PER_YEAR, 'otherRevenue');
+}
+
+/** 卖给世界 AI 机房的上限，W（全球 AI 用电读季度市场快照 × SPS_WORLD_AI_SHARE_MAX；M4-M）。 */
+function spsDemandCapW(s: Readonly<GameState>): number {
+  const capW = s.markets.snapshot.aiPowerGW * W_PER_GW * SPS_WORLD_AI_SHARE_MAX;
+  return capW > 0 ? capW : 0;
+}
+
+/**
+ * （M5 I5a，W-14）SPS 发电为 genW 时能卖出的功率，W（与 stepSpsPower 同一套式子：波束 → 整流天线封顶 → 并网 → 先自用、再售出到需求上限）。
+ * 小行星带用它算“锁定的送电少卖了多少电”（belt.cum.beamUsd 的读数，不扣钱）。纯查询，不分配内存。
+ */
+export function spsSoldWFor(s: Readonly<GameState>, genW: number): number {
+  if (!(genW > 0)) return 0;
+  const raw = genW * SPS_GEO_ECLIPSE_AVAILABILITY * SPS_ETA_SPACE * SPS_ETA_GROUND;
+  const dc = raw < s.orbital.sps.rectennaW ? raw : s.orbital.sps.rectennaW;
+  const potential = dc * SPS_ETA_GRID;
+  const extra = s.ground.metrics.effectiveW - START.spacex.computePower.value;
+  const self = extra > 0 ? (potential < extra ? potential : extra) : 0;
+  const cap = spsDemandCapW(s), rest = potential - self;
+  return rest < cap ? rest : cap;
 }
 
 // ============================================================================

@@ -13,6 +13,7 @@ import {
   BASE_DAYS_PER_MINUTE, DAYS_PER_WEEK, DAYS_PER_YEAR, DEFECT_BASE, FINAL_COMPUTE_W, FINAL_KARDASHEV, OFFLINE_MAX_BASE_MINUTES, OFFLINE_MAX_DAYS,
   PACE_SCALE_MAX, PACE_SCALE_MIN, PHASE_SPEED_FACTOR, REPL_CYCLE_LOG_SD, REPL_FIRST_CYCLE_MULT, REPL_OBS_CAP, REPL_POSTERIOR_T_MAX_YEARS,
   REPL_POSTERIOR_T_MIN_YEARS, REPL_YIELD, SYMBIOSIS_WINDOW_WEEKS, VERIFY_CYCLE_MULT, VERIFY_DEFECT_MULT, DEEPSPACE_CYCLE_MULT_BY_AUTONOMY,
+  TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL,
 } from '../src/data/balance';
 import { PRIORS, type WorldParams } from '../src/data/priors';
 import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES } from '../src/data/tech';
@@ -777,7 +778,7 @@ describe('M5 地基：科技树的挪位与新节点（第 20 节）', () => {
       ['hotChips', 6, ['reversibleCompute'], []],
     ];
     for (const [id, phase, prereqs, unlocks] of want) {
-      expect([n(id).phase, [...n(id).prereqs], [...n(id).unlocks], n(id).locked], id).toEqual([phase, prereqs, unlocks, true]);
+      expect([n(id).phase, [...n(id).prereqs], [...n(id).unlocks], n(id).locked], id).toEqual([phase, prereqs, unlocks, false]);   // M5 I5a（W-1）解锁
     }
     const keyOf = (id: string): string[] => n(id).effects.map((e) => e.key);
     expect(keyOf('swarmAssembly')).toEqual(['swarmCoordination']);
@@ -797,7 +798,7 @@ describe('M5 地基：科技树的挪位与新节点（第 20 节）', () => {
     const late = TECH_NODES.filter((x) => x.phase >= 4).map((x) => x.id);
     const c = techCacheFor(late, {});
     for (const k of ['swarmCoordination', 'replicationDefect', 'mercuryHeat', 'filmWPerKg', 'landauerEfficiency'] as const) expect(c.effects[k], k).toBe(M5_DESIGN_EFFECTS[k] ?? 1);
-    expect(c.effects.grokDiffusion).toBe(1);
+    expect(c.effects.grokDiffusion).toBe(TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL);   // M5 I5a 填了设计值 ×1.5
     expect(c.bonuses.chipTempGainK).toBe(100);
     for (const f of ['beltSeeds', 'powerBeaming', 'mercuryMining', 'microFab'] as const) expect(c.flags[f], f).toBe(true);
     const s = createInitialState(1);

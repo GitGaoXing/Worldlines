@@ -253,9 +253,10 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   // 工期，按大型地面电力工程取一年）；第一座按 mature 拖期，之后 routine。钱记地面投资线（地面电力设施，与自建电源同一条）。
   rectenna: { label: '整流天线', slip: 'mature', costLine: 'groundCapex', plannedDays: 365, costUsd: null, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
   // M5-A（W-3）：小行星带拖船。size = 运力 kg/年（地月空间 → 2.7 AU，种子与配套共用；快速航线每 kg 占 BELT_FAST_COST_MULT 倍）。
-  // 阶段三起就能立项（阶段三末预发种子要它）；单价 20 美元 /（kg/年，拖船用月面物料造，照月壤产线的单价）、计划工期 180 天是占位
-  // （没有现实锚点），I5 定标；数字写在这里，因为这张表在「M5-A」小节之前求值。完工效果在 belt.ts（已完工的 beltTug 规模之和 = belt.tugKgPerYear）。
-  beltTug: { label: '小行星带拖船', slip: 'mature', costLine: 'projects', plannedDays: 180, costUsd: null, costPerSize: 20, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  // 阶段三起就能立项（阶段三末预发种子要它）；单价与计划工期是占位（没有现实锚点），M5 I5a 定标：单价 20 → 5 美元 /（kg/年）、
+  // 工期 180 → 120 天（拖船项目的用时与规模无关，日花费 = 总价 ÷ 工期，人手需求按日花费算；原值下阶段四开头一艘 1e12 kg/年的拖船
+  // 要 3 年多、2×10¹³ 美元，人手卡死，阶段四到 55 分钟以上）；数字写在这里，因为这张表在「M5-A」小节之前求值。完工效果在 belt.ts（已完工的 beltTug 规模之和 = belt.tugKgPerYear）。
+  beltTug: { label: '小行星带拖船', slip: 'mature', costLine: 'projects', plannedDays: 120, costUsd: null, costPerSize: 5, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
 };
 
 /**
@@ -1691,9 +1692,12 @@ export const POLICY_RUSH_RAISE_RATIO = 1.0;
 /**
  * 普通研究节点（不可重复、研究承载）的工作量倍数，下标 = 节点所属阶段（0 不用）：节点的实际工作量 = workPersonYears × 它（sim/tech.techNodeWork）。
  * 阶段一 ×2：阶段一卡在复飞、加注、在轨功率三项物理门槛上，研究不在关键路径上，×2 只把树做完的日子从阶段一的约 55% 挪到约 65%；
- * 阶段二 ×10、阶段三 ×1000：设计实测节奏不变（再加到 [2, 30, 3×10⁴] 抽样 1 的阶段三就出判据）。阶段四以后先填 1（M5 定）。设定值。
+ * 阶段二 ×10、阶段三 ×1000：设计实测节奏不变（再加到 [2, 30, 3×10⁴] 抽样 1 的阶段三就出判据）。
+ * 阶段四至六 ×10（M5 I5a，W-1）：进阶段四时的研究速度跨近 5 个量级（参考线 2.9×10¹¹–6.8×10¹¹，抽样线最慢 1.2×10⁷ 有效人年/年），
+ * 按快线定标的倍数会让慢线卡在科技上（×10⁵ 时慢线一个节点要几百年）。×10 时最慢的线一个 XXL 节点约 18 天，阶段四的三个关键节点
+ * （自复制、送电、微型 Terafab）在拖船建成之前就做完：研究不在阶段四至六的关键路径上，可重复节点照旧吸收多余的研究量。设定值。
  */
-export const TECH_PHASE_WORK_MULT: readonly number[] = [1, 2, 10, 1000, 1, 1, 1];
+export const TECH_PHASE_WORK_MULT: readonly number[] = [1, 2, 10, 1000, 10, 10, 10];
 /**
  * 向物理极限收敛的可重复节点（data/tech.ts 里带 approach 的节点）第一级的工作量相对 workPersonYears（都取 TECH_WORK_PY.M）的倍数，
  * 下标 = 解锁阶段：≈ 参考线进这个阶段时的研究速度 × 0.25 年 ÷ TECH_WORK_PY.M（阶段二入口约 1.7×10⁶、阶段三入口约 1.2×10¹⁰ 有效人年/年）。
@@ -1892,8 +1896,12 @@ export const BELT_SEED_FILM_SHARE = 0.1;
  * 再乘 (1 − 芯片厂进度)，芯片厂建成后为 0。
  */
 export const BELT_VITAMIN_SHARE_MATURE = 1e-3;
-/** 薄膜（就地、运回内侧、芯片厂构件）的产出率，kg 产品 / kg 产品投入（设计 6.4：薄膜比工厂简单得多）。设定值，I5 定标。 */
-export const FILM_YIELD = 10;
+/**
+ * 薄膜（就地、运回内侧、芯片厂构件）的产出率，kg 产品 / kg 产品投入（设计 6.4：薄膜比工厂简单得多）。设定值，M5 I5a 定标 10 → 20：
+ * 阶段四门槛薄膜与就地供电都按它算，10 时参考线阶段四 45 分钟以上（就地供电只够复制份额 ≈ 0.85）；它不影响阶段五（水星种子随小行星带规模），
+ * 阶段六的计算层材料也用它（更快）。
+ */
+export const FILM_YIELD = 20;
 /** 芯片的产出率，kg 芯片 / kg 产品投入（要芯片厂建成；每 kg 的计算功率按 START.engineering.computePayloadSpecificPower）。设定值。 */
 export const CHIP_YIELD = 1;
 /** 微型 Terafab 网络建成要投入的产品质量（按薄膜算），kg（设计 6.5：一个分布式芯片厂网络的质量量级）。设定值，I5 定标。 */
@@ -2086,3 +2094,56 @@ export const POLICY_FRONTIER_STREAK_Q = 4;
 export const POLICY_GROK_TRAIN_FLOOR_MAX = 0.9;
 /** 阶段二起（与 POLICY_P2_* 同一个口径）的 Terafab 模块按人手缩规模：立完以后在建项目要的人手不超过现有人手的这个倍数（policy.terafabModules）。设定值。 */
 export const POLICY_P2_TERAFAB_LABOUR_MAX = 1;
+
+// ---- M5-I5a：阶段四至六跑通与节奏（科技解锁、深空算力、送电扣减、阶段四至六的默认策略；包 I5a）----
+// 设计第 6–9、15 节；拍板 W-1、W-2、W-14、W-17、W-18。默认策略的常数都是游戏性设定值（“合理的普通玩家”的做法），不是现实数据。
+
+/** recursiveImprovement（阶段五）的 grokDiffusion 倍数：落后时追前沿更快（设计第 20 节 ×1.5，原占位 1）。设定值。 */
+export const TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL = 1.5;
+
+// 默认策略（policy.ts「M5 I5a」一节；只读公开量，不读 T 与世界线参数）。全部设定值。
+/** 小行星带的种子规模，kg（设计 15.2 的入口：1e10 kg；设计 9.3 第 4 条的敏感性就是对它测）。 */
+export const POLICY_BELT_SEED_KG = 1e10;
+/** 种子与第一轮配套走的航线（快速航线 300 天，占拖船 BELT_FAST_COST_MULT 倍；霍曼要 458 天）。 */
+export const POLICY_BELT_SEED_ROUTE = 'fast' as const;
+/** 拖船规模 = 种子 × 航线的拖船倍数 × 364 ÷ 它：种子在它天内装完（拖船只在阶段四开头用一次，之后只运少量配套）。 */
+export const POLICY_BELT_TUG_LOAD_DAYS = 91;
+/** 一批种子最多花掉 SpaceX 能花的经营现金的多少（钱不够时先发一部分，下一次询问再发）。 */
+export const POLICY_BELT_SEED_CASH_SHARE = 0.5;
+/**
+ * 生长期的复制份额：产品里的就地薄膜正好够下一轮的用电——(1 − s) × FILM_YIELD × 就地每 kg 发电 ≥ (1 + s) × 每 kg 用电，
+ * FILM_YIELD = 20、46.7 W/kg、31.8 W/kg 时 s ≤ 0.93；取 0.9 留一点余量（产品还要分给芯片厂与门槛薄膜），再高就要一直靠内侧送电。
+ */
+export const POLICY_BELT_GROW_SHARE = 0.9;
+/** 第一轮配套（跟种子一起走同一条航线）按要用的量乘它下单。 */
+export const POLICY_BELT_VITAMIN_MARGIN = 1.2;
+/** 送电最多占 SPS 发电的份额（其余照常卖给地球）。 */
+export const POLICY_BELT_BEAM_MAX_SHARE = 0.5;
+/** 产品去向、送电的份额变化小于它时不改（免得每周发一次设置）。 */
+export const POLICY_DEEPSPACE_SPLIT_HYSTERESIS = 0.02;
+/** 收产品（阶段四的薄膜、阶段五的采集面、阶段六的计算层）按门槛缺口乘它算要多少。 */
+export const POLICY_DEEPSPACE_HARVEST_MARGIN = 1.1;
+/** 深空作业的委托档（2 = 常规自主：一轮 ×1.1、协调 0.8；3 档的光延迟看不住下限 0.6，单这一项就把风险均衡值推到事故线附近）。 */
+export const POLICY_DEEPSPACE_AUTONOMY = 2;
+/** 风险投影（设计补充 3.6）：风险照现在的均衡值走、不到这么多周就到事故线时，先把安全研究加一档，加满了再给深空降一档。 */
+export const POLICY_RISK_PROJECTION_WEEKS = 26;
+/**
+ * 水星舰队：公开的缺陷份额到这两条线时验证档升到 1、2（水星没有清除缺陷的决策，验证档是唯一的手段）。水星的 d 只少产品、不拖慢复制，
+ * 验证一档每轮慢 10%，所以到警戒线 0.15 才验证（参考线上 d 到阶段六末约 0.13，通常只在接受观察员时才升档）。
+ */
+export const POLICY_MERCURY_VERIFY_D: readonly number[] = [0.15, 0.3];
+/** 阶段五起水星舰队还是空的、小行星带也没有舰队时，从内侧现造的种子，kg（每 kg MERCURY_SEED_USD_PER_KG 美元）。 */
+export const POLICY_MERCURY_INNER_SEED_KG = 1e10;
+/**
+ * 小行星带的芯片：每轮新增的芯片算力最多是现有可卖算力（compute.sellableW）的这么多倍。芯片厂一建成，小行星带一轮的产品够把算力抬两个量级，
+ * 对齐风险的均衡值一下子越过事故线（设计补充 3.6 的投影来不及反应，参考线每局多两次事故、深空停一年）；每轮至多翻一番时风险是渐进的。
+ */
+export const POLICY_BELT_CHIP_RAMP = 1;
+/**
+ * 阶段六水星舰队的复制份额（产品全进计算层，边长边收）：计算层一建成就有算力给训练与研究（BRAIN_OPS_SHARE），舰队回收的材料够补齐
+ * 第 1 层时整体回收。全复制、最后一次回收最快，但阶段六只剩 13–18 分钟（hotChips 把第 1 层的质量减到 400 K 时的 0.4 倍）；
+ * 0.5 时参考线 21–26 分钟、0.3 时 29–32 分钟（设计 15.2 的目标 20–30 分钟）。节奏设定值。
+ */
+export const POLICY_BRAIN_GROW_SHARE = 0.5;
+/** 阶段四至六的“纯等倍增”（bottleneck.deepSpaceBottleneck 的 'replication'）：这一轮的已知修正不超过它且没有停摆（设计 9.2 的值）。 */
+export const DEEPSPACE_PURE_WAIT_MULT = 1.05;

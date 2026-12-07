@@ -20,6 +20,12 @@
 // soldFlops = 0，与 M3 逐位相同。简化：回传占的那份 Starlink 容量不从用户侧扣（companies 的用户上限照旧按全网容量）。
 // 默认策略的 computeAlloc 规则读的三项边际价值也在这里（spotUsdPerFlopsYear、serveUsdPerFlopsYear、trainShadowUsdPerFlopsYear）。
 //
+// 【深空算力（M5 I5a，W-2，设计 8.4、16）】阶段四起 brain.deepSpaceComputeW（小行星带芯片 + 戴森群计算环 + 计算层给经营的那份）进总有效功率，
+// 和地面、在轨的算力一起按合同租约 → alloc 三分。每瓦算力按当代芯片能效 chips.flopsPerJ 折（就地按当代设计造，自行决定）。
+// 深空算力有自己的激光链路，不占 Starlink 回传：可卖功率 = 地面 + 深空 + 在轨 × sellableFlops / flops，卖出的先算地面、再算深空、
+// 最后才是在轨（soldFlops 只记在轨的那部分）。世界层只加深空算力里出租（合同 + 现货）的份额（Q-4；brain.deepSpaceLeasedFlops 按比例算）。
+// 阶段 < 4 深空算力恒为 0，x + 0 逐位不变。
+//
 // 【租约】两份旧租约是固定合同（功率、月租、到期日），单价约 51 美元/W/年，远高于现货。每天按 usdPerMonth × 12 / 364 ×
 // 实际交付比例记 earn(spacex, 'lease')。
 // - 算力掉到合同功率以下时（总有效功率 < 合同合计）：所有租约按同一比例少交付、少收租金（交付比例 = 实际 / 合同），
@@ -53,6 +59,7 @@ import { isWinter, logEvent } from './events';
 import { uniform } from './random';
 import { stepMarketSnapshot } from './markets';
 import { releasedBehindOOM } from './research';
+import { deepSpaceComputeW, deepSpaceFlops } from './brain';
 import type { ActionResult, ComputeAction } from './actions';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
@@ -215,7 +222,7 @@ export function servePriceFactor(s: GameState): number {
 export function sellableW(s: GameState): number {
   if (s.phase.current < 2) return Infinity;
   const g = s.ground.metrics, o = s.orbital.metrics;
-  return g.effectiveW + (o.sellableFlops < o.flops ? o.effectiveW * (o.sellableFlops / o.flops) : o.effectiveW);
+  return g.effectiveW + (o.sellableFlops < o.flops ? o.effectiveW * (o.sellableFlops / o.flops) : o.effectiveW) + deepSpaceComputeW(s);
 }
 
 /** （M4-F）现货出租每 FLOP/s 的年收入，美元/(FLOP/s)/年 = 现货单价（含老芯片折价）÷ 机群平均每瓦算力；没有算力时 0。 */
@@ -296,7 +303,7 @@ export function splitCompute(
   if (s.phase.current >= 2) {
     const g = s.ground.metrics, o = s.orbital.metrics;
     if (o.sellableFlops < o.flops) {
-      let over = leased + spotW + serveW - (g.effectiveW + o.effectiveW * (o.sellableFlops / o.flops));
+      let over = leased + spotW + serveW - (g.effectiveW + o.effectiveW * (o.sellableFlops / o.flops) + deepSpaceComputeW(s));
       if (over > 0) {
         limited = true;
         const cutServe = over < serveW ? over : serveW; serveW -= cutServe; over -= cutServe;
@@ -318,14 +325,16 @@ export function splitCompute(
  */
 export function summarizeCompute(s: GameState): void {
   const c = s.compute, m = c.metrics;
-  const totalW = s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW;
-  const totalFlops = s.ground.metrics.flops + s.orbital.metrics.flops;
+  const deepW = deepSpaceComputeW(s);
+  let totalW = s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW;
+  let totalFlops = s.ground.metrics.flops + s.orbital.metrics.flops;
+  if (deepW > 0) { totalW += deepW; totalFlops += deepSpaceFlops(s, deepW); }   // M5 I5a（W-2）：阶段 < 4 不进这一支，逐位不变
   const cap = spotCapW(s);
   const sp = splitCompute(s, totalW, activeLeasedW(c), c.alloc, cap, SUMMARY_SPLIT);
   let soldFlops = 0;
   if (s.phase.current >= 2) {
     const g = s.ground.metrics, o = s.orbital.metrics;
-    const orbSoldW = sp.leasedW + sp.spotW + sp.serveW - g.effectiveW; // 地面先卖
+    const orbSoldW = sp.leasedW + sp.spotW + sp.serveW - g.effectiveW - deepW; // 地面先卖，再卖深空（不占回传）
     if (orbSoldW > 0 && o.effectiveW > 0) {
       const f = orbSoldW * (o.flops / o.effectiveW);
       soldFlops = f < o.sellableFlops ? f : o.sellableFlops;

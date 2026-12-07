@@ -19,6 +19,7 @@ import {
   PHASE3_SPACE_POWER_W,
   LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS, LUNAR_PLANT_W_PER_KG_PER_YEAR, LUNAR_VITAMIN_KG_PER_KG_YEAR, OPTIMUS_LINE_START_SHARE,
   PHASE2_OPTIMUS_PER_YEAR, PHASE2_ORBITAL_COMPUTE_W, ROB_EARLY_LEAD_DAYS, UNIT_RAMP_FACTOR_PER_YEAR,
+  DEEPSPACE_PURE_WAIT_MULT, SWARM_COLLISION_ALERT,
 } from '../data/balance';
 import { starshipFlightRate, starshipFlightsPerYearCap } from './launch';
 import {
@@ -34,6 +35,9 @@ import { GROUP_CONSTRAINTS, GROUP_CONSTRAINT_LABELS, type GroupConstraint, type 
 import { specBinding, specEffectiveW, satSpec, currentSatTech } from './orbital';
 import { bindingConstraint, type Constraint } from './physics';
 import type { GameState } from './state';
+import { beltPublicView } from './belt';
+import { swarmPublicView } from './swarm';
+import type { FleetPublicView } from './replication';
 
 /** 供给为 0 而需求为正时的利用率（“卡死”），用有限的大数以免 Infinity 进入数据。 */
 export const UTILIZATION_STUCK = 1e9;
@@ -583,4 +587,62 @@ export function analyzeBottleneck(s: GameState): BottleneckAnalysis {
     group: { binding, label: GROUP_CONSTRAINT_LABELS[binding], isBinding, readings: sorted, waiting },
     satellite: sat,
   };
+}
+
+// ============================================================================
+// M5 I5a：阶段四至六的瓶颈（设计 9.2；只读公开视图）
+// ============================================================================
+
+/**
+ * 阶段四至六的瓶颈种类（设计 9.2）。阶段四看小行星带舰队，阶段五、六看水星舰队：
+ *   'transit' 在途（拖船、种子还在路上；门槛薄膜在运回内侧的路上；新址第一轮要先铺开）；'power' 缺电（停摆或这一轮的电力修正最大）；
+ *   'vitamins' 缺配套停摆；'fab' 芯片厂与自给（阶段四的太空功率已够、门槛在等芯片厂建成或连续不进口的天数）；
+ *   'coordination' 协调（深空自主档与验证档的修正最大、停投重排、碰撞损失过警戒线）；'heat' 散热（M_heat）；'matter' 物质（水星枯竭倍数）；
+ *   'replication' 纯等倍增：这一轮的已知修正 ≤ DEEPSPACE_PURE_WAIT_MULT 且没有停摆——真的在等 T。
+ */
+export const DEEP_SPACE_CONSTRAINTS = ['transit', 'power', 'vitamins', 'fab', 'coordination', 'heat', 'matter', 'replication'] as const;
+export type DeepSpaceConstraint = (typeof DEEP_SPACE_CONSTRAINTS)[number];
+export const DEEP_SPACE_CONSTRAINT_LABELS: Readonly<Record<DeepSpaceConstraint, string>> = {
+  transit: '在途', power: '电', vitamins: '配套', fab: '芯片厂', coordination: '协调', heat: '散热', matter: '物质', replication: '复制',
+};
+
+/** 进行中这一轮按已知修正的哪一项最大归类（自主档 × 验证档合成“协调”；新址记“在途”）；修正都很小时是纯等倍增。 */
+function cycleConstraint(c: NonNullable<FleetPublicView['cycle']>): DeepSpaceConstraint {
+  if (c.knownMult <= DEEPSPACE_PURE_WAIT_MULT) return 'replication';
+  const p = c.parts;
+  const cands: [DeepSpaceConstraint, number][] = [
+    ['coordination', p.autonomy * p.verify], ['power', p.power], ['heat', p.heat], ['matter', p.matter], ['transit', p.site],
+  ];
+  let best = cands[0];
+  for (const x of cands) if (x[1] > best[1]) best = x;
+  return best[0];
+}
+
+/** 阶段四至六今天的瓶颈（阶段一至三返回 null）。 */
+export function deepSpaceBottleneck(s: GameState): DeepSpaceConstraint | null {
+  const phase = s.phase.current;
+  if (phase < 4) return null;
+  if (phase === 4) {
+    const bv = beltPublicView(s);
+    if (bv.wait === 'vitamins') return 'vitamins';
+    if (bv.wait === 'power') return 'power';
+    const f = bv.fleet, th = bv.threshold;
+    if (!(f.fleetKg > 0) && f.cycle === null) return 'transit';
+    if (th.spacePowerW >= th.spacePowerTargetW) return 'fab';
+    if (th.spacePowerW + bv.film.inTransitKg * bv.power.filmWPerKgInner >= th.spacePowerTargetW) return 'transit';
+    return f.cycle !== null ? cycleConstraint(f.cycle) : 'replication';
+  }
+  const sv = swarmPublicView(s);
+  if (sv.wait === 'reorder') return 'coordination';
+  if (sv.wait === 'matter') return 'matter';
+  const f = sv.fleet;
+  if (f.cycle === null) return f.fleetKg + f.pendingKg > 0 ? 'replication' : 'transit';
+  if (phase === 5 && sv.collisionLossPerYear >= SWARM_COLLISION_ALERT) return 'coordination';
+  if (phase === 6 && f.cycle.knownMult > DEEPSPACE_PURE_WAIT_MULT) {
+    // 设计 9.2 的阶段六：芯片厂规模（计算层材料要舰队的产品来造）→ 物质（水星可采上限）→ 散热；监督与验证档的开销算在“芯片厂规模”里
+    if (sv.matterMult > DEEPSPACE_PURE_WAIT_MULT && sv.matterMult >= sv.heatMult) return 'matter';
+    if (sv.heatMult > DEEPSPACE_PURE_WAIT_MULT) return 'heat';
+    return 'fab';
+  }
+  return cycleConstraint(f.cycle);
 }

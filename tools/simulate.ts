@@ -5,6 +5,11 @@
 //   --line      世界线：reference（先验中位数，默认；种子只影响游戏层的随机）或 sampled（按种子抽一条世界线）。
 //   --to-phase  跑到进入这个阶段为止（4 = 走完阶段一到三，默认；3 = 走完阶段一、二）；到上限年数还没到就记“未到达”。
 //               默认 25 年够阶段三：参考线阶段一、二合计约 10 年，阶段三 ±25% 的上沿约 9.4 年。
+//               7 = 跑到结局（M5 I5a：遇到 'ended' 停下；阶段六由终局门槛走完；默认上限改成 120 年，抽样线慢 T 的世界要 70 年以上）。阶段四至六的分钟按
+//               paceScale 逐日积分（pacing.minutesForDays 的第三个参数），目标区间按目标中点 ±25%（任务书：四 30–40、五 40–50、六 20–30）。
+//               跑过阶段四时另打印阶段四至六的逐种子表（分钟、游戏年、轮数、事故、纯等倍增占比、结局）、抽样线的总用时分布与
+//               阶段四至六的量级（入口、中段、出口，对照设计 15.2）。
+//   --belt-seed-mult  小行星带种子规模乘它（policy.withPolicyKnobs；设计 9.3 第 4 条的种子规模敏感性，只报告）。
 //   --csv       每个种子每 --every 天一行：seed, date, day, phase, kardashev, compute_w, compute_flops, bottleneck, phase_days
 //               （phase_days = 进入当前阶段以来的天数）。
 //   --yearly    打印这个种子的逐年摘要（默认第一个种子）。
@@ -19,18 +24,22 @@
 
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE } from '../src/data/balance';
+import { BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, PACING_TARGET_MINUTES, PACING_TOLERANCE, POLICY_BELT_SEED_KG } from '../src/data/balance';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { advance, type StepContext } from '../src/sim/tick';
-import { defaultPolicy, type Policy } from '../src/sim/policy';
+import { defaultPolicy, withPolicyKnobs, type Policy } from '../src/sim/policy';
 import { isoGameDate } from '../src/sim/calendar';
-import { analyzeBottleneck, PHASE_WAIT_LABELS } from '../src/sim/bottleneck';
+import {
+  analyzeBottleneck, deepSpaceBottleneck, DEEP_SPACE_CONSTRAINTS, DEEP_SPACE_CONSTRAINT_LABELS, PHASE_WAIT_LABELS, type DeepSpaceConstraint,
+} from '../src/sim/bottleneck';
 import { playerComputeFlops, playerComputeW, playerKardashev, totalCash } from '../src/sim/derived';
 import { ocfPerYear } from '../src/sim/economy';
 import { gapOOM } from '../src/sim/research';
 import { GROUP_CONSTRAINTS, type GroupConstraint } from '../src/sim/ids';
 import { daysPerMinute, minutesForDays } from '../src/sim/pacing';
-import { phaseDurationDays, phaseName, phaseThresholds, type ThresholdItem } from '../src/sim/phases';
+import { MAX_PHASE, phaseDurationDays, phaseName, phaseThresholds, type ThresholdItem } from '../src/sim/phases';
+import { beltPublicView } from '../src/sim/belt';
+import { swarmPublicView } from '../src/sim/swarm';
 import { starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap } from '../src/sim/launch';
 import { purchaseCapacityWPerYear, terafabOutputWPerYear } from '../src/sim/chips';
 import {
@@ -38,8 +47,12 @@ import {
 } from '../src/sim/lunar';
 import { optimusStockTotal } from '../src/sim/optimus';
 
-export type BottleneckKey = GroupConstraint | 'none';
-export const BOTTLENECK_KEYS: readonly BottleneckKey[] = [...GROUP_CONSTRAINTS, 'none'];
+/** 瓶颈类型：阶段一至三是集团约束，阶段四至六是深空瓶颈（M5 I5a；'power' 两边共用）；都不卡记 'none'。 */
+export type BottleneckKey = GroupConstraint | DeepSpaceConstraint | 'none';
+const DEEP_ONLY = DEEP_SPACE_CONSTRAINTS.filter((k) => !(GROUP_CONSTRAINTS as readonly string[]).includes(k));
+export const BOTTLENECK_KEYS: readonly BottleneckKey[] = [...GROUP_CONSTRAINTS, ...DEEP_ONLY, 'none'];
+/** 阶段四起（深空）的分钟按 paceScale 逐日积分、瓶颈按 deepSpaceBottleneck 读。 */
+const LATE_PHASE = 4;
 
 export interface YearRow {
   year: number;
@@ -153,6 +166,73 @@ export interface PhasesRun {
   final: GameState;
   /** 阶段三的量级快照（M4-I-b；非 lean 且 toPhase ≥ 4 时记）：进入阶段三那天、之后每 MAG_EVERY_DAYS 天、进入阶段四那天。 */
   p3: MagSnap[];
+  /** 阶段四至六的快照（M5 I5a；非 lean 且 toPhase ≥ 5 时记）：进入阶段四起每 LATE_MAG_EVERY_DAYS 天、每次换阶段、停下的那天。 */
+  late: LateSnap[];
+  /** 阶段四起各阶段已经走的现实分钟（按 paceScale 逐日积分；没走完的阶段也有，结局与总用时用）。 */
+  lateMinutes: Record<number, number>;
+}
+
+/** 阶段四至六快照的间隔，游戏日。 */
+const LATE_MAG_EVERY_DAYS = 91;
+
+/** 阶段四至六的一个时点（设计 15.2 的量级记录；都是公开读数）。 */
+export interface LateSnap {
+  day: number;
+  phase: number;
+  paceScale: number;
+  cashUsd: number;
+  gapOOM: number;
+  /** 阶段四门槛的太空功率，W；小行星带发电，W。 */
+  spacePowerW: number;
+  beltGenW: number;
+  /** 小行星带：舰队（含待并入）kg、轮数、缺陷份额、累计种子与配套 kg、芯片厂、薄膜（内侧、在途、就地）kg、芯片 W。 */
+  beltKg: number;
+  beltCycles: number;
+  beltDefect: number;
+  seedsKg: number;
+  vitaminsKg: number;
+  fabDone: boolean;
+  filmInnerKg: number;
+  filmTransitKg: number;
+  filmLocalKg: number;
+  chipsW: number;
+  /** 水星：舰队（含待并入）kg、在途种子 kg、轮数、缺陷份额、截获 W、截获份额、采集面 kg、已采份额。 */
+  mercKg: number;
+  mercSeedsKg: number;
+  mercCycles: number;
+  mercDefect: number;
+  capturedW: number;
+  coverage: number;
+  collectorKg: number;
+  minedShare: number;
+  /** 计算层：质量 kg、第 1 层温度 K、经过计算层的功率 W。 */
+  layersKg: number;
+  layerTempK: number;
+  computeW: number;
+  incidents: number;
+}
+
+function lateSnapshot(s: GameState): LateSnap {
+  const bv = beltPublicView(s), sv = swarmPublicView(s), b = s.brain;
+  let layersKg = 0;
+  for (const l of b.layers) layersKg += l.massKg;
+  return {
+    day: s.day, phase: s.phase.current, paceScale: s.replication.paceScale, cashUsd: totalCash(s), gapOOM: gapOOM(s),
+    spacePowerW: bv.threshold.spacePowerW, beltGenW: bv.power.generationW,
+    beltKg: bv.fleet.fleetKg + bv.fleet.pendingKg, beltCycles: bv.fleet.cyclesDone, beltDefect: bv.fleet.defectShare,
+    seedsKg: bv.cum.seedsKg, vitaminsKg: bv.cum.vitaminsOrderedKg, fabDone: bv.fab.done,
+    filmInnerKg: bv.film.innerKg, filmTransitKg: bv.film.inTransitKg, filmLocalKg: bv.film.localKg, chipsW: bv.chipsW,
+    mercKg: sv.fleet.fleetKg + sv.fleet.pendingKg, mercSeedsKg: sv.seedsInTransitKg, mercCycles: sv.fleet.cyclesDone, mercDefect: sv.fleet.defectShare,
+    capturedW: sv.capturedW, coverage: sv.coverage, collectorKg: sv.collectorKg, minedShare: sv.minedShareOfMercury,
+    layersKg, layerTempK: b.layers.length > 0 ? b.layers[0].tempK : 0, computeW: b.metrics.computeW, incidents: s.oversight.incidents,
+  };
+}
+
+/** 终局门槛（戴森 / 共生）走完的最后一个阶段的用时，游戏日（停在别的结局或没走完为 null）。 */
+function endedPhaseDays(s: GameState, p: number): number | null {
+  const e = s.run.ending;
+  if (e === null || p !== MAX_PHASE || s.phase.current !== MAX_PHASE || (e.kind !== 'dyson' && e.kind !== 'symbiosis')) return null;
+  return s.day - s.phase.enteredDay[p];
 }
 
 /** 阶段三量级快照的间隔，游戏日。 */
@@ -270,10 +350,15 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   let yearStart = snapshotYear(s);
   const p3: MagSnap[] = [];
   const mags = !opts.lean && toPhase >= 4;
+  const late: LateSnap[] = [];
+  const lateMags = !opts.lean && toPhase > LATE_PHASE;
+  const lateMin: Record<number, number> = {};
 
   while (s.day < maxDays && s.phase.current < toPhase) {
     const before = s.phase.current;
+    const pace = s.replication.paceScale;
     const r = advance(s, 1, { policy, ctx });
+    if (before >= LATE_PHASE) lateMin[before] = (lateMin[before] ?? 0) + minutesForDays(1, before, pace);
     if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError' || r.stoppedBy === 'ended') { stoppedBy = r.stoppedBy; break; }
     // 门槛：按推进前所在的阶段读（跨阶段的那一天，触发的那一项记在旧阶段）
     const th = accOf(before).th;
@@ -282,9 +367,10 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
       if (th[it.key] === null && it.done) th[it.key] = s.day;
     }
     if (s.phase.current !== before) decisionsAtEnd[before] = s.stats.decisionsAnswered;
-    if (mags && s.phase.current >= 3 && (s.phase.current !== before || (s.day - s.phase.enteredDay[3]) % MAG_EVERY_DAYS === 0)) p3.push(magSnapshot(s));
+    if (mags && (s.phase.current === 3 || before === 3) && (s.phase.current !== before || (s.day - s.phase.enteredDay[3]) % MAG_EVERY_DAYS === 0)) p3.push(magSnapshot(s));
+    if (lateMags && s.phase.current >= LATE_PHASE && (s.phase.current !== before || (s.day - s.phase.enteredDay[LATE_PHASE]) % LATE_MAG_EVERY_DAYS === 0)) late.push(lateSnapshot(s));
     const a = analyzeBottleneck(s).group;
-    const b: BottleneckKey = a.isBinding ? a.binding : 'none';
+    const b: BottleneckKey = s.phase.current >= LATE_PHASE ? deepSpaceBottleneck(s) ?? 'none' : a.isBinding ? a.binding : 'none';
     if (s.phase.current < toPhase) {
       const ph = accOf(s.phase.current);
       ph.bDays[b]++;
@@ -313,12 +399,13 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
     if (s.phase.current >= toPhase) { stoppedBy = 'phase'; break; }
   }
 
+  if (lateMags && s.phase.current >= LATE_PHASE && (late.length === 0 || late[late.length - 1].day !== s.day)) late.push(lateSnapshot(s));
   const phases: PhaseRun[] = [];
   const last = Math.min(s.phase.current, toPhase - 1);
   let prevDecisions = 0;
   for (let p = 1; p <= last; p++) {
     const enteredDay = s.phase.enteredDay[p];
-    const days = phaseDurationDays(s, p);
+    const days = phaseDurationDays(s, p) ?? endedPhaseDays(s, p);
     const decEnd = decisionsAtEnd[p] ?? s.stats.decisionsAnswered;
     const decisions = decEnd - prevDecisions;
     prevDecisions = decEnd;
@@ -331,7 +418,15 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
       decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null, maxStreakQ: a.maxStreak,
     });
   }
-  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s, p3 };
+
+  // 阶段四起：分钟按 paceScale 逐日积分（阶段一至三不变）
+  for (const ph of phases) {
+    if (ph.phase < LATE_PHASE) continue;
+    const m = lateMin[ph.phase] ?? 0;
+    if (ph.days !== null) ph.minutes = m;
+    ph.minutesPerDecision = ph.decisions > 0 ? m / ph.decisions : null;
+  }
+  return { seed, line, reachedPhase: s.phase.current, phases, daysStepped: s.day, stoppedBy, yearly, csv, final: s, p3, late, lateMinutes: lateMin };
 }
 
 /** 逐年摘要里年初的读数（飞行次数与主瓶颈在年末补上）。 */
@@ -383,15 +478,20 @@ export function runPhase1(seed: number, opts: RunOptions = {}): Phase1Run {
 }
 
 /** 出现过的瓶颈类型（去掉 'none'），按第一次出现的先后。阶段一的读数或某个阶段的读数都可以。 */
-export function bottleneckOrder(r: { bottleneckFirstDay: Record<BottleneckKey, number | null> }): GroupConstraint[] {
-  return GROUP_CONSTRAINTS.filter((k) => r.bottleneckFirstDay[k] !== null)
+export function bottleneckOrder(r: { bottleneckFirstDay: Record<BottleneckKey, number | null> }): Exclude<BottleneckKey, 'none'>[] {
+  return BOTTLENECK_KEYS.filter((k): k is Exclude<BottleneckKey, 'none'> => k !== 'none' && r.bottleneckFirstDay[k] !== null)
     .sort((a, b) => (r.bottleneckFirstDay[a]! - r.bottleneckFirstDay[b]!));
 }
 
-/** 某阶段的目标分钟与 ±PACING_TOLERANCE 的区间。 */
+/**
+ * 某阶段的目标分钟与 ±PACING_TOLERANCE 的区间。阶段一至三是“下沿 × (1 − 容差) 到上沿 × (1 + 容差)”；阶段四至六按任务书以目标中点为准：
+ * 中点 × (1 ± 容差)（M5 I5a）。
+ */
 export function pacingBand(phase: number): { lo: number; hi: number; mid: number; bandLo: number; bandHi: number } {
   const [lo, hi] = PACING_TARGET_MINUTES[phase - 1];
-  return { lo, hi, mid: (lo + hi) / 2, bandLo: lo * (1 - PACING_TOLERANCE), bandHi: hi * (1 + PACING_TOLERANCE) };
+  const mid = (lo + hi) / 2;
+  if (phase >= LATE_PHASE) return { lo, hi, mid, bandLo: mid * (1 - PACING_TOLERANCE), bandHi: mid * (1 + PACING_TOLERANCE) };
+  return { lo, hi, mid, bandLo: lo * (1 - PACING_TOLERANCE), bandHi: hi * (1 + PACING_TOLERANCE) };
 }
 
 /** 节奏闸门（--check，参考世界线）：每个种子、阶段一到 toPhase − 1 都要走完并落在 ±25% 区间内。返回不合格的说明（空 = 通过）。 */
@@ -412,7 +512,7 @@ export function pacingGateFailures(runs: readonly PhasesRun[], toPhase: number):
 // 命令行
 // ============================================================================
 
-const LABEL: Record<BottleneckKey, string> = { cash: '资金', chips: '芯片', power: '电力', launch: '发射', labour: '人手', none: '无' };
+const LABEL: Record<BottleneckKey, string> = { ...DEEP_SPACE_CONSTRAINT_LABELS, cash: '资金', chips: '芯片', power: '电力', launch: '发射', labour: '人手', none: '无' };
 const TH_LABEL: Record<string, string> = { reflights: '复飞≥10', refuels: '加注', orbitalW: '在轨算力', optimus: 'Optimus 百万台', moonShare: '月球质量过半', spaceW: '太空功率' };
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 const quantile = (xs: number[], q: number): number => {
@@ -433,7 +533,7 @@ function sharesText(ph: PhaseRun): string {
 
 function main(): void {
   const args = process.argv.slice(2);
-  const valued = new Set(['--csv', '--every', '--line', '--to-phase', '--years', '--yearly']);
+  const valued = new Set(['--csv', '--every', '--line', '--to-phase', '--years', '--yearly', '--belt-seed-mult']);
   const flagVal = (name: string): string | null => { const i = args.indexOf(name); return i >= 0 && i + 1 < args.length ? args[i + 1] : null; };
   const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && valued.has(args[i - 1])));
   const n = +(pos[0] ?? 20);
@@ -443,7 +543,8 @@ function main(): void {
   const line = lineArg;
   const toPhase = +(flagVal('--to-phase') ?? 4);
   if (!(toPhase >= 2 && toPhase <= PACING_TARGET_MINUTES.length + 1)) throw new Error(`--to-phase 要在 2–${PACING_TARGET_MINUTES.length + 1} 之间`);
-  const maxYears = +(flagVal('--years') ?? 25);
+  const maxYears = +(flagVal('--years') ?? (toPhase > LATE_PHASE ? 120 : 25));
+  const seedMult = +(flagVal('--belt-seed-mult') ?? 1);
   const every = +(flagVal('--every') ?? 28);
   const csvPath = flagVal('--csv');
   const yearlySeed = flagVal('--yearly') !== null ? +flagVal('--yearly')! : seed0;
@@ -451,17 +552,20 @@ function main(): void {
   const ctx: StepContext = { checkInvariants: check };
   const phasesRun = Array.from({ length: toPhase - 1 }, (_, i) => i + 1);
 
-  console.log(`自动玩家：${line === 'reference' ? '参考' : '抽样'}世界线，种子 ${seed0}–${seed0 + n - 1}，跑到进入${phaseName(toPhase)}（上限 ${maxYears} 年）${check ? '；每天检查不变量' : ''}`);
+  const goal = toPhase > MAX_PHASE ? '结局' : `进入${phaseName(toPhase)}`;
+  const seedText = seedMult !== 1 ? `；小行星带种子 ×${seedMult}` : '';
+  console.log(`自动玩家：${line === 'reference' ? '参考' : '抽样'}世界线，种子 ${seed0}–${seed0 + n - 1}，跑到${goal}（上限 ${maxYears} 年）${check ? '；每天检查不变量' : ''}${seedText}`);
   for (const p of phasesRun) {
     const b = pacingBand(p);
-    console.log(`  ${phaseName(p)}目标 ${b.lo}–${b.hi} 分钟（±25%：${b.bandLo.toFixed(2)}–${b.bandHi.toFixed(2)}）；1 分钟 = ${daysPerMinute(p).toFixed(2)} 游戏日`);
+    const paced = p >= LATE_PHASE ? ' × paceScale' : '';
+    console.log(`  ${phaseName(p)}目标 ${b.lo}–${b.hi} 分钟（±25%：${b.bandLo.toFixed(2)}–${b.bandHi.toFixed(2)}）；1 分钟 = ${daysPerMinute(p).toFixed(2)} 游戏日${paced}`);
   }
   console.log(`\n种子   ${phasesRun.map((p) => `${phaseName(p)}分钟(日)`.padEnd(15)).join('')}决策 分钟/个        瓶颈占时（先后，逐阶段）`);
   const runs: PhasesRun[] = [];
   const csv: string[] = ['seed,date,day,phase,kardashev,compute_w,compute_flops,bottleneck,phase_days'];
   const t0 = performance.now();
   for (let k = 0; k < n; k++) {
-    const r = runPhases(seed0 + k, { line, toPhase, maxYears, ctx, csvEvery: every });
+    const r = withPolicyKnobs({ beltSeedKg: POLICY_BELT_SEED_KG * seedMult }, () => runPhases(seed0 + k, { line, toPhase, maxYears, ctx, csvEvery: every }));
     runs.push(r);
     csv.push(...r.csv);
     const cols = phasesRun.map((p) => {
@@ -544,6 +648,8 @@ function main(): void {
     console.log(`    卡住诊断：${top}${stuckText}`);
   }
 
+  if (toPhase > LATE_PHASE) printLate(runs, toPhase);
+
   if (check) {
     if (line === 'reference') {
       const fails = pacingGateFailures(runs, toPhase);
@@ -580,6 +686,7 @@ function main(): void {
       + `发射台 ${f.launch.starship.pads}，产线 ${Math.round(f.orbital.lineCapacityPerYear)} 颗/年，Optimus ${(f.optimus.perYear / 1e4).toFixed(1)} 万台/年`);
   }
   if (yr && yr.p3.length > 0) printMagnitudes(yr);
+  if (yr && yr.late.length > 0) printLateMagnitudes(yr);
   if (csvPath) { writeFileSync(csvPath, csv.join('\n') + '\n'); console.log(`\nCSV 写到 ${csvPath}（${csv.length - 1} 行）`); }
   console.log('\n（推演结果是情景分布，不是预测。）');
 }
@@ -617,6 +724,128 @@ function printMagnitudes(r: PhasesRun): void {
     ['人手 需求 / 供给 万人年/年', (x) => `${(x.labourDemand / 1e4).toFixed(0)} / ${(x.labourSupply / 1e4).toFixed(0)}`],
   ];
   for (const [label, f] of rows) console.log(`  ${label}：${f(entry)} → ${f(mid)} → ${f(exit)}`);
+}
+
+// ============================================================================
+// M5 I5a：阶段四至六（逐种子表、总用时分布、量级）
+// ============================================================================
+
+/** 抽样线总用时（阶段一至六）的判据区间，分钟（设计 15.3：0.6–1.6 × 260）。 */
+const TOTAL_MINUTES_LO = 156;
+const TOTAL_MINUTES_HI = 416;
+
+/** 阶段 p 的入口快照（进入那天的第一张），没有为 null。 */
+function lateEntry(r: PhasesRun, p: number): LateSnap | null {
+  return r.late.find((x) => x.phase === p) ?? null;
+}
+
+/** 阶段 p 的出口快照：进入下一阶段那天的第一张；最后一个阶段停下时取最后一张（走完与否看 PhaseRun.days）。 */
+function lateExit(r: PhasesRun, p: number): LateSnap | null {
+  const next = r.late.find((x) => x.phase === p + 1);
+  if (next) return next;
+  const last = r.late[r.late.length - 1];
+  return last && last.phase === p ? last : null;
+}
+
+/** 开局到停下（结局或年限）已经玩的现实分钟：走完的阶段取 PhaseRun.minutes，最后没走完的阶段按已经走的日子折算（阶段四起按 paceScale 积分）。 */
+function playedMinutes(r: PhasesRun): number {
+  let t = 0;
+  for (const ph of r.phases) {
+    if (ph.minutes !== null) t += ph.minutes;
+    else t += ph.phase >= LATE_PHASE ? (r.lateMinutes[ph.phase] ?? 0) : minutesForDays(r.final.day - ph.enteredDay, ph.phase);
+  }
+  return t;
+}
+
+/** 纯等倍增（'replication'）占这个阶段瓶颈读数日子的份额。 */
+function pureWaitShare(ph: PhaseRun): number {
+  return ph.bottleneckDays.replication / Math.max(1, sumDays(ph.bottleneckDays));
+}
+
+/** 阶段四至六的逐种子表与汇总（只在 --to-phase ≥ 5 时打印；只报告，不进退出码）。 */
+function printLate(runs: readonly PhasesRun[], toPhase: number): void {
+  const ps = [4, 5, 6].filter((p) => p < toPhase);
+  console.log(`\n阶段四至六（逐种子；分钟按 paceScale 逐日积分；年 = 游戏年；轮 = 阶段四小行星带、阶段五六水星舰队这个阶段完成的轮数）`);
+  console.log(`种子   ${ps.map((p) => `${phaseName(p)} 分钟/年/轮`.padEnd(20)).join('')}事故 ${ps.map((p) => phaseName(p).slice(2)).join('/')}   纯等倍增       结局`);
+  const pure: number[] = [];
+  const inc: Record<number, number[]> = {};
+  for (const r of runs) {
+    const cols = ps.map((p) => {
+      const ph = r.phases.find((x) => x.phase === p);
+      const a = lateEntry(r, p), z = lateExit(r, p);
+      const cyc = a && z ? (p === 4 ? z.beltCycles - a.beltCycles : z.mercCycles - a.mercCycles) : null;
+      if (a && z) (inc[p] ??= []).push(z.incidents - a.incidents);
+      if (!ph) return '—'.padEnd(20);
+      const span = ph.days ?? (z && a ? z.day - a.day : 0);
+      const min = ph.minutes === null ? '未走完' : ph.minutes.toFixed(1);
+      return `${min}/${(span / DAYS_PER_YEAR).toFixed(1)}/${cyc ?? '—'}`.padEnd(20);
+    }).join('');
+    const incText = ps.map((p) => { const a = lateEntry(r, p), z = lateExit(r, p); return a && z ? String(z.incidents - a.incidents) : '—'; }).join('/');
+    const pw = ps.map((p) => { const ph = r.phases.find((x) => x.phase === p); if (!ph) return '—'; pure.push(pureWaitShare(ph)); return pct(pureWaitShare(ph)); }).join('/');
+    const e = r.final.run.ending;
+    const endText = e !== null ? `${e.kind} ${isoGameDate(e.day)}（${(2027 + e.day / DAYS_PER_YEAR).toFixed(1)}）` : `未到结局（${r.stoppedBy}）`;
+    console.log(`${String(r.seed).padEnd(7)}${cols}${incText.padEnd(11)}${pw.padEnd(15)}${endText}`);
+  }
+  const incSummary = ps.map((p) => { const xs = inc[p] ?? []; return xs.length > 0 ? `${phaseName(p)} 中位 ${quantile(xs, 0.5).toFixed(0)}、最多 ${Math.max(...xs)}` : `${phaseName(p)} —`; }).join('；');
+  console.log(`  对齐事故（每个阶段）：${incSummary}`);
+  if (pure.length > 0) console.log(`  纯等倍增（已知修正 ≤ 1.05 且没有停摆的日子）占各阶段的份额：中位 ${pct(quantile(pure, 0.5))}，最多 ${pct(Math.max(...pure))}（设计 9.2 的诊断目标 ≤ 50%，只报告）`);
+  const endings: Record<string, number> = {};
+  for (const r of runs) { const k = r.final.run.ending?.kind ?? '无'; endings[k] = (endings[k] ?? 0) + 1; }
+  console.log(`  结局：${Object.entries(endings).map(([k, c]) => `${k} ×${c}`).join('，')}`);
+  if (toPhase > MAX_PHASE) {
+    const ended = runs.filter((r) => r.final.run.ending !== null);
+    const totals = ended.map(playedMinutes);
+    const capped = runs.filter((r) => r.final.run.ending === null).map(playedMinutes);
+    const inBand = totals.filter((t) => t >= TOTAL_MINUTES_LO && t <= TOTAL_MINUTES_HI).length;
+    const stats = totals.length > 0 ? `中位 ${quantile(totals, 0.5).toFixed(0)}，P90 ${quantile(totals, 0.9).toFixed(0)}，最短 ${Math.min(...totals).toFixed(0)}，最长 ${Math.max(...totals).toFixed(0)}` : '—';
+    const cappedText = capped.length > 0 ? `；没到结局的 ${capped.length} 个到年限时已玩 ${capped.map((t) => t.toFixed(0)).join('、')} 分钟（不算进区间）` : '';
+    console.log(`  总用时（开局到结局，任何结局，分钟）：到结局 ${ended.length}/${runs.length}；${stats}；落在 ${TOTAL_MINUTES_LO}–${TOTAL_MINUTES_HI} 分钟：${inBand}/${runs.length}（${pct(inBand / runs.length)}，设计 15.3 的抽样线判据 ≥ 80%，只报告）${cappedText}`);
+  }
+}
+
+/** 阶段四至六的量级（M5 I5a；设计 15.2 的入口、中段、出口）：中段取离入口与出口中点最近的快照。 */
+function printLateMagnitudes(r: PhasesRun): void {
+  const yr = (x: LateSnap): string => `${isoGameDate(x.day)}（${(2027 + x.day / DAYS_PER_YEAR).toFixed(1)}）`;
+  const e = (x: number): string => (x > 0 ? x.toExponential(2) : '0');
+  const spec: Record<number, { dates: string; rows: [string, (x: LateSnap) => string, string][] }> = {
+    4: {
+      dates: '2043.7 → ~2048 → ~2052.3',
+      rows: [
+        ['太空功率 W（门槛 1e16）', (x) => e(x.spacePowerW), '1.0e13 → ~1e13 → 1.0e16'],
+        ['小行星带舰队 kg，轮', (x) => `${e(x.beltKg)}，${x.beltCycles}`, '种子 1e10 发出 → ~1e11 → ~2e12'],
+        ['薄膜 内侧 + 在途 / 就地 kg', (x) => `${e(x.filmInnerKg + x.filmTransitKg)} / ${e(x.filmLocalKg)}`, '— → 就地 ~2e11 → 内侧 2.9e13 + 就地 ~4e12'],
+        ['累计种子 / 配套 kg，芯片厂', (x) => `${e(x.seedsKg)} / ${e(x.vitaminsKg)}，${x.fabDone ? '建成' : '未建成'}`, '1e10 → 配套 ~1.9e8、在建 → 自给'],
+      ],
+    },
+    5: {
+      dates: '2052.3 → ~2060 → ~2067.4',
+      rows: [
+        ['截获 W（门槛 3.8e25），截获份额', (x) => `${e(x.capturedW)}，${(x.coverage * 100).toFixed(2)}%`, '~4e16 → ~1e21 → 3.8e25、9.9%'],
+        ['水星舰队 + 在途种子 kg，轮', (x) => `${e(x.mercKg)} + ${e(x.mercSeedsKg)}，${x.mercCycles}`, '种子 1e12–1e13 → — → 2.9e20'],
+        ['采集面 kg，水星已采', (x) => `${e(x.collectorKg)}，${(x.minedShare * 100).toFixed(2)}%`, '— → — → 4.2e21、1.3%'],
+      ],
+    },
+    6: {
+      dates: '2067.4 → ~2071 → ~2073.9',
+      rows: [
+        ['水星舰队 kg，水星已采', (x) => `${e(x.mercKg)}，${(x.minedShare * 100).toFixed(1)}%`, '2.9e20 → ~1e22、~15% → 已采 ~80%'],
+        ['计算层 kg，第 1 层 K', (x) => `${e(x.layersKg)}，${x.layerTempK > 0 ? x.layerTempK.toFixed(0) : '—'}`, '— → — → 1.5e23、400 K'],
+        ['经过计算层的功率 W（终局 1e26）', (x) => e(x.computeW), '— → — → 1e26'],
+      ],
+    },
+  };
+  console.log(`\n阶段四至六量级（种子 ${r.seed}；括号里是设计 15.2 的参考线：入口 → 中段 → 出口）`);
+  for (const p of [4, 5, 6]) {
+    const a = lateEntry(r, p), z = lateExit(r, p);
+    if (!a || !z) continue;
+    const midDay = (a.day + z.day) / 2;
+    let m = a;
+    for (const x of r.late) if (x.phase === p && Math.abs(x.day - midDay) < Math.abs(m.day - midDay)) m = x;
+    const ph = r.phases.find((x) => x.phase === p);
+    const done = ph !== undefined && ph.days !== null;
+    console.log(`  【${phaseName(p)}】${yr(a)} → ${yr(m)} → ${done ? '' : '（没走完）'}${yr(z)}（设计 ${spec[p].dates}）；paceScale ${a.paceScale.toFixed(2)} → ${z.paceScale.toFixed(2)}`);
+    for (const [label, f, ref] of spec[p].rows) console.log(`    ${label}：${f(a)} → ${f(m)} → ${f(z)}（${ref}）`);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

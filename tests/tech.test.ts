@@ -44,11 +44,11 @@ describe('节点表', () => {
     for (const id of ids) visit(id);
   });
 
-  it('前置不晚于自己的阶段；D 级只在阶段四以后；阶段四以后一律锁定；研究承载的节点有正工作量', () => {
+  it('前置不晚于自己的阶段；D 级只在阶段四以后；一律不锁定；研究承载的节点有正工作量', () => {
     for (const n of TECH_NODES) {
       for (const p of n.prereqs) expect(node(p).phase, `${n.id} ← ${p}`).toBeLessThanOrEqual(n.phase);
       if (n.evidence === 'D') expect(n.phase, n.id).toBeGreaterThanOrEqual(4);
-      expect(n.locked, n.id).toBe(n.phase >= 4);   // M4-G：阶段三解锁（原为 phase >= 3）
+      expect(n.locked, n.id).toBe(false);   // M5 I5a（W-1）：阶段四至六解锁（M4-G 解锁阶段三；原为 phase >= 3 锁定）
       if (n.carrier.kind === 'research') expect(n.workPersonYears, n.id).toBeGreaterThan(0);
       else expect(n.workPersonYears).toBe(0);
     }

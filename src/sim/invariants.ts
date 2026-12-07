@@ -58,7 +58,7 @@ import { companyFlowsPerYear, makeCompanyFlows } from './companies';
 import { checkReplicationInvariants } from './replication';
 import { checkBeltInvariants } from './belt';
 import { checkSwarmInvariants } from './swarm';
-import { checkBrainInvariants } from './brain';
+import { checkBrainInvariants, deepSpaceComputeW, deepSpaceFlops } from './brain';
 import { checkRunInvariants } from './meta';
 import { exposureWindowMean } from './oversight';
 import type { GameState } from './state';
@@ -206,9 +206,11 @@ export function checkInvariants(s: GameState): void {
   nonNeg('算力合计', cm.totalW); nonNeg('合同出租', cm.leasedW); nonNeg('现货出租', cm.spotW); nonNeg('服务算力', cm.serveW); nonNeg('训练算力', cm.trainW);
   // 算力合计 ≤ 地面 + 在轨（summarizeCompute 里两者是同一次求和，tick 检查点上是等式）。只查上界：直接推进在轨模块的单元测试里
   // compute 没跟着重算（落后于在轨，偏小），等式在那里不成立；上界抓得住“合计被改大”（J 的 ×2 两例），改小的靠 5 与第 4 条的分配守恒。
-  if (cm.totalW > (s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW) * (1 + REL_TOL) + 1e-6
-    || cm.totalFlops > (s.ground.metrics.flops + s.orbital.metrics.flops) * (1 + REL_TOL) + 1e-6) {
-    throw new InvariantError(`算力合计 ${cm.totalW} W / ${cm.totalFlops} FLOP/s 超过 地面 + 在轨`);
+  // M5 I5a（W-2）：阶段四起加上深空算力（brain.deepSpaceComputeW，按当代芯片能效折 FLOP/s）
+  const deepW = deepSpaceComputeW(s);
+  if (cm.totalW > (s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW + deepW) * (1 + REL_TOL) + 1e-6
+    || cm.totalFlops > (s.ground.metrics.flops + s.orbital.metrics.flops + deepSpaceFlops(s, deepW)) * (1 + REL_TOL) + 1e-6) {
+    throw new InvariantError(`算力合计 ${cm.totalW} W / ${cm.totalFlops} FLOP/s 超过 地面 + 在轨 + 深空`);
   }
   if (!near(cm.leasedW + cm.spotW + cm.serveW + cm.trainW, cm.totalW)) {
     throw new InvariantError(`算力分配不守恒：出租 ${cm.leasedW} + 现货 ${cm.spotW} + 服务 ${cm.serveW} + 训练 ${cm.trainW} ≠ 合计 ${cm.totalW}`);
@@ -494,7 +496,7 @@ function checkBackhaulM4F(s: GameState): void {
   if (s.phase.enteredDay[2] === s.day) return;
   const soldW = cm.leasedW + cm.spotW + cm.serveW;
   const capped = om.sellableFlops < om.flops;
-  const sellW = gm.effectiveW + (capped ? om.effectiveW * (om.sellableFlops / om.flops) : om.effectiveW);
+  const sellW = gm.effectiveW + (capped ? om.effectiveW * (om.sellableFlops / om.flops) : om.effectiveW) + deepSpaceComputeW(s);
   if (c.backhaulLimited) {
     if (!capped || !near(soldW, sellW)) throw new InvariantError(`回传封顶标志与数值不符：卖出 ${soldW} W，可卖 ${sellW} W，在轨算力全可卖 = ${!capped}`);
   } else if (soldW > sellW * (1 + REL_TOL) + 1e-6) {

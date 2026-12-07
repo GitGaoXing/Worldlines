@@ -6,7 +6,7 @@
 // - 节点 id 用小驼峰英文，全表唯一；prereqs 只能引用表里已有的 id，不能成环（tests 里由实现包 C 补校验）。
 // - workPersonYears：工作量，人年（研究速度的单位是“有效人年/年”，见 sim/tech.ts）。由项目承载的节点填 0，不吃研究人力。
 // - evidence：证据等级（PLAN「证据分级」）。D 级节点只在阶段四以后出现（phase ≥ 4）。
-// - phase：最早可以研究的阶段。phase ≥ 4 的节点一律 locked: true（M3 锁 phase ≥ 3；M4 解锁阶段三，阶段四以后 M5 处理）。
+// - phase：最早可以研究的阶段。M5 I5a（W-1）起所有节点 locked: false（M3 锁 phase ≥ 3；M4 解锁阶段三；M5 二波解锁阶段四至六）。字段留着给以后的锁定用。
 //   M4 起可以预研下一个阶段的节点（调度方 R-8 C，sim/tech.techPreResearchable）：进度照常累积，做完先记“已预研”，
 //   效果、标志和 unlocksProject 都到节点所属阶段才生效。
 // - effects：完成后生效的效果。mul 是乘到效果键上的倍数（同一键的多个节点连乘）；add 是加到加成键上的量（同一键累加）。
@@ -28,6 +28,7 @@ import {
   SAT_BUS_MASS_SHARE, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_GAP_CLOSE, TECH_REPEAT_GAP_CLOSE_LUNAR, TECH_REPEAT_GAP_CLOSE_SOLAR,
   TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
   TECH_COLLECTION_FILM_W_PER_KG_MUL, TECH_REGOLITH_SHIELD_DEFECT_MUL, TECH_DROPLET_RADIATOR_HEAT_MUL, TECH_SWARM_ASSEMBLY_COORD_MUL,
+  TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL,
 } from './balance';
 import { START } from './start2027';
 
@@ -226,7 +227,7 @@ function node(
   id: string, branch: TechBranch, label: string, detail: string, work: number, prereqs: readonly string[],
   evidence: EvidenceTier, phase: number, effects: readonly TechEffect[] = [], unlocks: readonly TechFlag[] = [],
 ): TechNodeDef {
-  return { id, branch, label, detail, workPersonYears: work, prereqs, evidence, phase, locked: phase >= 4, carrier: { kind: 'research' }, effects, unlocks };
+  return { id, branch, label, detail, workPersonYears: work, prereqs, evidence, phase, locked: false, carrier: { kind: 'research' }, effects, unlocks };
 }
 function projectNode(
   id: string, branch: TechBranch, label: string, detail: string, template: ProjectTemplateId, prereqs: readonly string[], evidence: EvidenceTier,
@@ -250,8 +251,8 @@ const placeholder = T.lockedPlaceholderMul;
 // M5 地基（设计第 20 节，Q-12）：新效果键先占位 ×1、新加成键先占位 +0（任务书“效果先占位 1”）；设计值写在各节点的注释里，由一波各包定：
 // swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5（已改，balance M5-B），replicationDefect ×0.5 归 A5（已改），filmWPerKg ×1.3 归 A5（已改，W-5），
 // landauerEfficiency ×10 与 hotChips 的 chipTempGainK +100 K 归 C5，recursiveImprovement 的 grokDiffusion ×1.5 归 I5。
-// 这些节点都在阶段四以后（locked，见文件头），阶段一至三的结果与地基前逐位相同。
-const m5PlaceholderMul = 1;
+// 这些节点都在阶段四以后（M5 I5a 解锁；默认策略在阶段三不预研它们，阶段一至三的结果与地基前逐位相同）。
+// recursiveImprovement 的 grokDiffusion ×1.5 由 I5a 填（TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL，balance M5-I5a）。
 // C5（套娃脑）定的设计值：reversibleCompute 的 landauerEfficiency ×10（只进文明报告的比特率，不进门槛），hotChips 的 chipTempGainK +100 K
 // （与 START.engineering.chipMaxTempK = 398 K 相加得 498 K，与 Honeywell 硅 SOI 连续 225 °C 的厂商数据一致，见 start2027.ts 的 note）。
 const c5LandauerEfficiencyMul = 10;
@@ -361,7 +362,7 @@ const TABLE: readonly TechNodeDef[] = [
   node('swarmCoordination', 'grok', '群体轨道协调', `协调大量在轨卫星：每个轨道壳层的容量 ×${G4.swarmShellCapacityMul}，碰撞级联风险 ×${G4.swarmKesslerMul}（设定值）。`, W.XL, ['autoResearch'], 'C', 3,
     [{ key: 'shellCapacity', mul: G4.swarmShellCapacityMul }, { key: 'kesslerRisk', mul: G4.swarmKesslerMul }]),
   // M5 地基（第 20 节）：后期追前沿 grokDiffusion（设计值 ×1.5，占位 ×1，I5 定）
-  node('recursiveImprovement', 'grok', '递归自我改进', '阶段五以后（D 级）：落后时追前沿更快。', W.XXL, ['researchAgentFleet'], 'D', 5, [{ key: 'grokDiffusion', mul: m5PlaceholderMul }]),
+  node('recursiveImprovement', 'grok', '递归自我改进', '阶段五以后（D 级）：落后时追前沿更快。', W.XXL, ['researchAgentFleet'], 'D', 5, [{ key: 'grokDiffusion', mul: TECH_RECURSIVE_IMPROVEMENT_DIFFUSION_MUL }]),
 
   // ---- 安全与监督 ----
   node('evals', 'safety', '评测', '内部评测让读数噪声更小、监督多一格（设定值）。', W.S, [], 'A', 1,
