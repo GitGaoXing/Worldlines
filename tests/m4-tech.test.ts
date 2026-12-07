@@ -60,10 +60,24 @@ function markDone(s: GameState, ...ids: string[]): void {
   recomputeTechEffects(s);
 }
 
-/** 研究线的钱给到 usdPerYear（默认大到一天做完队列里的全部），只调一次 stepTech（不走整条 tick）。 */
-function techDay(s: GameState, usdPerYear = 1e30): void {
+/** “一天做完队列里的全部”用的研究线的钱和实验算力倍数。 */
+const FORCE_USD = 1e30, FORCE_FLOPS_MUL = 1e30;
+
+/**
+ * 先验 v1.3 起科技树的研究投入是 CES（公开参数 σ_R = 0.8 < 1）：只加钱（研发人力）时研究速度封顶在实验算力决定的值上，
+ * 所以“一天做完”的档把实验算力（平滑训练算力）也临时放大 FORCE_FLOPS_MUL 倍，只在 fn 里生效，之后还原。
+ */
+function withForcedCompute<T>(s: GameState, fn: () => T): T {
+  const f = s.grok.trainFlopsSmooth;
+  s.grok.trainFlopsSmooth = f * FORCE_FLOPS_MUL;
+  try { return fn(); } finally { s.grok.trainFlopsSmooth = f; }
+}
+
+/** 研究线的钱给到 usdPerYear（默认大到一天做完队列里的全部，同时放大实验算力，见上），只调一次 stepTech（不走整条 tick）。 */
+function techDay(s: GameState, usdPerYear = FORCE_USD): void {
   s.grok.researchFundedPerYear = usdPerYear;
-  stepTech(s);
+  if (usdPerYear === FORCE_USD) withForcedCompute(s, () => stepTech(s));
+  else stepTech(s);
 }
 
 /** 阶段一门槛全部摆满：复飞、加注次数到门槛，在轨算力约为门槛的两倍（直接放一批卫星）。 */
@@ -440,7 +454,7 @@ describe('可重复节点（R-8 D）：发射降本迭代', () => {
     expect(applyAction(s, { type: 'setResearchQueue', queue: [ITER] }).ok).toBe(true);
     let total = 0;
     for (let k = 0; k < n.maxLevel!; k++) total += n.workPersonYears * TECH_REPEAT_WORK_GROWTH ** k;
-    expect(techResearchSpeed(s, researchLaborFromSpend(1e30, s)) / DAYS_PER_YEAR).toBeGreaterThan(total);
+    expect(withForcedCompute(s, () => techResearchSpeed(s, researchLaborFromSpend(FORCE_USD, s))) / DAYS_PER_YEAR).toBeGreaterThan(total);
     techDay(s);
     expect(s.tech.levels[ITER]).toBe(n.maxLevel);
     expect(s.tech.done.filter((id) => id === ITER)).toHaveLength(1);

@@ -4,8 +4,8 @@ import { createRng, restoreRng } from '../src/sim/rng';
 import { AI_CAPEX_USD_PER_W, CATS, DT, MEDIAN, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
 import { START } from '../src/data/start2027';
 import {
-  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, researchLaborMultiplier, runWorldLine, stepWorld, stepWorldInPlace,
-  worldLineEnded,
+  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, researchCesIndexLn, researchCesRho, researchLaborMultiplier,
+  researchRateLn, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
   type WorldState,
 } from '../src/sim/world';
 
@@ -15,6 +15,7 @@ const P = proto as unknown as {
   mulberry32: (seed: number) => () => number;
   sampleParams: (rng: () => number, over?: object) => ProtoParams;
   run: (p: ProtoParams, opts?: { record?: boolean; noPowerCap?: boolean }) => { ms: Record<string, number>; rec: Record<string, number>[] | null };
+  researchRateLn: (p: ProtoParams, lnL: number, lnX: number) => number;
   MEDIAN: object;
   CATS: { key: string; w: number; off: number; lag: number; phys: boolean; can0: number; done0: number }[];
 };
@@ -86,11 +87,15 @@ describe('world line vs prototype run', () => {
   });
 
   it('reference world-line (MEDIAN) hits the published milestones', () => {
+    // v1.3：参考线 σ_R = 0.8（v1.2 是 1：AR 2029.9、AGI 2030.3、ASI 2032.8、机器人 10 亿台 2036.0）
     const { ms } = runWorldLine(sampleParams(createRng(1), MEDIAN));
-    expect(ms.AR!.toFixed(1)).toBe('2029.9');
-    expect(ms.AGI!.toFixed(1)).toBe('2030.3');
-    expect(ms.ASI!.toFixed(1)).toBe('2032.8');
-    expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.0');
+    expect(ms.AR!.toFixed(1)).toBe('2030.0');
+    expect(ms.AGI!.toFixed(1)).toBe('2030.4');
+    expect(ms.ASI!.toFixed(1)).toBe('2033.7');
+    expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.6');
+    // σ_R = 1 就是 v1.2 的参考线
+    const v12 = runWorldLine(sampleParams(createRng(1), { ...MEDIAN, sigR: 1 })).ms;
+    expect([v12.AR!.toFixed(1), v12.AGI!.toFixed(1), v12.ASI!.toFixed(1), v12.ROBOT1B!.toFixed(1)]).toEqual(['2029.9', '2030.3', '2032.8', '2036.0']);
   });
 });
 
@@ -263,5 +268,86 @@ describe('researchLaborMultiplier（游戏层给玩家的 Grok 用）', () => {
       prev = m;
     }
     expect(researchLaborMultiplier(p, 0, st.lnLh)).toBeGreaterThanOrEqual(1 / (1 - p.aR0) - 1e-12);
+  });
+});
+
+describe('v1.3：研究投入的 CES 与先验 σ_R', () => {
+  it('σ_R 从派生子流抽：主发生器的消耗与不含 σ_R 的先验表相同，其余参数逐条相同', () => {
+    const noSigR = PRIORS.filter((s) => s.key !== 'sigR');
+    for (const seed of SEEDS) {
+      const ra = createRng(seed), rb = createRng(seed);
+      for (let i = 0; i < 200; i++) {
+        const a = sampleParams(ra) as unknown as Record<string, number | boolean>;
+        const b = sampleParams(rb, {}, noSigR) as unknown as Record<string, number | boolean>;
+        expect(Object.keys(a).filter((k) => k !== 'sigR')).toEqual(Object.keys(b));
+        for (const k of Object.keys(b)) expect(a[k], `draw ${i} field ${k}`).toBe(b[k]);
+        expect(a.sigR).toBeGreaterThan(0);
+        expect(ra.state).toBe(rb.state);
+      }
+    }
+  });
+
+  it('σ_R 的先验：中位 0.8，90% 区间 0.35–1.8，约 67% 小于 1；over 覆盖不改其余参数', () => {
+    const rng = createRng(20270101), xs: number[] = [];
+    for (let i = 0; i < 20000; i++) xs.push(sampleParams(rng).sigR);
+    xs.sort((a, b) => a - b);
+    const q = (f: number): number => xs[Math.floor(f * (xs.length - 1))];
+    expect(q(0.5)).toBeCloseTo(0.8, 1);
+    expect(Math.abs(q(0.05) / 0.35 - 1)).toBeLessThan(0.05);
+    expect(Math.abs(q(0.95) / 1.8 - 1)).toBeLessThan(0.05);
+    expect(Math.abs(xs.filter((x) => x < 1).length / xs.length - 0.67)).toBeLessThan(0.02);
+    const a = sampleParams(createRng(9)), b = sampleParams(createRng(9), { sigR: 1 });
+    expect(b.sigR).toBe(1);
+    expect({ ...b, sigR: a.sigR }).toEqual(a);
+  });
+
+  it('起点处与柯布-道格拉斯相同：值与两个局部指数', () => {
+    const p = sampleParams(createRng(1), MEDIAN), cd = { ...p, sigR: 1 };
+    expect(p.sigR).toBe(0.8);
+    const lnmL0 = Math.log(1 / (1 - p.aR0)), h = 1e-6;
+    expect(researchRateLn(p, lnmL0, 0)).toBeCloseTo(researchRateLn(cd, lnmL0, 0), 12);
+    expect((researchRateLn(p, lnmL0 + h, 0) - researchRateLn(p, lnmL0 - h, 0)) / (2 * h)).toBeCloseTo(p.aL, 6);
+    expect((researchRateLn(p, lnmL0, h) - researchRateLn(p, lnmL0, -h)) / (2 * h)).toBeCloseTo(p.aX, 6);
+    expect(researchCesIndexLn(p, researchCesRho(p), 0, 0)).toBeCloseTo(0, 14);
+  });
+
+  it('σ_R < 1：人力涨到无穷时研究速度封顶在实验算力决定的值上；σ_R > 1 不封顶；σ_R 在 1 附近连续', () => {
+    const base = sampleParams(createRng(1), MEDIAN);
+    const lnmL0 = Math.log(1 / (1 - base.aR0)), lnX = 3;
+    const lo = { ...base, sigR: 0.5 }, rho = researchCesRho(lo), sumA = lo.aL + lo.aX;
+    const cap = Math.log(lo.rhoHist) + lo.aL * lnmL0 + (sumA / rho) * Math.log((lo.aX / sumA) * Math.exp(rho * lnX));
+    expect(researchRateLn(lo, lnmL0 + 200, lnX)).toBeCloseTo(cap, 9);
+    expect(researchRateLn(lo, lnmL0 + 20, lnX)).toBeLessThan(cap);
+    const hi = { ...base, sigR: 1.5 };
+    expect(researchRateLn(hi, lnmL0 + 200, lnX) - researchRateLn(hi, lnmL0 + 100, lnX)).toBeGreaterThan(10);
+    // 柯布-道格拉斯介于两者之间；阈值两侧（|ρ| 约 1e-8 走 CES、1e-10 走原式）几乎相同
+    const cd = { ...base, sigR: 1 };
+    for (const s of [1 + 1e-8, 1 - 1e-8, 1 + 1e-10]) {
+      expect(Math.abs(researchRateLn({ ...base, sigR: s }, lnmL0 + 10, lnX) - researchRateLn(cd, lnmL0 + 10, lnX))).toBeLessThan(1e-5);
+    }
+    expect(researchCesRho({ ...base, sigR: 1 + 1e-10 })).toBe(0);
+    // 极端输入不溢出
+    expect(Number.isFinite(researchRateLn({ ...base, sigR: 0.35 }, lnmL0 + 5000, -5000))).toBe(true);
+    expect(Number.isFinite(researchRateLn({ ...base, sigR: 3 }, lnmL0 + 5000, 5000))).toBe(true);
+  });
+
+  it('σ_R = 1：世界层的研究增量逐位等于 v1.2 的柯布-道格拉斯原式', () => {
+    const p = sampleParams(createRng(42), { sigR: 1 });
+    const s = initWorld(p), d = createDerived();
+    for (let k = 0; k < 52 * 15 && !worldLineEnded(s); k++) {
+      deriveWorld(s, p, undefined, {}, d);
+      const lnR = Math.log(p.rhoHist) + p.aL * (s.lnLh + Math.log(d.mL)) + p.aX * s.lnC + Math.log(d.slow);
+      expect(d.dlnQ).toBe(Math.exp(lnR - s.lnQ) * DT);
+      stepWorldInPlace(s, p);
+    }
+  });
+
+  it('原型与移植版的 σ_R 和研究速度相同（含 σ_R ≠ 1 的世界线）', () => {
+    const ra = P.mulberry32(20270101), rb = createRng(20270101);
+    for (let i = 0; i < 50; i++) {
+      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      expect(pb.sigR).toBe(pa.sigR);
+      for (const [lnL, lnX] of [[1, 0], [8, 2], [30, 5], [-2, 10]]) expect(researchRateLn(pb, lnL, lnX)).toBe(P.researchRateLn(pa, lnL, lnX));
+    }
   });
 });

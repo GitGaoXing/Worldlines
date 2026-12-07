@@ -66,6 +66,7 @@ import { phaseName } from './phases';
 import { hasCompleted } from './projects';
 import { effectiveResearchMultiplier, publicResearchParams } from './research';
 import type { GameState, InitContext } from './state';
+import { researchCesIndexLn, researchCesRho } from './world';
 
 export interface TechState {
   /** 研究队列（节点 id，先做前面的）。 */
@@ -342,13 +343,17 @@ function startLabor(): number {
  * 研究速度，有效人年/年 = L0 × (L/L0)^α_L × X^α_X × m × 监管减速倍数。L 是研发人力，L0 起点研发人力，X = 平滑训练算力 ÷
  * 起点训练算力（实验算力），m = research.effectiveResearchMultiplier(s)（与 Grok 自己的研究同一个数：研发自动化之前就是 Grok
  * 的放大倍数；之后超出的那部分按“自动研究”的委托与限速取用）。
+ * v1.3：(L/L0)^α_L × X^α_X 换成世界层同一个 CES 合成 world.researchCesIndexLn（两个投入都以起点为 1，替代弹性取公开参数的 σ_R），
+ * 即 L0 × e^{CES(ln(L/L0), ln X)} × m × 监管减速倍数；σ_R = 1 时仍按原式算，与 v1.2 逐位相同。
  */
 export function techResearchSpeed(s: GameState, laborPerYear: number): number {
   if (!(laborPerYear > 0)) return 0;
-  const g = s.grok, p = publicResearchParams();   // α_L、α_X 取公开值（R-33）
+  const g = s.grok, p = publicResearchParams();   // α_L、α_X、σ_R 取公开值（R-33）
   const L0 = startLabor();
   const x = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? g.trainFlopsSmooth / g.Cp0Flops : 1;
-  return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);
+  const rho = researchCesRho(p);
+  if (rho === 0) return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);   // v1.2 原式
+  return L0 * Math.exp(researchCesIndexLn(p, rho, Math.log(laborPerYear / L0), Math.log(x))) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);
 }
 
 /**

@@ -104,6 +104,21 @@ describe('存档编解码', () => {
     // 当前版本的存档不被拦
     expect(deserializeState(serializeState(createInitialState(3))).ok).toBe(true);
   });
+
+  it('开发版第 7 版存档（先验 v1.3 之前，世界线没有 sigR）：读档补 σ_R = 1，之后推进与带 sigR = 1 的同一局逐位相同', () => {
+    const s = createInitialState(3);
+    s.world.params.sigR = 1;
+    const env = JSON.parse(serializeState(s)) as { schema: number; state: { world: { params: Record<string, unknown> } } };
+    expect(env.schema).toBe(7);
+    delete env.state.world.params.sigR;
+    const r = deserializeState(JSON.stringify(env));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.state.world.params.sigR).toBe(1);
+    advance(r.state, 30, { policy: defaultPolicy });
+    advance(s, 30, { policy: defaultPolicy });
+    expect(JSON.parse(serializeState(r.state))).toEqual(JSON.parse(serializeState(s)));   // 补上的 sigR 在 params 末尾，键的顺序不同
+  });
 });
 
 describe('浏览器存档适配层（内存 storage）', () => {

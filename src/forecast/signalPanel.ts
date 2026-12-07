@@ -369,7 +369,8 @@ export function paramsFromLatent(z: ArrayLike<number>, off = 0): WorldParams {
     }
   }
   uLen = n; uPos = 0;
-  const p = sampleParams(REPLAY_RNG);
+  // v1.3：从派生子流抽的先验（σ_R）也从重放发生器取，表里全部先验按表的顺序消耗 U_BUF（σ_R 和别的对数正态一样占一维潜变量）。
+  const p = sampleParams(REPLAY_RNG, {}, PRIORS, REPLAY_RNG);
   if (uPos !== uLen) throw new Error('paramsFromLatent：随机数的消耗与先验表不一致');
   return p;
 }

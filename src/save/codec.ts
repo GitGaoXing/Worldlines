@@ -354,6 +354,8 @@ const V5_STREAM_IDS = [...V4_STREAM_IDS, 'orbit', 'optimus', 'lunar'] as const;
 const V6_SNAPSHOT_INTERVAL_DAYS = 91;
 /** 第 6 版的冲击状态个数（六类 × 2 + 7，见 markets.MARKET_SHOCK_COUNT）。 */
 const V6_SHOCK_COUNT = 19;
+/** 6 → 7 给旧世界线补的 σ_R：先验 v1.2 及以前研究投入是柯布-道格拉斯，替代弹性固定为 1（world.researchCesRho 按原式算，逐位不变）。 */
+const V7_LEGACY_SIG_R = 1;
 
 /**
  * 第 5 版 → 第 6 版（M4-M，调度方 R-21：世界层读数的信息边界）：
@@ -389,6 +391,8 @@ function migrate5to6(o: Json): Json {
  * - rng：补随机流 replication（种子由主种子和流名派生；已有的流不动）。
  * - tech：效果、加成、标志的缓存按当前节点表从 done 与 levels 重算（新键齐全；地基第二步挪了节点、加了标志）。
  * - signals.questions[i].kind：不写，缺省读作 'milestone'（signals.questionKind）。events.announced 里旧的 'ms:K1'、'ms:K2' 保留。
+ * - world.params：补先验 v1.3 的 sigR = 1（研究投入里人力与实验算力的替代弹性；旧存档的世界线是在 v1.2 下抽的，那一版固定为 1，
+ *   即柯布-道格拉斯），迁移后世界层接着跑与没存过档的那一局逐位相同。玩家这一侧的研究用公开参数（先验中位 σ_R = 0.8），照当前版本算。
  * 注意：M5 期间不发布，后面的包（一波、P5）要加的存档字段直接加进这个迁移（Q-15）；这里调的是当前代码的 initX——M5 发布之后
  * 谁再改这些 initX 的形状，要先把这里写死成第 7 版的值。
  */
@@ -408,10 +412,12 @@ function migrate6to7(o: Json): Json {
   const levels = (tech.levels as Record<string, number> | undefined) ?? {};
   const cache = techCacheFor(tech.done as string[], levels);
   const added: Json = { replication: initReplication(), belt: initBelt(), swarm: initSwarm(), brain: initBrain(), run: initRun() };
+  const w = o.world as Json, wp = w.params as Json;
+  const world: Json = typeof wp.sigR === 'number' ? w : { ...w, params: { ...wp, sigR: V7_LEGACY_SIG_R } };
   const out: Json = {};
   for (const k of Object.keys(o)) {
     if (k in added) continue;
-    out[k] = k === 'rng' ? rng : k === 'oversight' ? oversight : k === 'tech' ? { ...tech, ...cache, levels } : o[k];
+    out[k] = k === 'rng' ? rng : k === 'oversight' ? oversight : k === 'tech' ? { ...tech, ...cache, levels } : k === 'world' ? world : o[k];
     if (k === 'lunar') Object.assign(out, added);
   }
   for (const k of Object.keys(added)) if (!(k in out)) out[k] = added[k];
@@ -464,6 +470,11 @@ export function deserializeState(
   // 开发中的第 5 版存档（M4-L 之前出的，orbital 里还没有 sps）：形状对不上，迁移补不全，读进去会在第一天推进时抛英文错误。
   if (env.schema === 5 && (env.state as { orbital?: { sps?: unknown } }).orbital?.sps === undefined) {
     return { ok: false, error: DEV_V5_ERROR };
+  }
+  // 开发中的第 7 版存档（M5 期间、先验 v1.3 之前出的）：世界线没有 sigR，研究速度会算成 NaN。与 6 → 7 同口径补 σ_R = 1（那一局是在 v1.2 下抽的）。
+  if (env.schema === 7) {
+    const w = (env.state as { world?: { params?: Record<string, unknown> } }).world;
+    if (w?.params && typeof w.params.sigR !== 'number') w.params = { ...w.params, sigR: V7_LEGACY_SIG_R };
   }
   try {
     const migrated = env.schema < target ? migrate(env.state as Record<string, unknown>, env.schema, target, opts.migrations ?? MIGRATIONS) : env.state;

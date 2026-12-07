@@ -14,6 +14,10 @@
 //    v0 按每 OOM 10 倍往回外推是错的。AR 之后与 v0 完全相同；AR 处连续。
 // 3. 整数时钟：v0 用 t += DT，52 步后时钟读 2027.99999999，t ≥ 2028 等年初快照晚一周。v1 记整数周数 k，t = T0 + k/52。
 // 4. 六类工作的工资份额 w 按劳动统计重新校准（见 CATS 上方的注释）；off、lag、can0、done0 不变。起点认知类在用份额因此从约 2.9% 变为约 2.45%。
+//
+// v1.3：研究投入里人力与实验算力的替代弹性不再固定为 1（柯布-道格拉斯），改成逐世界线抽样的先验 σ_R，研究投入写成在 2027 年初归一的
+// CES（researchRateLn），起点的研究速度不变；σ_R < 1 时 AI 研究员远多于实验算力之后研究被算力卡住（WORLD_MODEL.md「研究与软件」「局限」）。
+// σ_R 从派生子流抽（auxRng），不消耗主发生器的随机数，其余参数与 v1.2 逐条相同；σ_R 取 1 时输出与 v1.2 逐位相同。
 
 const LN10 = Math.log(10), LN2 = Math.log(2);
 const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
@@ -32,13 +36,28 @@ const G_L_HIST = 0.35;            // 前沿实验室研究人力的历史增速�
 const G_X_HIST = Math.log(3.0);   // 实验算力的历史增速，约 3 倍/年
 
 export function mulberry32(a) {
-  return function () {
+  const next = function () {
     a |= 0; a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+  next.state = () => a | 0;   // v1.3：读出内部状态（有符号 32 位，同 src/sim/rng.ts 的 Rng.state），不推进
+  return next;
 }
+// FNV-1a 加 murmur3 终结混合：由种子和名字得到 32 位种子（与 src/sim/random.ts 的 deriveStreamSeed 相同）。
+function deriveStreamSeed(seed, id) {
+  let h = (0x811c9dc5 ^ (seed | 0)) | 0;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h | 0;
+}
+// v1.3：v1.3 起新增的先验从这条派生子流抽：种子 = deriveStreamSeed(抽这条世界线之前主发生器的状态, 'priorAux')。
+// 不推进主发生器，所以其余参数与 v1.2 逐条相同（src/data/priors.ts 的 auxPriorRng 同一办法）。
+const AUX_PRIOR_STREAM_ID = 'priorAux';
+const auxRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), AUX_PRIOR_STREAM_ID));
 function gauss(rng) {
   let u = 0, v = 0;
   while (u === 0) u = rng();
@@ -67,6 +86,7 @@ export const CATS = [
 const LOGIT95 = Math.log(0.95 / 0.05);
 
 export function sampleParams(rng, over = {}) {
+  const aux = auxRng(rng);   // v1.3：σ_R 的子流，取自抽这条世界线之前的状态
   const z = gauss(rng);
   const p = {
     // 能力与研发反馈
@@ -80,6 +100,7 @@ export function sampleParams(rng, over = {}) {
     gS0: logn(rng, 0.5, 0.3, 0.8),                            // 没有 AI 助力时的软件效率进步，OOM/年
     aL: clamp(norm(rng, 0.4, 0.15, 0.65), 0.05, 0.9),         // 研究投入里人力的指数
     aX: clamp(norm(rng, 0.35, 0.1, 0.6), 0.05, 0.9),          // 研究投入里实验算力的指数
+    sigR: logn(aux, 0.8, 0.35, 1.8),                          // v1.3：研究投入里人力与实验算力的替代弹性 σ_R（子流抽；依据见 priors.ts）
     aR0: 0.5 + (0.9 - 0.5) * rng(),                                 // 起点已自动化的研究任务份额（v1.2：0.5–0.9，证据等级降到 C；依据见 priors.ts）
     nu: logn(rng, 1000, 30, 30000),                           // 到 AR 时 AI 研究员数量，相对起点人类研究队伍的倍数
     Smax: clamp(norm(rng, 10, 6, 14), 3, 16),                 // 软件效率的剩余空间，OOM
@@ -117,10 +138,27 @@ export function sampleParams(rng, over = {}) {
 
 // 先验中位数组成的参考世界线，--trace 用
 export const MEDIAN = {
-  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.70, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };
+
+// v1.3：|ρ_R| 小于它时按柯布-道格拉斯算（v1.2 的原式，逐位不变）。两式之差约 ρ_R·方差/2，CES 式的舍入误差约 1e-16/ρ_R，
+// 两者在 1e-9 附近相当（都约 1e-7）。与 src/data/priors.ts 的 RESEARCH_CES_RHO_EPS 相同。
+const RESEARCH_CES_RHO_EPS = 1e-9;
+
+// v1.3：研究速度的自然对数 ln dQ/dt（不含监管减速）。lnL = 研究人力（含 AI 放大）、lnX = 实验算力，都是相对 2027 年初的自然对数。
+// 在 2027 年初归一的 CES：两个投入各除以起点值（人力是 m_L0 = 1/(1 − a_R0)，算力是 1），份额 α_L/(α_L+α_X)、α_X/(α_L+α_X)，
+// ρ_R = (σ_R − 1)/σ_R：ln R = ln ρ_hist + α_L·ln m_L0 + ((α_L+α_X)/ρ_R)·ln(sh_L·e^{ρ_R(lnL − ln m_L0)} + sh_X·e^{ρ_R·lnX})（log-sum-exp）。
+// 起点处与柯布-道格拉斯式相同，所以 ρ_hist 与 r 的历史校准不变。与 src/sim/world.ts 的 researchRateLn 相同。
+export function researchRateLn(p, lnL, lnX) {
+  const rho = (p.sigR - 1) / p.sigR;
+  if (Math.abs(rho) < RESEARCH_CES_RHO_EPS) return Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX;   // v1.2 原式
+  const sumA = p.aL + p.aX, lnmL0 = Math.log(1 / (1 - p.aR0));
+  const xL = rho * (lnL - lnmL0), xC = rho * lnX, mx = Math.max(xL, xC);
+  const lse = mx + Math.log((p.aL / sumA) * Math.exp(xL - mx) + (p.aX / sumA) * Math.exp(xC - mx));
+  return Math.log(p.rhoHist) + p.aL * lnmL0 + (sumA / rho) * lse;
+}
 
 export function run(p, opts = {}) {
   const rec = opts.record ? [] : null;
@@ -158,7 +196,7 @@ export function run(p, opts = {}) {
     if (p.gov && govUntil === null && G >= p.G_AR - 0.5) govUntil = t + p.govLen;
     if (govUntil !== null && t < govUntil) slow = 0.5;
     const inWinter = p.winter && t >= p.winterStart && t < p.winterStart + p.winterLen && ms.AR === undefined;
-    const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnC + Math.log(slow);
+    const lnR = researchRateLn(p, lnL, lnC) + Math.log(slow);   // v1.3：CES（σ_R = 1 时逐位等于 v1.2 的 ln ρ_hist + α_L·lnL + α_X·lnC + ln slow）
     const dlnQ = Math.exp(lnR - lnQ) * DT;
 
     // ---- 六类工作的自动化

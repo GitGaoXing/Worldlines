@@ -2,6 +2,7 @@
 // 逐式移植自 prototype/world_v1.mjs 的 run()；变量名与原型保持一致，方便对照。
 // v1 相对 v0 的改动（详见原型文件头）：基线算力需求增速按 ψ = c_W·P/Y 饱和而不是按日历衰减；AR 之前 AI 研究劳动力供给取 AR 时的值；
 // 整数时钟 t = t0 + k/52；六类工作工资份额重新校准（数据在 priors.ts）。
+// v1.3：研究投入由柯布-道格拉斯改成在 2027 年初归一的 CES，替代弹性是先验 σ_R（researchRateLn；σ_R = 1 时逐位等于 v1.2）。
 // 每一步 = 原型 while 循环的一次迭代，顺序不变：推导（deriveWorld）→ 写回本周更新 → 标记里程碑 → 积分。
 // 单位：时间为小数年；算力、软件、电力用相对起点（默认 2027-01-01，见 WorldStart）的自然对数；G 是有效算力高出起点前沿的量级数（OOM）。
 
@@ -10,7 +11,7 @@ import {
   CLOSURE_CAP, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, FAB_CAP_OOM, GOV_SLOW,
   GOV_TRIGGER_OOM, GWP_BASE_GROWTH, G_THRESHOLD_FLOOR, IND_PRECLOSURE_FACTOR, K1_W, K2_W, LH_GROWTH0,
   LH_GROWTH_HALFLIFE, LN10, LN2, LOGIT95, MANUAL_WORKERS, MS_COG90, MS_GWP10, MS_GWP30, MS_HALF,
-  MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PSI0, P_EARTH_W, PHYS_COVER_FLOOR, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
+  MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PSI0, P_EARTH_W, PHYS_COVER_FLOOR, RESEARCH_CES_RHO_EPS, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
   ROB_CAP_SLOPE, ROB_DEMAND_MAX, ROB_DEMAND_MIN, ROB_DEMAND_SCALE, ROB_SATURATION, ROB_STRUCT_OFFSET, SPACE_DELAY,
   SPACE_SEED_W, STEPS_PER_YEAR, T0, TIND_SPEEDUP_PER_OOM, T_END, WINTER_COMPUTE_FACTOR, WINTER_ROBOT_FACTOR, WORKERS_PER_ROBOT,
   W_PER_GW, type WorldParams,
@@ -270,6 +271,46 @@ export function researchLaborMultiplier(p: WorldParams, G: number, lnLh: number)
 }
 
 // ============================================================================
+// 研究投入（v1.3：CES）。世界层、玩家的 Grok（research.ts）和科技树（tech.ts）共用这几个函数，不写第二套。
+// ============================================================================
+
+/**
+ * 研究投入里人力与实验算力的 CES 指数 ρ_R = (σ_R − 1)/σ_R。|ρ_R| < RESEARCH_CES_RHO_EPS 时返回 0：调用方按柯布-道格拉斯的原式算，
+ * 与 v1.2 逐位相同。与原型 researchRateLn 里的判断相同。
+ */
+export function researchCesRho(p: WorldParams): number {
+  const rho = (p.sigR - 1) / p.sigR;
+  return Math.abs(rho) < RESEARCH_CES_RHO_EPS ? 0 : rho;
+}
+
+/**
+ * 两个投入都以起点为 1 时，研究投入合成指数的自然对数（ρ ≠ 0）：
+ *   ((α_L+α_X)/ρ)·ln(sh_L·e^{ρ·lnLRel} + sh_X·e^{ρ·lnXRel})，sh_L = α_L/(α_L+α_X)，sh_X = α_X/(α_L+α_X)，
+ * 用 log-sum-exp 写（先减去两个指数里大的那个）防溢出。两个投入都在起点（ln 为 0）时为 0；ρ → 0 时趋于 α_L·lnLRel + α_X·lnXRel。
+ * ρ < 0（σ_R < 1）时一个投入涨到无穷，指数封顶在另一个投入决定的值上：AI 研究员再多，也被实验算力卡住。
+ */
+export function researchCesIndexLn(p: WorldParams, rho: number, lnLRel: number, lnXRel: number): number {
+  const sumA = p.aL + p.aX;
+  const xL = rho * lnLRel, xC = rho * lnXRel, mx = Math.max(xL, xC);
+  const lse = mx + Math.log((p.aL / sumA) * Math.exp(xL - mx) + (p.aX / sumA) * Math.exp(xC - mx));
+  return (sumA / rho) * lse;
+}
+
+/**
+ * 研究速度的自然对数 ln dQ/dt（不含监管减速）：lnL 是研究人力（含 AI 放大 m_L），lnX 是实验算力，都是相对 2027 年初的自然对数。
+ * v1.3：在 2027 年初归一的 CES——人力除以起点值 m_L0 = 1/(1 − a_R0)（起点 lnL_h = 0、m_L = m_L0），算力的起点 lnX = 0：
+ *   ln R = ln ρ_hist + α_L·ln m_L0 + researchCesIndexLn(lnL − ln m_L0, lnX)。
+ * 起点处与柯布-道格拉斯 ln ρ_hist + α_L·lnL + α_X·lnX 相同，局部指数也相同，所以 ρ_hist 和 r 的历史校准不变。
+ * ρ_R 近于 0 时就是这个原式（逐位等于 v1.2）。与原型 researchRateLn 逐位相同。
+ */
+export function researchRateLn(p: WorldParams, lnL: number, lnX: number): number {
+  const rho = researchCesRho(p);
+  if (rho === 0) return Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX;   // v1.2 原式
+  const lnmL0 = Math.log(1 / (1 - p.aR0));
+  return Math.log(p.rhoHist) + p.aL * lnmL0 + researchCesIndexLn(p, rho, lnL - lnmL0, lnX);
+}
+
+// ============================================================================
 // 推导：原型循环体里积分之前的全部计算。不改动状态，结果写进 d。
 // ============================================================================
 
@@ -303,7 +344,8 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   let slow = 1;
   if (govUntil !== null && t < govUntil) slow = GOV_SLOW;
   const inWinter = p.winter && t >= p.winterStart && t < p.winterStart + p.winterLen && s.ms.AR === undefined;
-  const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnC + (slow === 1 ? 0 : LN_GOV_SLOW);   // = Math.log(slow)，逐位相同
+  // v1.3：研究投入是 CES（researchRateLn）；σ_R = 1 时逐位等于 v1.2 的 ln ρ_hist + α_L·lnL + α_X·lnC。监管项 = Math.log(slow)，逐位相同。
+  const lnR = researchRateLn(p, lnL, lnC) + (slow === 1 ? 0 : LN_GOV_SLOW);
   const dlnQ = Math.exp(lnR - lnQ) * DT;
 
   // ---- 六类工作的自动化

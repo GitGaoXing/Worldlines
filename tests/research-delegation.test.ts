@@ -16,6 +16,7 @@ import { previewDelegation, previewResearchThrottle, selectOversight, selectRese
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects, techResearchSpeed } from '../src/sim/tech';
 import { advance } from '../src/sim/tick';
+import { researchRateLn } from '../src/sim/world';
 
 function started(seed = 3): GameState {
   const s = createInitialState(seed, { worldLine: 'reference' });
@@ -205,7 +206,7 @@ describe('监管减速作用到 Grok 自己的研究', () => {
     const dt = 1 / DAYS_PER_YEAR;
     const lnL = Math.log(g1.researchFundedPerYear / GROK_RESEARCH_USD_PER_YEAR_START) + Math.log(effectiveResearchMultiplier(pre));
     const lnX = Math.log(g1.trainFlopsSmooth / g1.Cp0Flops);
-    const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX;
+    const lnR = researchRateLn(p, lnL, lnX);   // 先验 v1.3：与世界层同一个函数（CES，公开参数的 σ_R）
     expect(g1.lnQp).toBe(g0.lnQp + Math.log1p(Math.exp(lnR - g0.lnQp) * dt));
   });
 

@@ -11,6 +11,7 @@ import { TECH_BRANCHES, TECH_NODES, type TechNodeDef } from '../src/data/tech';
 import { GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX } from '../src/data/balance';
 import { START } from '../src/data/start2027';
 import { playerResearchMultiplier, publicResearchParams } from '../src/sim/research';
+import { researchCesIndexLn, researchCesRho } from '../src/sim/world';
 
 function started(seed = 3): GameState {
   const s = createInitialState(seed);
@@ -69,15 +70,24 @@ describe('研究速度', () => {
     expect(researchLaborFromSpend(GROK_RESEARCH_USD_PER_YEAR_START)).toBeCloseTo(GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value, 9);
   });
 
-  it('速度 = L0 (L/L0)^αL X^αX m：人力翻倍按 αL 次方缩放，算力翻倍按 αX', () => {
+  it('速度 = L0 · e^{CES(ln(L/L0), ln X)} · m：与世界层同一个 CES 合成（先验 v1.3；σ_R = 1 时就是 L0 (L/L0)^αL X^αX m）', () => {
     const s = started();
     run(s, 10);
     const L0 = GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value;
-    const p = publicResearchParams();   // G5（R-33）：α_L、α_X 取公开参数，不是这条世界线的
+    const p = publicResearchParams();   // G5（R-33）：α_L、α_X、σ_R 取公开参数，不是这条世界线的
     const m = playerResearchMultiplier(s, s.grok.G);
     const x = s.grok.trainFlopsSmooth / s.grok.Cp0Flops;
-    expect(techResearchSpeed(s, L0)).toBeCloseTo(L0 * Math.pow(x, p.aX) * m, 6);
-    expect(techResearchSpeed(s, 2 * L0) / techResearchSpeed(s, L0)).toBeCloseTo(Math.pow(2, p.aL), 9);
+    const rho = researchCesRho(p);
+    expect(p.sigR).toBe(0.8);
+    expect(rho).toBeCloseTo(-0.25, 12);
+    const idx = (lnL: number): number => researchCesIndexLn(p, rho, lnL, Math.log(x));
+    expect(techResearchSpeed(s, L0)).toBeCloseTo(L0 * Math.exp(idx(0)) * m, 6);
+    expect(techResearchSpeed(s, 2 * L0) / techResearchSpeed(s, L0)).toBeCloseTo(Math.exp(idx(Math.LN2) - idx(0)), 9);
+    // σ_R < 1：只加人力时速度封顶在实验算力决定的值上（研发人力再多也被算力卡住）
+    const sumA = p.aL + p.aX;
+    const cap = L0 * Math.exp((sumA / rho) * Math.log((p.aX / sumA) * Math.pow(x, rho))) * m;
+    expect(techResearchSpeed(s, 1e40 * L0)).toBeLessThan(cap);
+    expect(techResearchSpeed(s, 1e40 * L0) / cap).toBeCloseTo(1, 6);
     expect(techResearchSpeed(s, 0)).toBe(0);
   });
 });

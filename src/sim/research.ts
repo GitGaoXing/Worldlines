@@ -24,6 +24,7 @@
 //       lnL_p = ln(实际研究支出 / 起点研究支出) + ln m_eff            （研究人力 ∝ 研究支出；m_eff 是 AI 对研究的助力，见下）
 //       lnX_p = ln(C̄_p / C_p0)                                   （实验算力 = 训练算力，相对开局）
 //       lnR_p = ln ρ_hist + α_L · lnL_p + α_X · lnX_p + ln f_reg,   d lnQ_p = R_p / Q_p · dt
+//     （v1.3：前三项换成世界层同一个函数 world.researchRateLn——在 2027 年初归一的 CES，替代弹性取公开参数的 σ_R；σ_R = 1 时就是上式。）
 //       d lnS_p = r · max(0, 1 − ln S_p^abs / (S_max ln10)) · d lnQ_p
 //     （玩家这一侧的 ρ_hist、α_L、α_X、r、S_max 都取公开参数 publicResearchParams()，不是这条世界线的；见【信息边界】。）
 //     f_reg = events.regulatorySlowdownFactor(s)：监管减速期内 < 1（PLAN「事件与风险」：研发速度减半，对应世界层给前沿的减速），
@@ -91,7 +92,7 @@ import { trySpend } from './economy';
 import { logEvent, regulatorySlowdownFactor } from './events';
 import { uniform } from './random';
 import { createRng } from './rng';
-import { researchLaborMultiplier } from './world';
+import { researchLaborMultiplier, researchRateLn } from './world';
 import { techEffect } from './tech';
 import type { Decision, DecisionDraft } from './events';
 import type { ActionResult, ResearchAction } from './actions';
@@ -207,7 +208,7 @@ let PUBLIC_PARAMS: WorldParams | null = null;
 
 /**
  * 玩家这一侧研究用的公开参数（R-33）：先验中位那条世界线（与 createInitialState 的 'reference'、markets 的校准、policy 的参考轨迹
- * 同一组中位参数；G_AR、ρ_hist、r 由中位推出）。研究只用其中的 aR0、G_AR、nu、aL、aX、rhoHist、r、Smax，都是公开常数。
+ * 同一组中位参数；G_AR、ρ_hist、r 由中位推出）。研究只用其中的 aR0、G_AR、nu、aL、aX、sigR（v1.3）、rhoHist、r、Smax，都是公开常数。
  * 其中 G_AR 只管研发自动化公开之前；公开之后换成锚点 grok.arAnchorG（researchAutomationParams，见文件头【信息边界】）。
  */
 export function publicResearchParams(): Readonly<WorldParams> {
@@ -353,7 +354,8 @@ export function stepResearch(s: GameState): void {
     const lnL = Math.log(g.researchFundedPerYear / GROK_RESEARCH_USD_PER_YEAR_START) + Math.log(effectiveResearchMultiplier(s));
     const lnX = Math.log(g.trainFlopsSmooth / g.Cp0Flops);
     const reg = regulatorySlowdownFactor(s);
-    const lnR = Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX + (reg === 1 ? 0 : Math.log(reg));   // 不在减速期加 0，逐位不变
+    // v1.3：与世界层同一个函数（CES，公开参数的 σ_R；σ_R = 1 时逐位等于 ln ρ_hist + α_L·lnL + α_X·lnX）。不在减速期加 0，逐位不变
+    const lnR = researchRateLn(p, lnL, lnX) + (reg === 1 ? 0 : Math.log(reg));
     const dlnQ = Math.log1p(Math.exp(lnR - g.lnQp) * dt);
     g.lnQp += dlnQ;
     const head = SmaxLn - lnSpAbs(g);

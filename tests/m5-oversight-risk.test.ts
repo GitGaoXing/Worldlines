@@ -90,7 +90,7 @@ function realPastAR(minC = 2.5): GameState {
   if (base === undefined) {
     const s = createInitialState(1, { worldLine: 'sampled' });
     while (s.oversight.capabilityOOM < minC) {
-      expect(s.day).toBeLessThan(4 * DAYS_PER_YEAR);
+      expect(s.day).toBeLessThan(8 * DAYS_PER_YEAR);   // 只是防死循环（先验 v1.3 下抽样线种子 1 到 c = 3.5 要四年多）
       expect(advance(s, 28, { policy: defaultPolicy }).stoppedBy).toBe('days');
     }
     realCache.set(minC, s);

@@ -2,14 +2,18 @@
 // 数值逐个照搬 prototype/world_v1.mjs；证据等级取自 WORLD_MODEL.md「参数与先验」。
 // 先验区间一律是 90% 区间（5%–95%）。sampleParams 消耗随机数的顺序与原型完全相同。
 
-import { clamp, gauss, logn, norm, type Rng } from '../sim/rng';
+import { clamp, createRng, gauss, logn, norm, type Rng } from '../sim/rng';
+import { deriveStreamSeed } from '../sim/random';
 
 // ============================================================================
 // 模型版本
 // ============================================================================
 
-/** 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。 */
-export const MODEL_VERSION = 'v1.2';
+/**
+ * 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。
+ * v1.3：研究投入里人力与实验算力的替代弹性由固定 1 改成先验 σ_R（sigR），研究投入写成在 2027 年初归一的 CES（world.researchRateLn）。
+ */
+export const MODEL_VERSION = 'v1.3';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -71,7 +75,7 @@ export type EvidenceTier = 'A' | 'B' | 'C' | 'D';
 /** 抽样得到的参数（未含派生量）。 */
 export interface SampledParams {
   H0: number; kappa: number; H_AR: number; stall: number; dAGI: number; dROB: number; dASI: number;
-  gS0: number; aL: number; aX: number; aR0: number; nu: number; Smax: number;
+  gS0: number; aL: number; aX: number; sigR: number; aR0: number; nu: number; Smax: number;
   gK0: number; gKinf: number; psiMax: number; gEff0: number; effMax: number; b0: number; gB: number;
   tauDep: number; Tind: number; Tfloor: number; gRob: number; prod0: number; sigma: number;
   Tsp: number;
@@ -107,6 +111,11 @@ interface PriorBase {
   label: string;
   /** 证据等级；null 表示是定义而不是先验。 */
   tier: EvidenceTier | null;
+  /**
+   * 从哪条随机流抽（v1.3）。缺省：主发生器，按表的顺序消耗。'aux'：从派生子流抽（auxPriorRng：由抽这条世界线之前主发生器的状态派生，
+   * 不推进主发生器），所以加这样的先验不挪动其他参数的随机数流，其余参数与上一版逐条相同。v1.3 起新增的先验都用 'aux'。
+   */
+  stream?: 'aux';
 }
 
 /** H0 专用：中位 × 10^(s·z)，z<0 时 s = scaleLo，否则 scaleHi（测量误差上宽下窄）。消耗 1 个 gauss。 */
@@ -141,6 +150,18 @@ export const PRIORS: readonly PriorSpec[] = [
   { key: 'gS0', kind: 'lognormal', median: 0.5, p5: 0.3, p95: 0.8, unit: 'OOM/年', label: '无 AI 助力时的软件效率进步', tier: 'B' },
   { key: 'aL', kind: 'normal', mean: 0.4, p5: 0.15, p95: 0.65, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的人力指数 α_L', tier: 'C' },
   { key: 'aX', kind: 'normal', mean: 0.35, p5: 0.1, p95: 0.6, clampLo: 0.05, clampHi: 0.9, unit: '—', label: '研究投入的实验算力指数 α_X', tier: 'C' },
+  // v1.3：研究投入里人力与实验算力的替代弹性 σ_R（v1.2 及以前固定为 1，即柯布-道格拉斯；不要和 sigma = σ_Y 混淆）。研究投入按 σ_R 写成
+  // 在 2027 年初归一的 CES（world.researchRateLn），起点的研究速度与 v1.2 相同；σ_R < 1 时 AI 研究员远多于实验算力之后研究被算力卡住。
+  // 依据（调度方已核实）：
+  // - Whitfill & Wu，arXiv 2507.23181v2（2025-08）：4 家实验室 27 个公司-年，用工资与算力价格比识别。算力口径 σ = 2.58（SE 0.34），
+  //   前沿实验口径 σ ≈ −0.10（≈ 0，近乎完全互补）；稳健性检验 −0.77 到 2.77，作者说对口径很敏感。
+  // - Davidson，Forethought（2025-04，05-18 更新）「Will compute bottlenecks prevent a software intelligence explosion?」：
+  //   最佳猜测 −0.2 < ρ < 0，即 σ 0.83–1。
+  // - Erdil & Barnett，Epoch（2025-03）：借用 Oberfield & Raval 的 0.7；σ = 0.7 时软件独自的爆炸在 1 个量级内熄火；不排除 ≥ 1。
+  // - Gechert 等，CEPR DP15687（2021）元分析：资本与劳动的替代弹性校正发表偏差后约 0.3（未核实，只看到摘要）。
+  // 中位取 0.8（Forethought 与 Epoch 之间），90% 区间 0.35–1.8（下沿覆盖校正后的经济学估计，上沿给 Whitfill & Wu 的算力口径留余地）；
+  // σ_R < 1 的世界线约占 67%。不截断。从派生子流抽（stream: 'aux'），其余参数与 v1.2 逐条相同。
+  { key: 'sigR', kind: 'lognormal', median: 0.8, p5: 0.35, p95: 1.8, unit: '—', label: '研究投入里人力与实验算力的替代弹性 σ_R', tier: 'C', stream: 'aux' },
   // v1.1：0.4–0.8 → 0.6–0.9（人力放大 1/(1−a_R0) = 2.5–10 倍，中位 4 倍）。依据是前沿实验室自己的数：METR 2026-11 对 Anthropic 的评估
   // （能力进展速度是 2025-10 之前的 1.9 倍，95% 区间 1.5–2.8，其中约八成归因于 AI）、Anthropic 披露合并的代码八成以上由 Claude 写、
   // 人均合并代码量约为 2024 年的 8 倍、员工自评中位约 4 倍；Google 披露约 75% 的新代码由 AI 生成；OpenAI 每个人类工作日对应 3.1 个 agent 工作日。
@@ -208,16 +229,29 @@ function deriveParams(p: WorldParams, over: Partial<WorldParams>): void {
   p.explosive = p.r * p.aL;
 }
 
+/** v1.3：stream 为 'aux' 的先验所用子流的名字（deriveStreamSeed 的第二个参数；与原型 AUX_PRIOR_STREAM_ID 相同）。 */
+export const AUX_PRIOR_STREAM_ID = 'priorAux';
+
+/**
+ * stream 为 'aux' 的先验所用的子流（v1.3）：种子 = deriveStreamSeed(rng 现在的状态, AUX_PRIOR_STREAM_ID)。只读 rng.state，不推进 rng，
+ * 所以主发生器的随机数流与没有这些先验时相同。与原型 auxRng 同一办法（原型读 mulberry32 闭包的 state()）。
+ */
+export function auxPriorRng(rng: Rng): Rng {
+  return createRng(deriveStreamSeed(rng.state, AUX_PRIOR_STREAM_ID));
+}
+
 /**
  * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
  * 再计算派生量。`priors` 换一张先验表（“我的信念”、回测的 2019 先验）；表里各项的顺序和种类决定随机数的消耗，
  * 所以改动的表要保持与 PRIORS 相同的键和顺序。默认值下与原型逐位相同。
+ * stream 为 'aux' 的先验（v1.3 的 σ_R）从 `aux` 抽：默认是进来时由 rng 的状态派生的子流（auxPriorRng），不推进 rng，其余参数与 v1.2
+ * 逐条相同。信号面板按潜变量重放随机数时把同一个重放发生器同时传给 rng 和 aux，表里的全部先验就按表的顺序消耗它。
  */
-export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS): WorldParams {
+export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS, aux: Rng = auxPriorRng(rng)): WorldParams {
   const raw: Record<string, number | boolean> = {};
   for (let i = 0; i < priors.length; i++) {
     const s = priors[i];
-    raw[s.key] = drawPrior(rng, s);
+    raw[s.key] = drawPrior(s.stream === 'aux' ? aux : rng, s);
   }
   Object.assign(raw, over);
   const p = raw as unknown as WorldParams;
@@ -227,7 +261,7 @@ export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: 
 
 /** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
-  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, aR0: 0.70, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
   tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
 };
@@ -298,6 +332,11 @@ export const AMDAHL_POST_AR_EXP = 3;
 export const LH_GROWTH0 = 0.2;
 /** 人类研究人力增速的半衰期，年。 */
 export const LH_GROWTH_HALFLIFE = 5;
+/**
+ * 研究投入的 CES（v1.3）：|ρ_R| = |(σ_R − 1)/σ_R| 小于它时按柯布-道格拉斯算（v1.2 的原式，逐位不变）。两式之差约 ρ_R × 投入对数的
+ * 方差 / 2，CES 式的舍入误差约 1e-16 / ρ_R，两者在 1e-9 附近相当（都约 1e-7）。与原型 RESEARCH_CES_RHO_EPS 相同。
+ */
+export const RESEARCH_CES_RHO_EPS = 1e-9;
 
 // ---- 监管减速
 /** G 距 AR 还差这么多 OOM 时开始监管减速。 */
