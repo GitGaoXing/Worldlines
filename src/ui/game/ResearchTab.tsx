@@ -76,6 +76,12 @@ function magnitudeText(x: number): string {
   return `10 的 ${Math.round(Math.log10(x))} 次方`;
 }
 
+/** 量级话接量词：数字和量词之间空一格（“500 名”），“10 的 k 次方”后面直接接（“10 的 8 次方名”）。 */
+function magnitudeWith(x: number, unit: string): string {
+  const m = magnitudeText(x);
+  return /\d$/.test(m) ? `${m} ${unit}` : `${m}${unit}`;
+}
+
 /** 可重复节点的量按单位写（芯片能效与建造页同写法：每瓦每秒的算力）。 */
 function repeatValueText(unit: string, x: number): string {
   if (unit === 'FLOP/J') return `${formatFlops(x)}/W`;
@@ -115,9 +121,9 @@ function ProgressCard({ v }: { v: ResearchTabView }) {
       </ValueList>
       <Disclosure summary="详细">
         <p class="fineprint">
-          研究速度相当于约 {magnitudeText(v.speedPerYear)} 名人类研究员全年工作
+          研究速度相当于约 {magnitudeWith(v.speedPerYear, '名')}人类研究员全年工作
           {v.perResearcherMultiple !== null
-            ? `：研发人力 ${personYears(v.laborPersonYearsPerYear)}/年，每人折合约 ${magnitudeText(v.perResearcherMultiple)} 名（Grok 的研发放大倍数、实验算力和人多了的边际递减合在一起）。`
+            ? `：研发人力 ${personYears(v.laborPersonYearsPerYear)}/年，每人折合约 ${magnitudeWith(v.perResearcherMultiple, '名')}（Grok 的研发放大倍数、实验算力和人多了的边际递减合在一起）。`
             : '。'}
         </p>
       </Disclosure>
