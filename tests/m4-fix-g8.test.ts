@@ -268,7 +268,7 @@ describe('月面倍增迭代', () => {
 
 describe('存档：等级进 tech.levels，旧档读进来等级为 0，不升版本', () => {
   it('第 6 版旧档（没有 G8 的两个效果键、没有新节点的等级）读进来：五个节点 0 级，效果按 1，接着推进没有 NaN', () => {
-    expect(SCHEMA_VERSION).toBe(6);
+    expect(SCHEMA_VERSION).toBe(7); // M5 地基升到 7；这里存的是当前版本的档，不经迁移
     const s = started();
     advance(s, 60, { policy: defaultPolicy });
     const env = JSON.parse(serializeState(s)) as { state: GameState };

@@ -57,9 +57,20 @@
 //   （markets.playerCognitiveShare，读季度市场快照里的 c_j 与前沿 G——M4-M，与世界页签、认知市场同一个快照；不读隐藏的 G_AGI，
 //   也不读 world.reading 的真值）。
 //   share = 0 时以上全部不生效（不加占用、不乘成本、不改 slip、不多抽随机数），与没有这个设置逐位相同。
+// 【M5 地基（F5）】（设计 6.7、D5b 3.2.1 / 3.2.6 / 3.3.3；调度方 Q-12、Q-14 改判、QB-2）
+//   - 新业务域 deepSpace（深空作业，排在最后）：阶段四起开放（domainUnavailableReason）；占用 = DELEGATION_SLOTS_BY_AUTONOMY[档] ×
+//     deepSpaceLoad(s)，deepSpaceLoad = max(1, 深空质量 / DEEPSPACE_LOAD_REF_KG)^DEEPSPACE_LOAD_EXP，深空质量 = 两支舰队 + 计算层；
+//     档取 max(现在的委托档, 进行中各轮锁定的档)（一轮开始时锁定，中途降档到下一轮才少占）。没委托、没有进行中的轮时为 0，
+//     所以阶段一至三的占用、事故抽样（drawCulprit 跳过占用为 0 的域）逐位不变。
+//   - OversightState 预留 D5b 3.2.1 的字段（alignmentOOM … stallUntilDay，初值照表；地基只写 exposureShare、exposureWeeks、
+//     worstYearShare，其余由 D5 接）。
+//   - 52 周环形窗口 exposureWeeks：每周“看不住占比”的周平均（recordExposureWeek，stepOversight 每天调；地基传 unsup / used，
+//     D5 换成 exposureShare(s)）；世界层周步那天（周末）重新求和 52 格、更新 worstYearShare（任意连续 52 周均值的历史最大，Q-3）。
+//   - 'alignmentBrink' 决策注册（resolveAlignmentBrinkDecision 是桩）。对数饱和不做（Q-14 改判）。M5-D5b 的常数在 balance，地基里没人读。
 // 【不许碰】别的切片；DELEGATION_DOMAINS 的成员（改要先和调度方商量）。
 
 import {
+  DEEPSPACE_LOAD_EXP, DEEPSPACE_LOAD_REF_KG, SYMBIOSIS_WINDOW_WEEKS,
   ALIGNMENT_INCIDENT_RECUR_P_WEEK, ALIGNMENT_INCIDENT_RISK, ALIGNMENT_LOSS_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK,
   ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, AUTORESEARCH_LOAD_EXP, DAYS_PER_WEEK, DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY,
   GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_REVENUE_DAYS, INCIDENT_AUDIT_RISK_DROP, INCIDENT_CREDIBILITY_LOSS,
@@ -81,12 +92,13 @@ import type { ActionType } from './actions';
 import type { Decision, DecisionDraft, DecisionOption } from './events';
 import type { GameState, InitContext } from './state';
 
-/** 可以委托给 Grok 的业务域（顺序即界面顺序）。 */
-export const DELEGATION_DOMAINS = ['launchOps', 'production', 'computeAlloc', 'buildout', 'autoResearch'] as const;
+/** 可以委托给 Grok 的业务域（顺序即界面顺序）。M5 地基在最后加 deepSpace（深空作业，阶段四起）。 */
+export const DELEGATION_DOMAINS = ['launchOps', 'production', 'computeAlloc', 'buildout', 'autoResearch', 'deepSpace'] as const;
 export type DelegationDomain = (typeof DELEGATION_DOMAINS)[number];
 
 export const DELEGATION_DOMAIN_LABELS: Readonly<Record<DelegationDomain, string>> = {
   launchOps: '发射排程', production: '卫星与芯片的生产配置', computeAlloc: '算力分配', buildout: '扩建立项', autoResearch: '自动研究',
+  deepSpace: '深空作业',
 };
 
 /**
@@ -95,6 +107,7 @@ export const DELEGATION_DOMAIN_LABELS: Readonly<Record<DelegationDomain, string>
  */
 export function domainUnavailableReason(s: Readonly<GameState>, d: DelegationDomain): string | null {
   if (d === 'computeAlloc' && s.phase.current < 2) return '要到阶段二才能把算力分配交给 Grok';
+  if (d === 'deepSpace' && s.phase.current < 4) return '要到阶段四才能把深空作业交给 Grok';
   return null;
 }
 
@@ -105,6 +118,8 @@ export const DOMAIN_ACTION_TYPES: Readonly<Record<DelegationDomain, readonly Act
   computeAlloc: ['setComputeAllocation'],
   buildout: ['startProject', 'setProjectFunding'],
   autoResearch: ['setResearchQueue'],
+  // M5：深空作业（小行星带与水星的日常操作；计算层规划、回收舰队、揭晓归玩家）。代做的规则由 I5 写进 policy.DOMAIN_POLICIES。
+  deepSpace: ['setFleetPlan', 'launchBeltSeeds', 'orderVitamins', 'setBeltSplit', 'setBeamPower', 'launchMercurySeeds', 'setSwarmSplit', 'setStormPolicy'],
 };
 
 /** 自主程度：0 = 不委托，1 = 建议后执行，2 = 常规自主，3 = 完全自主（占用格数见 balance.DELEGATION_SLOTS_BY_AUTONOMY）。 */
@@ -151,6 +166,30 @@ export interface OversightState {
    * 占监督容量、降人力成本、常规项目快一点（见文件头）。
    */
   jobsToGrok: { share: number; appliedDay: number };
+  // ---- M5 地基预留（D5b 3.2.1；地基只写 exposureShare、exposureWeeks、worstYearShare，其余由 D5 接）----
+  /** 对齐水平 A，OOM（与 capabilityOOM 同单位）。 */
+  alignmentOOM: number;
+  /** 当天的能力 c，OOM（缓存给界面）。 */
+  capabilityOOM: number;
+  /** c 的增速，OOM/年（按 ALIGN_GROWTH_SMOOTH_DAYS 指数平滑）。 */
+  capabilityGrowthOOMPerYear: number;
+  /** 当天的看不住占比，0–1（地基：无人看管的占用 / 总占用；没有占用为 0）。 */
+  exposureShare: number;
+  /** 52 周环形窗口（下标 = 周数 mod SYMBIOSIS_WINDOW_WEEKS）：每周看不住占比的周平均，0–1（这周已过的天数按 1/7 累加）。 */
+  exposureWeeks: number[];
+  /** 任意连续 52 周看不住占比均值的历史最大，0–1（人机共生结局要求 ≤ SYMBIOSIS_UNSUP_SHARE_MAX；Q-3、QB-2）。 */
+  worstYearShare: number;
+  /** 对齐临界决策（'alignmentBrink'）是否武装。 */
+  brinkArmed: boolean;
+  /** 事故造成的停工，到第几天（不含）为止；键是业务域或 'jobs'。 */
+  stallUntilDay: Partial<Record<DelegationDomain | 'jobs', number>>;
+}
+
+/** 空的 52 周窗口。 */
+export function emptyExposureWeeks(): number[] {
+  const w: number[] = [];
+  for (let i = 0; i < SYMBIOSIS_WINDOW_WEEKS; i++) w.push(0);
+  return w;
 }
 
 export function initOversight(_ctx: InitContext): OversightState {
@@ -164,6 +203,9 @@ export function initOversight(_ctx: InitContext): OversightState {
     risk: 0, peakRisk: 0, maxUnsupervisedShare: 0, incidentArmed: true, incidents: 0,
     lostControl: false, lostControlDay: null,
     jobsToGrok: { share: 0, appliedDay: -1 },
+    alignmentOOM: 0, capabilityOOM: 0, capabilityGrowthOOMPerYear: 0,
+    exposureShare: 0, exposureWeeks: emptyExposureWeeks(), worstYearShare: 0,
+    brinkArmed: true, stallUntilDay: {},
   };
 }
 
@@ -243,16 +285,43 @@ export function autoResearchSlots(s: GameState, autonomy: number): number {
   return (DELEGATION_SLOTS_BY_AUTONOMY[autonomy] ?? 0) * s.oversight.researchThrottle * autoResearchLoadFactor(s, autonomy);
 }
 
-/** 一个业务域按某一档委托时占几格（0 档为 0）：自动研究见 autoResearchSlots，其余域是基准格数。界面的各档预览也用它。 */
+/** （M5）深空作业的规模，kg：两支自复制舰队 + 已建的计算层（设计 6.7 的 opsKg）。 */
+export function deepSpaceOpsKg(s: GameState): number {
+  let kg = s.belt.fleet.fleetKg + s.swarm.fleet.fleetKg;
+  const ls = s.brain.layers;
+  for (let i = 0; i < ls.length; i++) kg += ls[i].massKg;
+  return kg;
+}
+
+/** （M5）深空作业的负荷倍数（≥ 1）：max(1, 深空质量 / DEEPSPACE_LOAD_REF_KG)^DEEPSPACE_LOAD_EXP。 */
+export function deepSpaceLoad(s: GameState): number {
+  const r = deepSpaceOpsKg(s) / DEEPSPACE_LOAD_REF_KG;
+  return r > 1 ? Math.pow(r, DEEPSPACE_LOAD_EXP) : 1;
+}
+
+/** （M5）进行中的各轮锁定的自主档里最高的（没有进行中的轮为 0）。深空的占用按 max(委托档, 它) 算（设计 6.7）。 */
+export function deepSpaceLockedAutonomy(s: GameState): number {
+  const b = s.belt.fleet.cycle, m = s.swarm.fleet.cycle;
+  const a = b !== null ? b.autonomy : 0, c = m !== null ? m.autonomy : 0;
+  return a > c ? a : c;
+}
+
+/** 一个业务域按某一档委托时占几格（0 档为 0）：自动研究见 autoResearchSlots，深空作业乘 deepSpaceLoad，其余域是基准格数。界面的各档预览也用它。 */
 export function domainSlotsAt(s: GameState, d: DelegationDomain, autonomy: number): number {
   if (autonomy <= 0) return 0;
   if (d === 'autoResearch') return autoResearchSlots(s, autonomy);
+  if (d === 'deepSpace') return (DELEGATION_SLOTS_BY_AUTONOMY[autonomy] ?? 0) * deepSpaceLoad(s);
   return DELEGATION_SLOTS_BY_AUTONOMY[autonomy] ?? 0;
 }
 
-/** 一个业务域现在占几格监督容量（没委托为 0）。 */
+/** 一个业务域现在占几格监督容量（没委托为 0）。深空作业按 max(委托档, 进行中各轮锁定的档)。 */
 export function domainSlots(s: GameState, d: DelegationDomain): number {
-  return domainSlotsAt(s, d, s.oversight.delegations[d].autonomy);
+  const a = s.oversight.delegations[d].autonomy;
+  if (d === 'deepSpace') {
+    const locked = deepSpaceLockedAutonomy(s);
+    return domainSlotsAt(s, d, locked > a ? locked : a);
+  }
+  return domainSlotsAt(s, d, a);
 }
 
 /** 当前的监督占用，格（各已委托业务域之和，加上“岗位交给 Grok”占的格；份额为 0 时不加）。 */
@@ -513,6 +582,7 @@ export function stepOversight(s: GameState): void {
     const share = unsup / used;
     if (share > o.maxUnsupervisedShare) o.maxUnsupervisedShare = share;
   }
+  recordExposureWeek(s, used > 0 ? unsup / used : 0);   // M5 地基：52 周窗口（D5 换成 exposureShare(s)）
 
   // ---- 对齐风险（按日累积周速率的 1/7）
   const up = unsup > 0 ? unsup * ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK * techEffect(s, 'alignmentRiskRate') : 0;
@@ -540,6 +610,43 @@ export function stepOversight(s: GameState): void {
   } else if (isWorldStepDay(s.day) && uniform(s.rng, 'oversight') < ALIGNMENT_INCIDENT_RECUR_P_WEEK * (o.risk / ALIGNMENT_INCIDENT_RISK)) {
     triggerIncident(s, used);
   }
+}
+
+// ============================================================================
+// M5 地基：52 周窗口与对齐临界（见文件头）
+// ============================================================================
+
+/**
+ * 记一天的看不住占比 share（0–1）：写 exposureShare；周首那天把当周的格清零，每天往当周的格加 share / 7（一周下来就是周平均）；
+ * 周末（世界层周步那天，isWorldStepDay）重新求和 52 格（不做滚动加减，免得浮点漂移），用 和 / 52 更新 worstYearShare。
+ * 开局不满 52 周时没到的周按 0 计（它们是第一个完整窗口的子集，不会抬高最大值）。stepOversight 每天调一次；热路径不分配内存。
+ */
+export function recordExposureWeek(s: GameState, share: number): void {
+  const o = s.oversight;
+  const x = share > 0 ? (share < 1 ? share : 1) : 0;
+  o.exposureShare = x;
+  const w = o.exposureWeeks, n = w.length;
+  const slot = Math.floor(s.day / DAYS_PER_WEEK) % n;
+  if (s.day % DAYS_PER_WEEK === 0) w[slot] = 0;
+  if (x > 0) w[slot] += x / DAYS_PER_WEEK;
+  if (isWorldStepDay(s.day)) {
+    const m = exposureWindowMean(s);
+    if (m > o.worstYearShare) o.worstYearShare = m;
+  }
+}
+
+/** 52 周窗口的均值（逐格求和 / 格数）；界面“最近 12 个月无人看管”与 I-13 用。 */
+export function exposureWindowMean(s: Readonly<GameState>): number {
+  const w = s.oversight.exposureWeeks;
+  let sum = 0;
+  for (let i = 0; i < w.length; i++) sum += w[i];
+  const m = sum / w.length;
+  return m < 1 ? m : 1;
+}
+
+/** 'alignmentBrink' 决策的处理（地基：桩，接受任何已有选项、不改状态；D5 实现 D5b 3.3.3 的三个选项）。 */
+export function resolveAlignmentBrinkDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+  return { ok: true };
 }
 
 /** 'alignmentIncident' 决策的处理（d.ref = 出事的业务域，或 'jobsToGrok'）。 */

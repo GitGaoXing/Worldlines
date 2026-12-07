@@ -296,7 +296,7 @@ describe('存档', () => {
   });
 
   it('第 5 版 → 第 6 版：快照 = 存档那天的真值、冲击与其方差全为 0、marketShock 取派生种子、当季最后一天照常更新；其余字段原样', () => {
-    expect(SCHEMA_VERSION).toBe(6);
+    expect(SCHEMA_VERSION).toBe(7); // M5 地基升到 7：读进来再走一步 6 → 7（新切片取初值，与新开局同一局的相同）
     const s = createInitialState(21);
     advance(s, 150, { policy: defaultPolicy });
     const r = deserializeState(toV5(s));
@@ -304,7 +304,7 @@ describe('存档', () => {
     if (!r.ok) return;
     expect(r.migratedFrom).toBe(5);
     const m = r.state;
-    expect(m.schema).toBe(6);
+    expect(m.schema).toBe(7);
     expect(withoutM4M(m)).toEqual(withoutM4M(s));
     expect(m.markets.snapshot).toEqual(snapshotFromReading(s.world.reading, s.day));
     expect(m.markets.snapshot.nextDay).toBe(2 * MARKET_SNAPSHOT_INTERVAL_DAYS - 1);

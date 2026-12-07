@@ -26,6 +26,18 @@ export const MERCURY_SEMI_MAJOR_AXIS_AU = 0.387;
 export const MERCURY_ESCAPE_VELOCITY_M_S = 4250;
 /** Earth-Moon mean distance, m (IAU / NASA lunar fact sheet). */
 export const EARTH_MOON_DISTANCE_M = 3.844e8;
+/** 小行星带的代表半径，AU（M5 设计 6.1、6.3：主带中心约 2.7 AU；阶段四舰队的工作距离）。 */
+export const ASTEROID_BELT_CENTER_AU = 2.7;
+/** 小行星带总质量，kg（约 2.4×10²¹ kg，主带质量估计的常用值；待核：M5 研究清单 R-9，归 R5）。 */
+export const ASTEROID_BELT_MASS_KG = 2.4e21;
+/** 火星质量，kg（0.64171×10²⁴ kg 取三位；NASA Mars fact sheet 的标准值，待核：R-10，归 R5）。 */
+export const MARS_MASS_KG = 6.42e23;
+/** 金星质量，kg（4.8673×10²⁴ kg 取三位；NASA Venus fact sheet 的标准值，待核：R-10，归 R5）。 */
+export const VENUS_MASS_KG = 4.87e24;
+/** 火星逃逸速度，m/s（5.03 km/s；NASA Mars fact sheet 的标准值，待核：R-10，归 R5）。 */
+export const MARS_ESCAPE_VELOCITY_M_S = 5030;
+/** 金星逃逸速度，m/s（10.36 km/s；NASA Venus fact sheet 的标准值，待核：R-10，归 R5）。 */
+export const VENUS_ESCAPE_VELOCITY_M_S = 10360;
 
 // ------------------------------------------------------------------- power
 
@@ -187,6 +199,26 @@ export function shellAreaM2(distanceAU: number): number {
 }
 
 /**
+ * 只向外辐射的整壳（或部分壳）的平衡温度，K：T = (L / (4π r² ε σ))^¼（M5 设计 8.1：吸收的阳光全部从外表面辐射；与覆盖份额无关）。
+ * @param distanceAU 壳的半径，AU
+ * @param emissivity 外表面发射率 ε，0..1
+ */
+export function shellTempK(distanceAU: number, emissivity: number): number {
+  const r = distanceAU * AU_M;
+  return (SOLAR_LUMINOSITY_W / (4 * Math.PI * r * r * emissivity * STEFAN_BOLTZMANN)) ** 0.25;
+}
+
+/** {@link shellTempK} 的反函数：平衡温度为 tempK 的壳的半径，AU = √(L / (4π ε σ T⁴)) / AU。 */
+export function shellRadiusAu(tempK: number, emissivity: number): number {
+  return Math.sqrt(SOLAR_LUMINOSITY_W / (4 * Math.PI * emissivity * STEFAN_BOLTZMANN * tempK ** 4)) / AU_M;
+}
+
+/** 单面辐射掉 powerW 所需的面积，m² = P / (ε σ T⁴)（M5 设计 8.1：计算层第 1 层的辐射面积）。 */
+export function radiatingAreaM2(powerW: number, tempK: number, emissivity: number): number {
+  return powerW / (emissivity * STEFAN_BOLTZMANN * tempK ** 4);
+}
+
+/**
  * Mass of a swarm covering part of a shell, kg.
  * @param coverageFraction fraction of the shell covered, 0..1
  * @param distanceAU shell radius, AU
@@ -206,6 +238,24 @@ export function doublings(from: number, to: number): number {
 /** One-way light travel time, s. @param distanceM distance, m */
 export function lightDelaySeconds(distanceM: number): number {
   return distanceM / SPEED_OF_LIGHT_M_S;
+}
+
+// --------------------------------------------------------------- transfers
+
+/**
+ * 两条共面圆轨道之间霍曼转移的飞行时间（转移椭圆周期的一半），年 = 0.5 × ((a1 + a2) / 2)^1.5（开普勒第三定律，半长轴用 AU、周期用恒星年；
+ * 忽略行星质量）。1 AU → 2.7 AU 约 1.26 年（M5 设计 6.1）。
+ */
+export function hohmannHalfPeriodYears(a1Au: number, a2Au: number): number {
+  return 0.5 * ((a1Au + a2Au) / 2) ** 1.5;
+}
+
+/**
+ * 同上，换成天：年数 × daysPerYear。游戏日历一年 364 天（balance.DAYS_PER_YEAR），本文件不依赖 balance，所以由调用方传进来
+ * （1 → 2.7 AU 在 364 天的日历上约 458 天）。
+ */
+export function hohmannHalfPeriodDays(a1Au: number, a2Au: number, daysPerYear: number): number {
+  return hohmannHalfPeriodYears(a1Au, a2Au) * daysPerYear;
 }
 
 // -------------------------------------------------------------------- Moon

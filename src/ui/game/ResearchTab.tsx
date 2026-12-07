@@ -50,6 +50,11 @@ const FLAG_LABELS: Readonly<Record<TechFlag, string>> = {
   padCapMultiDaily: '发射台年上限的“一天多次”档（还要环评扩容项目）',
   spaceGradeChips: 'Terafab 可以产空间级（耐辐射）芯片',
   neuralinkL4: 'Neuralink 4 级：人机共生结局的前提',
+  // M5 地基 F5 只补标签（类型要求；文案由 H5 定）
+  beltSeeds: '可以向小行星带发射自复制种子（阶段四起）',
+  powerBeaming: '可以从内侧向小行星带送电',
+  mercuryMining: '可以开采水星',
+  microFab: '小行星带可以建微型 Terafab 网络、就地造芯片',
 };
 
 /** 自动研究各档的名字（与公司页签监督面板的档位同名）。 */

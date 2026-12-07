@@ -51,7 +51,7 @@ describe('M3 地基：新切片与桩', () => {
   it('开局有四个新切片，初值是中性的，状态是纯 JSON', () => {
     const s = createInitialState(1);
     expect(s.schema).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(6); // M4 地基升到 5（新切片 optimus、lunar），4 → 5 的迁移见 tests/m4-foundation.test.ts；M4-M 升到 6（季度市场快照），5 → 6 见 tests/m4-m.test.ts
+    expect(SCHEMA_VERSION).toBe(7); // M4 地基升到 5（新切片 optimus、lunar），4 → 5 的迁移见 tests/m4-foundation.test.ts；M4-M 升到 6（季度市场快照），5 → 6 见 tests/m4-m.test.ts；M5 地基升到 7，6 → 7 见 tests/m5-foundation.test.ts
     expect(s.markets.cats.map((m) => m.revenuePerYear)).toEqual([0, 0, 0, 0, 0, 0]);
     for (const k of TECH_EFFECT_KEYS) expect(techEffect(s, k)).toBe(1);
     for (const k of TECH_BONUS_KEYS) expect(techBonus(s, k)).toBe(0);

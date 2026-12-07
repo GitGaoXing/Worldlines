@@ -10,6 +10,8 @@
 //   merger → companies，board → economy，leaseExpiry → compute，launchAnomaly → launch，
 //   projectMilestone → projects，modelRelease → research；M3：forecastQuestion → signals，regulatory、worldMilestone → events（本文件
 //   resolveEventDecision），alignmentIncident → oversight。
+//   M5 地基注册（处理函数是桩，各包实现）：ending、frontierWarning → meta（D5）；vitaminOrder、defectRunaway、spaceTreaty → belt（A5）；
+//   swarmCollision、mercuryOutcry → swarm（B5）；layerPlan、matterSource → brain（C5）；alignmentBrink → oversight（D5）。
 //
 // 【M2 的行为】stepEvents 每天检查排程（tick 顺序 1，在 companies 之前）：
 // - 董事会：第一次在开局后一个间隔（阶段一 = 91 天，第二季度第一天），之后每个间隔一次，
@@ -69,7 +71,17 @@ export type DecisionKind =
   | 'forecastQuestion' | 'regulatory' | 'worldMilestone' | 'alignmentIncident'
   // M4 新增（阶段二起才会出现）：壳层碰撞级联与太阳风暴（orbital，'orbit' 流）、Terafab 良率爬坡（chips）、
   // Optimus 召回（optimus，'optimus' 流）。处理函数见 actions.DECISION_HANDLERS，各在所属模块里实现。
-  | 'kesslerCascade' | 'solarStorm' | 'terafabYield' | 'optimusRecall';
+  | 'kesslerCascade' | 'solarStorm' | 'terafabYield' | 'optimusRecall'
+  // M5 地基注册（阶段四起才会出现；对齐临界见 D5b 3.3.3）：结局、地球配套、缺陷失控、戴森群碰撞、计算层规划、物质来源、前沿预警、
+  // 太空条约、水星抗议、对齐临界。处理函数见 actions.DECISION_HANDLERS（地基里是桩）；草稿各包写，地基只有 stubDecisionDraft。
+  | 'ending' | 'vitaminOrder' | 'defectRunaway' | 'swarmCollision' | 'layerPlan' | 'matterSource' | 'frontierWarning'
+  | 'spaceTreaty' | 'mercuryOutcry' | 'alignmentBrink';
+
+/** M5 地基注册的十个决策种类（顺序同上）。 */
+export const M5_DECISION_KINDS = [
+  'ending', 'vitaminOrder', 'defectRunaway', 'swarmCollision', 'layerPlan', 'matterSource', 'frontierWarning',
+  'spaceTreaty', 'mercuryOutcry', 'alignmentBrink',
+] as const satisfies readonly DecisionKind[];
 
 export interface DecisionOption {
   id: string;
@@ -94,6 +106,17 @@ export interface Decision {
 
 /** openDecision 的输入（id 和 openedDay 由 events 分配）。 */
 export type DecisionDraft = Omit<Decision, 'id' | 'openedDay'>;
+
+/**
+ * M5 地基：新决策种类的桩草稿（一个“知道了”选项；正文与选项由各包写自己的 makeXDecision 替换）。测试与界面预览用；
+ * 地基里没有任何地方开这些决策。
+ */
+export function stubDecisionDraft(kind: DecisionKind, ref: string | null = null): DecisionDraft {
+  return {
+    kind, title: kind, body: '（地基桩：这个决策的正文与选项还没有实现）',
+    options: [{ id: 'ok', label: '知道了', detail: '' }], defaultOptionId: 'ok', ref,
+  };
+}
 
 export type LogTone = 'good' | 'bad' | 'info';
 

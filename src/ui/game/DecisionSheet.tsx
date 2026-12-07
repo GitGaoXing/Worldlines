@@ -16,6 +16,9 @@ export const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
   merger: '合并', board: '董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
   forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
   kesslerCascade: '轨道碰撞', solarStorm: '太阳风暴', terafabYield: 'Terafab 良率', optimusRecall: 'Optimus 召回',
+  // M5 地基 F5 只补标签（类型要求；文案由 H5 定）
+  ending: '结局', vitaminOrder: '配套订单', defectRunaway: '缺陷失控', swarmCollision: '群内碰撞', layerPlan: '计算层规划',
+  matterSource: '物质来源', frontierWarning: '前沿预警', spaceTreaty: '太空条约', mercuryOutcry: '水星舆论', alignmentBrink: '对齐边缘',
 };
 
 export function DecisionSheet() {

@@ -22,6 +22,12 @@ import { initLunar } from '../sim/lunar';
 import { initDepot, initGrowth, initMassDay, shellDoseRadPerYear } from '../sim/orbital';
 import { initSps } from '../sim/sps';
 import { PHASE_ONE_MODULE_ID } from '../sim/chips';
+import { initReplication } from '../sim/replication';
+import { initBelt } from '../sim/belt';
+import { initSwarm } from '../sim/swarm';
+import { initBrain } from '../sim/brain';
+import { initRun } from '../sim/meta';
+import { emptyExposureWeeks } from '../sim/oversight';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -373,8 +379,49 @@ function migrate5to6(o: Json): Json {
   return { ...o, rng, markets: { ...(o.markets as Json), snapshot, shock, shockVar } };
 }
 
+/**
+ * 第 6 版 → 第 7 版（M5 地基 F5；设计第 19 节，按 D5b 与调度方 Q-16 修正）。5 → 6 冻结，不再改。
+ * - 新切片 replication、belt、swarm、brain、run：取当前代码的初值（initX 只用常数与开局输入，不读世界线参数也不抽随机数）。
+ *   replication.paceScale 是先验中位换算的值（设计 15.4，≈ 1.08；第 19 节草稿写的 1 与 15.4 冲突，按 15.4），post 为 null。
+ *   run：id = null、第 1 局、空 loadout（旧存档没有跨局输入）。新切片插在 lunar 之后，键的顺序与新开局相同。
+ * - oversight：补 D5b 3.2.1 的字段（初值照表：exposureWeeks 52 个 0，worstYearShare 0，brinkArmed true，stallUntilDay {}……）、
+ *   delegations.deepSpace = { autonomy 0 }。
+ * - rng：补随机流 replication（种子由主种子和流名派生；已有的流不动）。
+ * - tech：效果、加成、标志的缓存按当前节点表从 done 与 levels 重算（新键齐全；地基第二步挪了节点、加了标志）。
+ * - signals.questions[i].kind：不写，缺省读作 'milestone'（signals.questionKind）。events.announced 里旧的 'ms:K1'、'ms:K2' 保留。
+ * 注意：M5 期间不发布，后面的包（一波、P5）要加的存档字段直接加进这个迁移（Q-15）；这里调的是当前代码的 initX——M5 发布之后
+ * 谁再改这些 initX 的形状，要先把这里写死成第 7 版的值。
+ */
+function migrate6to7(o: Json): Json {
+  const seed = (o.seed as number) | 0;
+  const rng = { ...(o.rng as Json) };
+  if (typeof rng.replication !== 'number') rng.replication = deriveStreamSeed(seed, 'replication');
+  const ov = o.oversight as Json;
+  const delegations = { ...(ov.delegations as Json) };
+  if (delegations.deepSpace === undefined) delegations.deepSpace = { autonomy: 0, sinceDay: null, lastRunDay: null };
+  const oversight: Json = {
+    ...ov, delegations,
+    alignmentOOM: 0, capabilityOOM: 0, capabilityGrowthOOMPerYear: 0,
+    exposureShare: 0, exposureWeeks: emptyExposureWeeks(), worstYearShare: 0, brinkArmed: true, stallUntilDay: {},
+  };
+  const tech = o.tech as Json;
+  const levels = (tech.levels as Record<string, number> | undefined) ?? {};
+  const cache = techCacheFor(tech.done as string[], levels);
+  const added: Json = { replication: initReplication(), belt: initBelt(), swarm: initSwarm(), brain: initBrain(), run: initRun() };
+  const out: Json = {};
+  for (const k of Object.keys(o)) {
+    if (k in added) continue;
+    out[k] = k === 'rng' ? rng : k === 'oversight' ? oversight : k === 'tech' ? { ...tech, ...cache, levels } : o[k];
+    if (k === 'lunar') Object.assign(out, added);
+  }
+  for (const k of Object.keys(added)) if (!(k in out)) out[k] = added[k];
+  return out;
+}
+
 /** 迁移表：键是“从哪一版”。 */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = { 1: migrate1to2, 2: migrate2to3, 3: migrate3to4, 4: migrate4to5, 5: migrate5to6 };
+export const MIGRATIONS: Readonly<Record<number, Migration>> = {
+  1: migrate1to2, 2: migrate2to3, 3: migrate3to4, 4: migrate4to5, 5: migrate5to6, 6: migrate6to7,
+};
 
 export type LoadResult = { ok: true; state: GameState; migratedFrom: number | null } | { ok: false; error: string };
 

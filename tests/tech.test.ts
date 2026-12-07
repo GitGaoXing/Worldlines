@@ -21,11 +21,13 @@ const run = (s: GameState, days: number): void => { advance(s, days, { policy: a
 const node = (id: string): TechNodeDef => techNode(id)!;
 
 describe('节点表', () => {
-  it('每个分支 6–10 个节点，id 唯一，前置存在且不成环', () => {
+  it('每个分支 6–10 个节点（可重复的工程迭代节点不算），id 唯一，前置存在且不成环', () => {
     const ids = new Set(TECH_NODES.map((n) => n.id));
     expect(ids.size).toBe(TECH_NODES.length);
     for (const b of TECH_BRANCHES) {
-      const c = TECH_NODES.filter((n) => n.branch === b).length;
+      // M5 地基：设计第 20 节在 terafab 加了 microFab、hotChips，连同 G8 的“芯片能效迭代”是 11 个；PLAN 的 6–10 个指树上的节点，
+      // 可重复的迭代节点（M4 G、G8）另算（报调度方：PLAN「科技树与研究」的说法要不要写明）
+      const c = TECH_NODES.filter((n) => n.branch === b && !n.repeatable).length;
       expect(c, b).toBeGreaterThanOrEqual(6);
       expect(c, b).toBeLessThanOrEqual(10);
     }

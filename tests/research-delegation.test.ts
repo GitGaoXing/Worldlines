@@ -233,14 +233,15 @@ describe('监督面板的选择器跟上新机制', () => {
     expect(closed(s).lockedReason).toContain('要到阶段二');
     unlock(s, 'dispatcher', 'autoResearch');
     expect(closed(s).lockedReason).toContain('要到阶段二');
-    for (const d of selectOversight(s).domains) if (d.domain !== 'computeAlloc') expect(d.lockedReason, d.domain).toBeNull();
+    // “深空作业”（M5 地基）要到阶段四
+    for (const d of selectOversight(s).domains) if (d.domain !== 'computeAlloc' && d.domain !== 'deepSpace') expect(d.lockedReason, d.domain).toBeNull();
     // 阶段二：开放；没研究出调度员时锁的原因换成“先研究调度员”
     const p2 = started();
     p2.phase.current = 2;
     p2.phase.enteredDay[2] = p2.day;
     expect(closed(p2).lockedReason).toContain('调度员');
     unlock(p2, 'dispatcher', 'autoResearch');
-    for (const d of selectOversight(p2).domains) expect(d.lockedReason, d.domain).toBeNull();
+    for (const d of selectOversight(p2).domains) if (d.domain !== 'deepSpace') expect(d.lockedReason, d.domain).toBeNull();
   });
 
   it('自动研究：各档占格、预览与模拟层同一个函数；研究效果之前都是 1，越过以后档位越高越快，其余域没有研究效果', () => {

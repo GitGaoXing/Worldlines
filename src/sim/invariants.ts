@@ -32,13 +32,19 @@
 //  12. （M4-L）SPS（钩子 sps.checkSpsInvariants）：发电非负且等于在轨批次合计；波束 ≤ 发电 × 空间段效率；整流天线直流 ≤ min(波束 ×
 //      地面段效率, 整流天线容量)；送到地面 ≤ 直流 × 并网效率且 = 自用 + 售出；售出 ≤ 需求上限；收入 = 售出 × 价格；在轨 + 在途 + 在仓
 //      ≤ GEO 容量；SPS 不在算力批次里，清单与物料仓里的 SPS 都是套件；阶段三之前停在初值。
+//  13. （M5 地基，设计第 18 节；钩子在所属文件里，各包补条件）I-9 舰队的质量与缺陷只经 replication.ts 的改写接口变（stamp 对账）；
+//      I-10 每轮已知修正各项 ≥ 1、积一致、至少一天，观测的天数 ≥ 1；I-15 观测条数 = 两支舰队完成轮数之和（不超过上限时）
+//      （replication.checkReplicationInvariants）。I-11 截获 ≤ 太阳光度、覆盖率在 0–1、计算 ≤ 截获 / 利用；I-12 水星质量账与上限
+//      （swarm.checkSwarmInvariants、brain.checkBrainInvariants）。I-13 52 周窗口：格数、每格与均值在 0–1、周首那天（窗口刚写完一整周）
+//      最差一年 ≥ 窗口均值（本文件）。I-14 揭晓就有结局、旁观 ⇔ 失控、承包商 ⇔ 配角（meta.checkRunInvariants）。
+//      各新切片的列表都有上限（DEEPSPACE_SHIPMENTS_MAX、BRAIN_LAYERS_MAX、PRESET_STEPS_MAX、SIDEKICK_WARNED_MAX、REPL_OBS_CAP）。
 // 违反时抛 InvariantError（消息说明哪一条、数值多少）。
 
 import {
   CREDIBILITY_MAX, CREDIBILITY_MIN, DAYS_PER_WEEK, EQUITY_OVERHANG_FLOOR, FORECAST_QUESTION_CAP, RELATED_PARTY_LIMIT_USD_PER_YEAR, SIGNAL_LOG_CAP, TERAFAB_MAX_MODULES,
   KESSLER_DEBRIS_MAX, KESSLER_HARD_CAP_SLACK, MAX_COHORTS,
   LUNAR_PHASE, MAX_DAILY_GROWTH,
-  BACKHAUL_BITS_PER_FLOP,
+  BACKHAUL_BITS_PER_FLOP, SYMBIOSIS_WINDOW_WEEKS,
 } from '../data/balance';
 import { CAPEX_LINES } from './economy';
 import { POOL_IDS, ENTITY_IDS } from './ids';
@@ -49,6 +55,12 @@ import { checkOptimusInvariants } from './optimus';
 import { checkLunarInvariants, lunarPlantDailyGrowthMax } from './lunar';
 import { checkSpsInvariants, spsMassSplitKg, SPS_ETA_GRID } from './sps';
 import { companyFlowsPerYear, makeCompanyFlows } from './companies';
+import { checkReplicationInvariants } from './replication';
+import { checkBeltInvariants } from './belt';
+import { checkSwarmInvariants } from './swarm';
+import { checkBrainInvariants } from './brain';
+import { checkRunInvariants } from './meta';
+import { exposureWindowMean } from './oversight';
 import type { GameState } from './state';
 
 export class InvariantError extends Error {
@@ -378,6 +390,37 @@ export function checkInvariants(s: GameState): void {
 
   // M4-F：回传带宽（第 1 条的扩展）
   checkBackhaulM4F(s);
+
+  // 13. M5 地基：新切片的钩子与 I-13
+  const re = checkReplicationInvariants(s);
+  if (re !== null) throw new InvariantError(`复制引擎：${re}`);
+  const bl = checkBeltInvariants(s);
+  if (bl !== null) throw new InvariantError(`小行星带：${bl}`);
+  const sw = checkSwarmInvariants(s);
+  if (sw !== null) throw new InvariantError(`水星与戴森群：${sw}`);
+  const br = checkBrainInvariants(s);
+  if (br !== null) throw new InvariantError(`套娃脑：${br}`);
+  const rn = checkRunInvariants(s);
+  if (rn !== null) throw new InvariantError(`这一局：${rn}`);
+  checkExposureWindowM5(s);
+}
+
+/** I-13（M5 地基）：52 周窗口。每格是一周的看不住占比均值（周内按天累加 share / 7，允许累加误差）。 */
+function checkExposureWindowM5(s: GameState): void {
+  const o = s.oversight, w = o.exposureWeeks, top = 1 + 1e-12;
+  if (w.length !== SYMBIOSIS_WINDOW_WEEKS) throw new InvariantError(`I-13：看不住占比的窗口 ${w.length} 格，应为 ${SYMBIOSIS_WINDOW_WEEKS}`);
+  for (let i = 0; i < w.length; i++) if (!(w[i] >= 0 && w[i] <= top)) throw new InvariantError(`I-13：窗口第 ${i} 格 = ${w[i]}`);
+  if (!(o.exposureShare >= 0 && o.exposureShare <= 1)) throw new InvariantError(`I-13：当天的看不住占比 = ${o.exposureShare}`);
+  if (!(o.worstYearShare >= 0 && o.worstYearShare <= 1)) throw new InvariantError(`I-13：最差一年的看不住占比 = ${o.worstYearShare}`);
+  // 周首（上一天是世界层周步那天）：窗口刚写完一整周，最差一年不小于现在的窗口均值（recordExposureWeek 在周末重新求和、取最大）
+  if (s.day > 0 && s.day % DAYS_PER_WEEK === 0) {
+    const m = exposureWindowMean(s);
+    if (m > o.worstYearShare + 1e-12) throw new InvariantError(`I-13：窗口均值 ${m} 大于最差一年 ${o.worstYearShare}`);
+  }
+  for (const k of Object.keys(o.stallUntilDay)) {
+    const v = o.stallUntilDay[k as keyof typeof o.stallUntilDay];
+    if (!(typeof v === 'number' && Number.isInteger(v))) throw new InvariantError(`事故停工 ${k} 到第 ${v} 天`);
+  }
 }
 
 // ---- I-6：当天完工的月壤产线（按类） ----

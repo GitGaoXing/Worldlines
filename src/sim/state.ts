@@ -29,14 +29,21 @@
 //   signals     signals.ts         （M3）季度信号读数（带噪声）、年终预测题
 //   optimus     optimus.ts         （M4）Optimus 产线、按部署位置的存量、劳动供给、召回（M4-C 起产量由它推进，阶段一照 M3 的式子）
 //   lunar       lunar.ts           （M4）月面基地、掩体、月壤产线、质量投射器、遥操作 / 自主、月夜、阶段三的质量窗口
+//   replication replication.ts     （M5）深空自复制的已完成轮次观测、倍增时间公开后验的缓存、阶段四至六的流速倍数
+//   belt        belt.ts            （M5）阶段四：小行星带（种子、舰队、配套、缺陷、就地芯片厂、薄膜、送电）
+//   swarm       swarm.ts           （M5）阶段五：水星舰队、采集面、截获、遮挡与碰撞、协调、耀斑、水星质量账
+//   brain       brain.ts           （M5）阶段六：计算层规划与建造、层温、计算吞吐、比特率、第二物质来源
+//   run         meta.ts            （M5）这一局的输入（局 id、第几局、预案、仪器、开局）、结局、旁观 / 承包商模式、配角计数
 //   events      events.ts          待决事件、决策队列、事件日志、排程
 //   phase       phases.ts          当前阶段、各阶段进入日
 //   history     history.ts         图表用的有界历史缓冲
 //
-// 【以后的扩展点】M5 新增 meta（结局、校准分、洞见）。新增切片时提高 SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS
+// 【以后的扩展点】新增切片时提高 SCHEMA_VERSION，并在 src/save/codec.ts 的 MIGRATIONS
 // 里写迁移（给旧存档补初值）。M3 的四个切片在第 4 版加入（3→4 迁移）；Neuralink 等级仍在 companies，监督容量读它
 // （oversight.neuralinkLevel 再并上科技解锁）。M4 的两个切片（optimus、lunar）和既有切片的新字段在第 5 版加入（4→5 迁移）。
 // M4-M 的季度市场快照（markets.snapshot、markets.shock、markets.shockVar）与随机流 marketShock 在第 6 版加入（5→6 迁移）。
+// M5 的五个切片（replication、belt、swarm、brain、run）、oversight 的新字段与 deepSpace 域、随机流 replication 在第 7 版加入（6→7 迁移）。
+// M5 的新切片的 initX 都不读 ctx.params（开局状态不得随隐藏参数变；tests/m5-foundation 用陷阱代理核对）。
 
 import { MEDIAN, sampleParams, Y0_USD, type WorldParams } from '../data/priors';
 import { initWorld, observeWorld, stepWorld, type WorldObservation, type WorldState } from './world';
@@ -58,10 +65,15 @@ import { initOversight, type OversightState } from './oversight';
 import { initSignals, type SignalsState } from './signals';
 import { initOptimus, type OptimusState } from './optimus';
 import { initLunar, type LunarState } from './lunar';
+import { initReplication, type ReplicationState } from './replication';
+import { initBelt, type BeltState } from './belt';
+import { initSwarm, type SwarmState } from './swarm';
+import { initBrain, type BrainState } from './brain';
+import { initRun, type RunLoadout, type RunState } from './meta';
 import { initHistory, recordHistory, type HistoryState } from './history';
 
 /** 存档结构版本。改动 GameState 的形状（加切片、改字段）时加一，并写迁移。 */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /**
  * 世界层的每周读数（真值；玩家看不到参数）。M4-M 起面向玩家的机制不直接读它：市场与前沿经 markets.snapshot（季度快照，带冲击），
@@ -131,6 +143,12 @@ export interface NewGameOptions {
   worldLine?: WorldLineMode;
   /** 覆盖部分世界线参数（测试、名家先验）。必须是 JSON 安全的值。 */
   paramsOverride?: Partial<WorldParams>;
+  /** （M5）这一局的预案、仪器、开局（界面从跨局存档与玩家的选择组装；不给 = 空）。写进 run.loadout，之后不变。 */
+  loadout?: Partial<RunLoadout>;
+  /** （M5）局 id（界面用墙钟生成；测试与工具里不给 = null）。模拟不读，只用来对上跨局存档。 */
+  runId?: string | null;
+  /** （M5）第几局（1 起；不给 = 1）。 */
+  runIndex?: number;
 }
 
 export interface GameState {
@@ -157,6 +175,11 @@ export interface GameState {
   signals: SignalsState;
   optimus: OptimusState;
   lunar: LunarState;
+  replication: ReplicationState;
+  belt: BeltState;
+  swarm: SwarmState;
+  brain: BrainState;
+  run: RunState;
   events: EventsState;
   phase: PhaseState;
   history: HistoryState;
@@ -233,6 +256,11 @@ export function createInitialState(seed: number, options: NewGameOptions = {}): 
     signals: initSignals(ctx),
     optimus: initOptimus(ctx),
     lunar: initLunar(ctx),
+    replication: initReplication(ctx),
+    belt: initBelt(ctx),
+    swarm: initSwarm(ctx),
+    brain: initBrain(ctx),
+    run: initRun({ loadout: options.loadout, runId: options.runId, runIndex: options.runIndex }),
     events: initEvents(ctx),
     phase: initPhases(ctx),
     history: initHistory(ctx),

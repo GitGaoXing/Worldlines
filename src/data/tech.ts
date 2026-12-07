@@ -81,6 +81,14 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  *                       缓存里只有“其余节点”的连乘，现在没有别的节点给它，恒为 1）
  * - lunarDoubling       月面产线自复制倍增天数 LUNAR_DOUBLING_DAYS 的倍数（越小越好）。lunar.lunarDoublingDays
  * 旧的第 6 版存档里没有这两个键：techEffect 缺键时按 1（没有节点完成时的值），下一次重算缓存时补上。
+ * M5 地基新增（Q-12、设计第 20 节；读点由一波各包接）：
+ * - swarmCoordination   戴森群协调档的加成倍数（越大越好；B5 的 coord = COORD_BY_AUTONOMY[档] × 它，夹到 [0, 1]）。与 grok 分支的节点 id
+ *                       'swarmCoordination'（群体轨道协调，M3）同名，但一个是效果键、一个是节点 id，不在同一个名字空间
+ * - replicationDefect   深空复制的缺陷率倍数（越小越好；replication.finishCycle 的 ε 乘它）
+ * - mercuryHeat         水星舰队的散热倍数 MERCURY_HEAT_MULT 的倍数（越小越好；B5）
+ * - filmWPerKg          采集薄膜每 kg 发电的倍数（越大越好；A5、B5）
+ * - landauerEfficiency  离兰道尔极限的倍数的倍数（越大越好；只进文明报告的比特率，C5）
+ * 第 6 版存档迁移到第 7 版时按节点表重算缓存（codec.migrate6to7），新键齐全。
  */
 export const TECH_EFFECT_KEYS = [
   'padTurnaround', 'flightCost', 'launchFailure',
@@ -93,6 +101,8 @@ export const TECH_EFFECT_KEYS = [
   'optimusLineCap', 'optimusRecallRate', 'optimusLabor', 'cybercabLineCap',
   // M4 修复 G8
   'optimusUnitCost', 'lunarDoubling',
+  // M5 地基
+  'swarmCoordination', 'replicationDefect', 'mercuryHeat', 'filmWPerKg', 'landauerEfficiency',
 ] as const;
 export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
 
@@ -100,8 +110,9 @@ export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
  * 加成键（加法，默认 0）：
  * - oversightSlots        监督容量的加成，格（评测、可解释性、自动研究审计）。oversight.capacity（实现包 D 读）
  * - satRadiatorTempGainK  （M4 地基新增）散热板温度的加量，K：板温 = START 的 AI1 板温 + 它（芯片耐温；设计 5.1，A 包读；spaceChip 给）。
+ * - chipTempGainK         （M5 地基新增）计算层芯片最高温度的加量，K：上限 = START.engineering.chipMaxTempK + 它（节点 hotChips；C5 读）。
  */
-export const TECH_BONUS_KEYS = ['oversightSlots', 'satRadiatorTempGainK'] as const;
+export const TECH_BONUS_KEYS = ['oversightSlots', 'satRadiatorTempGainK', 'chipTempGainK'] as const;
 export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
 
 /**
@@ -115,10 +126,16 @@ export type TechBonusKey = (typeof TECH_BONUS_KEYS)[number];
  * - physUnstructuredMarket  可以把 Optimus 卖进非结构化体力市场（dexterousHand；阶段一节点，读点处只在阶段 ≥ 2 生效）。markets（C，5.6）
  * - padCapMultiDaily        发射台年上限的“一天多次”档（multiDailyLaunch；还要环评扩容项目，调度方 R-2 的双解锁）。launch（E，5.9）
  * - spaceGradeChips         Terafab 可以产空间级（耐辐射）芯片（radHard）。chips（B，5.4）
+ * M5 地基新增（Q-12、设计第 20 节；节点挪位见表，读点由一波各包接）：
+ * - beltSeeds      可以向小行星带发自复制种子（selfReplication；阶段三预研后就能发，阶段四才开第一轮）。belt（A5）
+ * - powerBeaming   可以从内侧向小行星带送电（solarBackbone）。belt（A5）
+ * - mercuryMining  可以向水星发种子（planetaryMining）。swarm（B5）
+ * - microFab       可以在小行星带建微型 Terafab 网络（microFab）。belt（A5）
  */
 export const TECH_FLAGS = [
   'dispatcher', 'autoResearch', 'neuralinkL2', 'neuralinkL3', 'neuralinkL4',
   'physUnstructuredMarket', 'padCapMultiDaily', 'spaceGradeChips',
+  'beltSeeds', 'powerBeaming', 'mercuryMining', 'microFab',
 ] as const;
 export type TechFlag = (typeof TECH_FLAGS)[number];
 
@@ -229,6 +246,12 @@ const storageSelfPowerMul = 1 / (1 - E.learningRateLithium.value);              
 // 一天多次发射：把周转从现有基准（复用后 21 天 × 快速周转的倍数 = 12 天；padRapid 是它的前置）压到 1.8 天，倍数 = 1.8 / 12 = 0.15
 const padMultiDailyMul = PAD_TURNAROUND_DAYS_MULTIDAILY / (PAD_REUSE_DAYS * padRapidMul);
 const placeholder = T.lockedPlaceholderMul;
+// M5 地基（设计第 20 节，Q-12）：新效果键先占位 ×1、新加成键先占位 +0（任务书“效果先占位 1”）；设计值写在各节点的注释里，由一波各包定：
+// swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5，replicationDefect ×0.5 归 A5，filmWPerKg ×1.3 归 A5 / B5，
+// landauerEfficiency ×10 与 hotChips 的 chipTempGainK +100 K 归 C5，recursiveImprovement 的 grokDiffusion ×1.5 归 I5。
+// 这些节点都在阶段四以后（locked，见文件头），阶段一至三的结果与地基前逐位相同。
+const m5PlaceholderMul = 1;
+const m5PlaceholderAdd = 0;
 
 const TABLE: readonly TechNodeDef[] = [
   // ---- SpaceX 发射 ----
@@ -259,7 +282,8 @@ const TABLE: readonly TechNodeDef[] = [
   node('orbitalBackhaul', 'starlink', '在轨算力回传', '在轨算力经 Starlink 激光网回传结果：网络容量翻倍（设定值）。在轨算力想卖出去，先要有回传带宽。', W.M, ['v3Laser'], 'B', 2, [{ key: 'starlinkCapacity', mul: T.backhaulCapacityMul }]),
   node('lunarRelay', 'starlink', '地月中继', `地月之间的通信中继：月面遥操作效率 ×${LUNAR_RELAY_GAIN}，网络容量 ×${G4.relayStarlinkMul}（设定值）。`, W.XL, ['orbitalBackhaul'], 'C', 3,
     [{ key: 'teleopProductivity', mul: LUNAR_RELAY_GAIN }, { key: 'starlinkCapacity', mul: G4.relayStarlinkMul }]),
-  node('solarBackbone', 'starlink', '太阳系骨干网', '阶段四以后（D 级，没有现实对应）。', W.XXL, ['lunarRelay'], 'D', 4, [{ key: 'starlinkCapacity', mul: 1 / placeholder }]),
+  // M5 地基（第 20 节）：效果换成标志 powerBeaming（从内侧向小行星带送电）
+  node('solarBackbone', 'starlink', '太阳系骨干网', '阶段四以后（D 级，没有现实对应）：可以从内侧向小行星带送电。', W.XXL, ['lunarRelay'], 'D', 4, [], ['powerBeaming']),
 
   // ---- Tesla 车队与储能 ----
   node('unsupervisedExpansion', 'tesla', '无人监督扩城', 'Robotaxi 去掉安全员后扩到更多城市；收入由 Tesla 的经营模型决定，这里只是路线节点。', W.M, [], 'B', 1),
@@ -289,7 +313,14 @@ const TABLE: readonly TechNodeDef[] = [
     W.M, ['volumeProduction'], 'B', 2, [{ key: 'satComputeWPerKg', mul: T.radHardComputeMul }], ['spaceGradeChips']),
   node('insituFab', 'terafab', '就地制造', `在轨封装芯片：计算载荷比功率 ×${G4.insituComputeMul}，卫星平台成本 ×${G4.insituBusCostMul}（设定值）。`, W.XL, ['spaceChip', 'radHard'], 'C', 3,
     [{ key: 'satComputeWPerKg', mul: G4.insituComputeMul }, { key: 'satBusCost', mul: G4.insituBusCostMul }]),
-  node('reversibleCompute', 'terafab', '可逆计算', '阶段五以后（D 级，没有现实对应）。', W.XXL, ['insituFab'], 'D', 5, [{ key: 'chipEfficiency', mul: T.reversibleComputeMul }]),
+  // M5 地基（第 20 节）：保留芯片能效，另给 landauerEfficiency（设计值 ×10，只进文明报告；占位 ×1，C5 定）
+  node('reversibleCompute', 'terafab', '可逆计算', '阶段五以后（D 级，没有现实对应）。', W.XXL, ['insituFab'], 'D', 5,
+    [{ key: 'chipEfficiency', mul: T.reversibleComputeMul }, { key: 'landauerEfficiency', mul: m5PlaceholderMul }]),
+  // M5 地基新节点（第 20 节）：小行星带的微型 Terafab 网络（阶段四门槛的“就地造芯片”要它）
+  node('microFab', 'terafab', '微型 Terafab 网络', '阶段四以后（D 级，没有现实对应）：自复制舰队在小行星带就地造芯片。', W.XXL, ['insituFab', 'selfReplication'], 'D', 4, [], ['microFab']),
+  // M5 地基新节点（第 20 节）：计算层芯片的最高工作温度（设计值 +100 K；占位 +0，C5 定）。前置取 reversibleCompute（同分支上一个节点；设计没写前置）
+  node('hotChips', 'terafab', '高温芯片', '阶段六以后（D 级，没有现实对应）：计算层第 1 层的芯片能在更高温度下工作。', W.XXL, ['reversibleCompute'], 'D', 6,
+    [{ key: 'chipTempGainK', add: m5PlaceholderAdd }]),
 
   // ---- Optimus 制造 ----
   node('dexterousHand', 'optimus', '灵巧手', '手部执行器与触觉：Optimus 可以卖进非结构化体力市场（阶段二起生效）。', W.M, [], 'B', 1, [], ['physUnstructuredMarket']),
@@ -299,8 +330,10 @@ const TABLE: readonly TechNodeDef[] = [
   node('millionLine', 'optimus', '百万台产线', `机器人造机器人的产线：单条 Optimus 产线年产上限 ×${G4.optimusLineCapMul}，卫星平台成本也随之降低（设定值）。`, W.L, ['factoryDuty'], 'C', 2,
     [{ key: 'optimusLineCap', mul: G4.optimusLineCapMul }, { key: 'satBusCost', mul: T.millionLineBusCostMul }]),
   node('lunarOps', 'optimus', '月面作业', `机器人在月面施工：月面 Optimus 产出 ×${LUNAR_OPS_GAIN}（设定值）。`, W.XL, ['millionLine'], 'C', 3, [{ key: 'lunarProductivity', mul: LUNAR_OPS_GAIN }]),
-  node('swarmAssembly', 'optimus', '集群装配', '大批机器人协同装配大型在轨设施。', W.XXL, ['lunarOps'], 'C', 4, [{ key: 'satBusCost', mul: placeholder }]),
-  node('selfReplication', 'optimus', '自复制', '阶段五以后（D 级）。', W.XXL, ['swarmAssembly'], 'D', 5),
+  // M5 地基（第 20 节）：集群装配挪到阶段五，效果换成戴森群协调档的加成 swarmCoordination（设计值 ×1.25，占位 ×1，B5 定）；
+  // 自复制挪到阶段四、前置改成月面作业，标志 beltSeeds（向小行星带发种子）
+  node('swarmAssembly', 'optimus', '集群装配', '大批机器人协同装配大型在轨设施：戴森群的协调更好。', W.XXL, ['lunarOps'], 'C', 5, [{ key: 'swarmCoordination', mul: m5PlaceholderMul }]),
+  node('selfReplication', 'optimus', '自复制', '阶段四以后（D 级）：可以向小行星带发自复制种子。', W.XXL, ['lunarOps'], 'D', 4, [], ['beltSeeds']),
 
   // ---- Boring 挖掘 ----
   node('continuousBoring', 'boring', '连续掘进', '连续掘进缩短管线与电缆施工，间接缩短并网排队（设定值）。', W.M, [], 'B', 1, [{ key: 'gridQueue', mul: T.tunnelQueueMul }]),
@@ -309,8 +342,9 @@ const TABLE: readonly TechNodeDef[] = [
     unlocksProject: ['launchSiteExpansion'] },
   { ...node('lunarShelter', 'boring', '月面掩体', '在月面挖掘掩体，挡辐射和温差：完成后才能立项“月面掩体”。', W.XL, ['deepFoundation'], 'C', 3),
     unlocksProject: ['lunarShelterTunnel'] },
-  node('regolithShield', 'boring', '月壤屏蔽', '用月壤降低屏蔽质量。', W.XL, ['lunarShelter'], 'C', 4),
-  node('planetaryMining', 'boring', '行星级采掘', '阶段五以后（D 级）。', W.XXL, ['regolithShield'], 'D', 5),
+  // M5 地基（第 20 节）：月壤屏蔽降低深空复制的缺陷率 replicationDefect（设计值 ×0.5，占位 ×1，A5 定）；行星级采掘给标志 mercuryMining
+  node('regolithShield', 'boring', '月壤屏蔽', '用月壤降低屏蔽质量：深空复制的缺陷更少。', W.XL, ['lunarShelter'], 'C', 4, [{ key: 'replicationDefect', mul: m5PlaceholderMul }]),
+  node('planetaryMining', 'boring', '行星级采掘', '阶段五以后（D 级）：可以开采水星。', W.XXL, ['regolithShield'], 'D', 5, [], ['mercuryMining']),
 
   // ---- Grok 智能 ----
   node('frontierCatchup', 'grok', '追上前沿', '加强蒸馏与对标，落后时更快追上（设定值）。', W.M, [], 'B', 1, [{ key: 'grokDiffusion', mul: T.catchupDiffusionMul }]),
@@ -321,7 +355,8 @@ const TABLE: readonly TechNodeDef[] = [
     [{ key: 'researcherCost', mul: G4.researcherCostMul }]),
   node('swarmCoordination', 'grok', '群体轨道协调', `协调大量在轨卫星：每个轨道壳层的容量 ×${G4.swarmShellCapacityMul}，碰撞级联风险 ×${G4.swarmKesslerMul}（设定值）。`, W.XL, ['autoResearch'], 'C', 3,
     [{ key: 'shellCapacity', mul: G4.swarmShellCapacityMul }, { key: 'kesslerRisk', mul: G4.swarmKesslerMul }]),
-  node('recursiveImprovement', 'grok', '递归自我改进', '阶段五以后（D 级）。', W.XXL, ['researchAgentFleet'], 'D', 5),
+  // M5 地基（第 20 节）：后期追前沿 grokDiffusion（设计值 ×1.5，占位 ×1，I5 定）
+  node('recursiveImprovement', 'grok', '递归自我改进', '阶段五以后（D 级）：落后时追前沿更快。', W.XXL, ['researchAgentFleet'], 'D', 5, [{ key: 'grokDiffusion', mul: m5PlaceholderMul }]),
 
   // ---- 安全与监督 ----
   node('evals', 'safety', '评测', '内部评测让读数噪声更小、监督多一格（设定值）。', W.S, [], 'A', 1,
@@ -354,9 +389,11 @@ const TABLE: readonly TechNodeDef[] = [
   // 这里按写明的数 250/218 取（MegaFlex 预测 ÷ ROSA 架构预测，与轻量薄膜阵列同一步长）。
   node('perovskiteTandem', 'energy', '钙钛矿叠层', `裸电池 2–3 万 W/kg，阵列级目标另算：阵列比功率再 ×${E.solarArrayMegaFlexForecast.value}/${E.solarArrayRosaArchitectureForecast.value}（与轻量薄膜阵列同一步长，设定值）。`,
     W.XL, ['thinFilmArray'], 'C', 3, [{ key: 'satPanelWPerKg', mul: megaflexMul }]),
-  node('dropletRadiator', 'energy', '液滴散热', `阶段四以后（D 级）：1987 年分析的比质量估计，没有在轨实测（约 ${E.radiatorDropletEstimate.value} kg/kW）。`,
-    W.XXL, ['filmRadiator'], 'D', 4, [{ key: 'satRadiatorKgPerM2', mul: placeholder }]),
-  node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'satPanelWPerKg', mul: 1 / placeholder }]),
+  // M5 地基（第 20 节）：液滴散热挪到阶段五，效果换成水星舰队的散热倍数 mercuryHeat（设计：MERCURY_HEAT_MULT → 1.0；占位 ×1，B5 定）；
+  // 采集薄膜的效果换成 filmWPerKg（设计值 ×1.3，占位 ×1，A5 / B5 定）
+  node('dropletRadiator', 'energy', '液滴散热', `阶段五以后（D 级）：1987 年分析的比质量估计，没有在轨实测（约 ${E.radiatorDropletEstimate.value} kg/kW）；水星舰队散热更容易。`,
+    W.XXL, ['filmRadiator'], 'D', 5, [{ key: 'mercuryHeat', mul: m5PlaceholderMul }]),
+  node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面，每 kg 发电更多。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'filmWPerKg', mul: m5PlaceholderMul }]),
 ];
 
 // ============================================================================

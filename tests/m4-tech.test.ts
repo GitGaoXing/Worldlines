@@ -249,10 +249,11 @@ describe('节点效果数值（设计 8.2、8.3 与调度方补的）', () => {
 });
 
 describe('阶段四以后仍锁定、阶段三解锁', () => {
+  // M5 地基（设计第 20 节）加了 microFab（阶段四）、hotChips（阶段六），也锁着（阶段 ≥ 4 一律锁定，解锁归调度方定）
   const LOCKED = ['solarBackbone', 'reversibleCompute', 'swarmAssembly', 'selfReplication', 'regolithShield', 'planetaryMining',
-    'recursiveImprovement', 'neuralinkL3', 'neuralinkL4', 'dropletRadiator', 'collectionFilm'];
+    'recursiveImprovement', 'neuralinkL3', 'neuralinkL4', 'dropletRadiator', 'collectionFilm', 'microFab', 'hotChips'];
 
-  it('11 个节点锁定（= 阶段 ≥ 4）；阶段三里前置全做完也排不进队列、不能预研，硬塞进队列也不推进', () => {
+  it('13 个节点锁定（= 阶段 ≥ 4）；阶段三里前置全做完也排不进队列、不能预研，硬塞进队列也不推进', () => {
     expect(TECH_NODES.filter((n) => n.locked).map((n) => n.id).sort()).toEqual([...LOCKED].sort());
     for (const n of TECH_NODES) expect(n.locked, n.id).toBe(n.phase >= 4);
     const s = started();

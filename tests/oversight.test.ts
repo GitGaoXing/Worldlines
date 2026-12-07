@@ -205,7 +205,8 @@ describe('监督占用', () => {
     unlock(s, 'dispatcher');
     const reason = domainUnavailableReason(s, 'computeAlloc');
     expect(reason).toContain('要到阶段二');
-    for (const d of DELEGATION_DOMAINS) if (d !== 'computeAlloc') expect(domainUnavailableReason(s, d), d).toBeNull();
+    // “深空作业”（M5 地基）要到阶段四，另有测试
+    for (const d of DELEGATION_DOMAINS) if (d !== 'computeAlloc' && d !== 'deepSpace') expect(domainUnavailableReason(s, d), d).toBeNull();
     for (const a of [1, 2, 3] as const) {
       expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: a })).toEqual({ ok: false, code: 'blocked', message: reason });
     }
@@ -222,7 +223,7 @@ describe('监督占用', () => {
     const s = started();
     s.phase.current = 2;
     s.phase.enteredDay[2] = s.day;
-    for (const d of DELEGATION_DOMAINS) expect(domainUnavailableReason(s, d), d).toBeNull();
+    for (const d of DELEGATION_DOMAINS) if (d !== 'deepSpace') expect(domainUnavailableReason(s, d), d).toBeNull(); // 深空作业要到阶段四（M5 地基）
     expect(applyAction(s, { type: 'setDelegation', domain: 'computeAlloc', autonomy: 2 })).toEqual({ ok: false, code: 'blocked', message: '还没有研究“调度员”，不能把业务交给 Grok' });
     unlock(s, 'dispatcher');
     for (const a of [1, 2, 3] as const) {

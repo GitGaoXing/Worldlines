@@ -117,8 +117,8 @@ function freshAt800(): GameState {
 describe('M4 地基：新切片与新字段的初值（阶段一行为不变）', () => {
   it('开局：第 5 版；optimus 按 START、lunar 全零；既有切片的新字段是中性值；新科技键中性；状态是纯 JSON', () => {
     const s = createInitialState(1);
-    expect(SCHEMA_VERSION).toBe(6); // M4-M 升到 6（季度市场快照；5 → 6 的迁移见 tests/m4-m.test.ts）
-    expect(s.schema).toBe(6);
+    expect(SCHEMA_VERSION).toBe(7); // M4-M 升到 6（季度市场快照；5 → 6 的迁移见 tests/m4-m.test.ts）；M5 地基升到 7（tests/m5-foundation.test.ts）
+    expect(s.schema).toBe(7);
     // optimus：年产 = START，存量 0。M4-C：Optimus 从 companies 搬进了 optimus 切片（companies 里没有了）；开局产线 ol0 的满产
     // = M3 的产能上限 OPTIMUS_CAPACITY_PER_YEAR，当前年产单独记（逐位照 M3 扩产），产能没付过钱；召回多一个处理方式 mode。
     expect(s.optimus.perYear).toBe(START.tesla.optimusProduction.value);
@@ -223,7 +223,7 @@ describe('M4 地基：随机流与流速', () => {
   it('新随机流只往后加（M4 地基：orbit、optimus、lunar；M4-M：marketShock），第 4 版的 14 条流顺序与种子不变', () => {
     const v4 = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'];
     expect(STREAM_IDS.slice(0, v4.length)).toEqual(v4);
-    expect(STREAM_IDS.slice(v4.length)).toEqual(['orbit', 'optimus', 'lunar', 'marketShock']);
+    expect(STREAM_IDS.slice(v4.length)).toEqual(['orbit', 'optimus', 'lunar', 'marketShock', 'replication']); // M5 地基：replication
     const r = createStreams(99);
     for (const id of STREAM_IDS) expect(r[id], id).toBe(deriveStreamSeed(99, id));
   });
@@ -256,7 +256,7 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     if (!r.ok) return;
     expect(r.migratedFrom).toBe(4);
     const m = r.state;
-    expect(m.schema).toBe(6); // 4 → 5 → 6（M4-M）
+    expect(m.schema).toBe(7); // 4 → 5 → 6（M4-M）→ 7（M5 地基）
     expect(findJsonHazard(m)).toBeNull();
     checkInvariants(m);
     // M4-I 改了默认策略在阶段一的行为（采用预研：阶段一的树做完不再把研究支出降到维持水平，下一阶段的节点接着排；阶段一给
@@ -354,7 +354,7 @@ describe('M4 地基：存档 3 → 4 → 5（fixture）与冻结的 3 → 4', ()
     if (!r.ok) return;
     expect(r.migratedFrom).toBe(3);
     const s = r.state;
-    expect(s.schema).toBe(6); // 3 → 4 → 5 → 6（M4-M）
+    expect(s.schema).toBe(7); // 3 → 4 → 5 → 6（M4-M）→ 7（M5 地基）
     expect(findJsonHazard(s)).toBeNull();
     expect(shapeDiff(s, freshAt800())).toEqual([]);
     expect(Object.keys(s.rng).sort()).toEqual([...STREAM_IDS].sort());

@@ -1666,4 +1666,6 @@ export const DOMAIN_POLICIES: Readonly<Record<DelegationDomain, DomainPolicy>> =
   computeAlloc: domainPolicy('computeAlloc'),
   buildout: domainPolicy('buildout'),
   autoResearch: domainPolicy('autoResearch'),
+  // M5 地基：深空作业还没有代做规则（ROUTINE 里没有这个域的段，返回空；I5 写阶段四至六的默认策略时补）。
+  deepSpace: domainPolicy('deepSpace'),
 };

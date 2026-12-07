@@ -57,19 +57,13 @@ export const PHASE3_SPACE_POWER_W = 10e12;
 /** 阶段三：近 364 天新增的在轨质量里来自月球的比例要达到多少（PLAN 只给了文字“过半”；M4 地基新增）。 */
 export const PHASE3_MOON_MASS_SHARE = 0.5;
 /**
- * 阶段四：太空功率，W（K = 1.0）。
- * @deprecated 没有读者：阶段四以后的判定在 M5 才做（phases.ts 文件头），M5 预留。
+ * 阶段四：太空功率，W（K = 1.0）。按装机发电算（调度方 R-1、M5 Q-2）：在轨 + SPS + 月面 + 小行星带薄膜的发电（belt.beltSpacePowerW）。
+ * M5 地基接入 phases.ts 的阶段四门槛（另两项：就地造芯片建成、PHASE4_IMPORT_FREE_DAYS 天不靠地球补给，见「M5-F」小节）。
  */
 export const PHASE4_SPACE_POWER_W = 1e16;
-/**
- * 阶段五：截获的太阳功率，W（太阳输出的 10%）。
- * @deprecated 没有读者：阶段五的判定在 M5 才做，M5 预留。
- */
+/** 阶段五：截获的太阳功率，W（太阳输出的 10%；M5 Q-2 按截获功率判）。M5 地基接入 phases.ts（读 swarm.swarmCapturedW）。 */
 export const PHASE5_CAPTURED_W = 3.8e25;
-/**
- * 终点：卡尔达舍夫指数。
- * @deprecated 没有读者：终局画面在 M5 才做，M5 预留。
- */
+/** 终点：卡尔达舍夫指数。阶段六终局门槛的功率 FINAL_COMPUTE_W（「M5-F」小节）由它换算。 */
 export const FINAL_KARDASHEV = 2.0;
 
 /** 节奏目标：各阶段的目标用时（分钟，按基础流速，不含暂停）。PLAN「节奏目标」。 */
@@ -705,8 +699,11 @@ export const SIGNAL_INTERVAL_DAYS = DAYS_PER_QUARTER;
  * 丢掉最旧的会让增量缓存失效、之后每季度从头算（要几分钟）。每组只有几个数，存档增加不到 100 KB。
  */
 export const SIGNAL_LOG_CAP = 400;
-/** 状态里最多保留多少道预测题（已结算的最旧的先丢）。 */
-export const FORECAST_QUESTION_CAP = 64;
+/**
+ * 状态里最多保留多少道预测题（已结算的最旧的先丢）。M5 地基 64 → 128（M5 设计附录：阶段四以后加复制题与参数题，一局约 80 道复制题）；
+ * 阶段一至三一年一道年终题，一局不到 30 道，碰不到 64，所以这一改不改变阶段一至三的结果。
+ */
+export const FORECAST_QUESTION_CAP = 128;
 /** 信号面板的候选世界线条数（forecast/signalPanel.ts）。 */
 export const SIGNAL_PANEL_CANDIDATES = 400;
 /** 信号面板显示的可信区间（下、上分位数）。 */
@@ -890,7 +887,10 @@ export const OVERSIGHT_BUDGET_STEP_USD = 1e8;
 
 // ---- M3-E：事件与离线推进（events.ts、save/offline.ts）----
 
-/** 离线推进的上限，游戏日（PLAN「UI/UX · 离线推进」：日历 3 个月；阶段四以后放宽，M5 再定）。 */
+/**
+ * 离线推进的上限，游戏日：阶段一、二的值（日历 3 个月）。M5 地基起 save/offline.offlineMaxDays 按 OFFLINE_MAX_BASE_MINUTES 个基础分钟
+ * 折算（「M5-F」小节，调度方 Q-13：阶段一、二仍是 91 天，阶段三 182 天，阶段四以后再乘流速倍数）；这个常数留给界面的开局说明与测试。
+ */
 export const OFFLINE_MAX_DAYS = 91;
 /** 离线推进按哪一档流速折算现实时间（PLAN：按 ×1）。 */
 export const OFFLINE_SPEED_MULTIPLIER = 1;
@@ -1699,3 +1699,156 @@ export const TECH_REPEAT_GAP_CLOSE = 0.05;
 export const TECH_REPEAT_GAP_CLOSE_SOLAR = 0.03;
 /** 月面倍增迭代的 f：阶段三才解锁、只有一个阶段的研究量，比默认大。设定值。 */
 export const TECH_REPEAT_GAP_CLOSE_LUNAR = 0.08;
+
+// ============================================================================
+// M5 各实现包的常数（阶段四至六、四个结局、世界线循环）。每个包只往自己的小节里加；用 Edit 小范围追加，不要整文件重写。
+// 设计稿 scratchpad/m5/M5_DESIGN.md 附录「常数该进哪个文件」；拍板 M5_DECISIONS.md。地基（F5）只建 M5-F 与 M5-D5b 两节，
+// 其余各节只有标题，由一波各包填。现实数据（薄膜面密度、芯片最高温度……）在 start2027.ts 的 engineering 组（占位，待 R5）。
+// ============================================================================
+
+// ---- M5-F：地基（复制引擎 replication.ts、流速倍数 pacing.ts、阶段四至六门槛 phases.ts、离线上限 save/offline.ts、深空业务域 oversight.ts）----
+// 设计第 5 节、15.4 节、6.6–6.7 节；调度方 Q-1、Q-2、Q-10、Q-13。“地基注册，A5 调”的几项是复制引擎读的、按设计归小行星带包调的数。
+
+/** 每轮复制用时的随机波动：cycleDays = T × knownMult × exp(它 × z)，z ~ N(0, 1)（每轮恰好一个高斯，流 'replication'）。公开（界面写“约 ±30%”）。设定值。 */
+export const REPL_CYCLE_LOG_SD = 0.3;
+/** 新场址第一轮的调试、选矿倍数（knownMult 的 site 项；公开）。设定值。 */
+export const REPL_FIRST_CYCLE_MULT = 2;
+/** 隐藏的倍增时间换成游戏里一轮的基准用时的倍数：T_days = T_eff × DAYS_PER_YEAR × 它（Q-1：不压缩，1）。备用旋钮。 */
+export const REPL_T_SCALE = 1;
+/**
+ * 备用的压缩映射（Q-1 批了流速倍数，默认不压缩）：T_game = REPL_T_COMPRESS_REF_YEARS × (T_eff / REPL_T_COMPRESS_REF_YEARS)^它。
+ * 1 = 不压缩（直接用 T_eff）。改它时后验用同一套公开换算（replication.cycleBaseDaysFromTeff）。
+ */
+export const REPL_T_COMPRESS_EXP = 1;
+/** 压缩映射的参照点，年（设计 5.1 方案 C 的 0.5 年）。 */
+export const REPL_T_COMPRESS_REF_YEARS = 0.5;
+/** 公开后验的网格点数（ln T 上均匀）。 */
+export const REPL_POSTERIOR_GRID = 241;
+/** 公开后验的定义域，年：T_eff ∈ [它, REPL_POSTERIOR_T_MAX_YEARS]（设计 5.3：ln(0.02 年) 到 ln(5 年)）。先验在域外的部分截掉。 */
+export const REPL_POSTERIOR_T_MIN_YEARS = 0.02;
+export const REPL_POSTERIOR_T_MAX_YEARS = 5;
+/**
+ * 有观测时网格只铺在似然的 ±它 个标准差之内（与定义域取交；似然的标准差 = REPL_CYCLE_LOG_SD / √n）。数值积分的参数，不是游戏性：
+ * 网格跟着后验收窄，观测再多也有约 0.1 个标准差一格，分位数与矩的数值误差远小于 1e-6。
+ */
+export const REPL_POSTERIOR_LIK_WINDOW_SD = 10;
+/** replication.obs 最多保留多少条观测（超过丢最旧的；一局实际 < 80）。 */
+export const REPL_OBS_CAP = 256;
+/** 一轮复制的新工厂产出率，kg 新工厂 / kg 有效工厂（水星种子也按它算）。设定值。 */
+export const REPL_YIELD = 1;
+/** 自主档（0–3）→ 深空一轮用时的倍数 M_autonomy（2.7 AU 单程光延迟 15–25 分钟，遥操作挖矿基本不可行）。设定值，地基注册，A5 调。 */
+export const DEEPSPACE_CYCLE_MULT_BY_AUTONOMY: readonly number[] = [3, 1.6, 1.1, 1];
+/** 验证档（0 不验证 / 1 抽检 / 2 全检）→ 一轮用时的倍数 M_verify。设定值，地基注册，A5 调。 */
+export const VERIFY_CYCLE_MULT: readonly number[] = [1, 1.1, 1.3];
+/** 每轮的缺陷率基数（复制份额 s = 1、不验证时新工厂里带缺陷的份额）。设定值，地基注册，A5 调。 */
+export const DEFECT_BASE = 0.02;
+/** 验证档 → 缺陷率的倍数。设定值，地基注册，A5 调。 */
+export const VERIFY_DEFECT_MULT: readonly number[] = [1, 0.3, 0.05];
+/** 缺陷的遗传：ε 再乘 (1 + 它 × d)（坏工厂造的更坏）。设定值，地基注册，A5 调。 */
+export const DEFECT_INHERIT = 2;
+/** 一轮用时里受电力限制的那一份 E：M_power(e) = (1 − E) + E / max(e, BELT_POWER_FACTOR_MIN)。设定值，地基注册，A5 调。 */
+export const BELT_ENERGY_SHARE = 0.5;
+/** 送电系数 e 的下限（e 再低也按它算，一轮最慢 (1 − E) + E / 它 倍）。设定值，地基注册，A5 调。 */
+export const BELT_POWER_FACTOR_MIN = 0.05;
+
+/** 流速倍数的参照倍增时间，年：paceScale = clamp(公开后验中位（年）/ 它, PACE_SCALE_MIN, PACE_SCALE_MAX)（Q-1）。 */
+export const PACE_T_REF_YEARS = 0.5;
+export const PACE_SCALE_MIN = 1;
+export const PACE_SCALE_MAX = 4;
+
+/** 离线推进的上限，基础分钟（Q-13）：按离线开始时的阶段流速（含阶段四以后的 paceScale）折成游戏日。阶段一、二 91 天，阶段三 182 天。 */
+export const OFFLINE_MAX_BASE_MINUTES = 3;
+/**
+ * 阶段四以后董事会、模型发布决策的间隔，基础分钟（设计 Q-10 的提案值）。地基只注册、没有读者：模型发布仍按游戏天数（Q-10 改判），
+ * 董事会已按 BOARD_INTERVAL_MINUTES 排；阶段四至六的密度由 I5 按决策密度定。
+ */
+export const BOARD_INTERVAL_MINUTES_LATE = 6;
+export const MODEL_RELEASE_INTERVAL_MINUTES_LATE = 6;
+/** 两道预测题（含复制题）之间至少隔多少个基础分钟（设计 5.4；D5 的复制题读）。 */
+export const FORECAST_MIN_GAP_MINUTES = 4;
+// FORECAST_QUESTION_CAP 改成 128 在上面 M3-B 小节（同名常数只能有一处）。
+
+/** 阶段四门槛：连续多少天没有动用地球配套（belt.vitamins.usedWeekKg 的 13 周窗口全为 0，Q-2）。 */
+export const PHASE4_IMPORT_FREE_DAYS = 91;
+/** 配套动用量窗口的周数（= PHASE4_IMPORT_FREE_DAYS / DAYS_PER_WEEK = 13）。 */
+export const BELT_IMPORT_WINDOW_WEEKS = PHASE4_IMPORT_FREE_DAYS / DAYS_PER_WEEK;
+/**
+ * 阶段六终局门槛：经过计算层的功率，W（Q-2）= physics.kardashevPowerW(FINAL_KARDASHEV) = 10²⁶ W。balance 不引 sim，式子照抄
+ * （tests/m5-foundation 核对与 kardashevPowerW 相等）。
+ */
+export const FINAL_COMPUTE_W = 10 ** (10 * FINAL_KARDASHEV + 6);
+/** 深空业务域的负荷：占用 = DELEGATION_SLOTS_BY_AUTONOMY[档] × max(1, 深空质量 / 它)^DEEPSPACE_LOAD_EXP（设计 6.7）。设定值，地基注册，A5 调。 */
+export const DEEPSPACE_LOAD_REF_KG = 1e10;
+export const DEEPSPACE_LOAD_EXP = 0.12;
+/** 每条在途清单（种子、配套、薄膜）最多几批（新增状态的上限；超过时由各包合并进最后一批）。 */
+export const DEEPSPACE_SHIPMENTS_MAX = 64;
+/** 计算层（套娃脑）最多几层（brain.plan、brain.layers 的上限；setLayerPlan 的形状校验）。 */
+export const BRAIN_LAYERS_MAX = 4;
+/** run.presetsFired 最多记几条（预案步骤的上限）。 */
+export const PRESET_STEPS_MAX = 32;
+/** run.sidekick.warned 最多记几条（前沿预警的季度数）。 */
+export const SIDEKICK_WARNED_MAX = 8;
+
+// ---- M5-D5b：对齐风险（设计补充 M5_DESIGN_B 3.7；调度方 QB-1…QB-10）----
+// 地基只放常数，没有读者（SYMBIOSIS_WINDOW_WEEKS 除外：oversight 的 52 周窗口用它定长度）。全部设定值，D5 / I5 在真实 step 上校准。
+
+/** 对齐跟进速度基础，1/年。 */
+export const ALIGN_K0 = 0.6;
+/** 安全研究强度每翻一倍（相对参照），k 加多少（倍数）。 */
+export const ALIGN_K_PER_DOUBLING = 0.5;
+/** 安全研究强度的参照（占营收）。 */
+export const ALIGN_SAFETY_SHARE_REF = 0.005;
+/** 算强度时营收的下限，美元/年（开局营收小，免得几亿美元就“占营收 1%”）。 */
+export const ALIGN_REVENUE_FLOOR_USD = 1e10;
+/** 能力每高这么多个量级，k 再除一份，OOM。 */
+export const ALIGN_C_HALF_OOM = 8;
+/** 能力增速的平滑天数（界面）。 */
+export const ALIGN_GROWTH_SMOOTH_DAYS = 91;
+/** 看不住概率的半数点，OOM。 */
+export const ALIGN_MISS_HALF_OOM = 1.5;
+/** 逻辑斯蒂宽度（10 倍一档），OOM。 */
+export const ALIGN_MISS_WIDTH_OOM = 0.5;
+/** 自主档（0–3）的看不住倍数。 */
+export const ALIGN_MISS_BY_AUTONOMY: readonly number[] = [0, 0.6, 0.85, 1];
+/** 岗位交给 Grok 按“常规自主”算。 */
+export const ALIGN_JOBS_AUTONOMY = 2;
+/** 风险分量：各业务域与岗位的权重。 */
+export const ALIGN_DOMAIN_WEIGHT = {
+  autoResearch: 2, launchOps: 1, production: 1, computeAlloc: 1, buildout: 1, jobs: 1, deepSpace: 3,
+} as const;
+/** 深空的看不住下限（光延迟），按自主档 0–3。 */
+export const DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY: readonly number[] = [0, 0.05, 0.25, 0.6];
+/** r* = 它 × 看不住占比 × 能力系数（事故线 0.5 ⇔ 看不住 20%）。 */
+export const ALIGN_RISK_GAIN = 2.5;
+/** 风险向均衡值松弛的速率 δ，1/周（τ = 25 周）。 */
+export const ALIGN_RISK_RELAX_PER_WEEK = 0.04;
+/** 能力系数 = min(1, ALIGN_RISK_CAP_FLOOR + ALIGN_RISK_CAP_PER_OOM × c)。 */
+export const ALIGN_RISK_CAP_FLOOR = 0.3;
+export const ALIGN_RISK_CAP_PER_OOM = 0.35;
+/** 临界决策（'alignmentBrink'）的风险线、重新武装的风险线。 */
+export const ALIGNMENT_BRINK_RISK = 0.8;
+export const ALIGNMENT_BRINK_REARM_RISK = 0.6;
+/** Neuralink 等级（0–4）对对齐跟进速度 k 的倍数。 */
+export const NEURALINK_ALIGN_K_MULT: readonly number[] = [1, 1, 1, 1.5, 2];
+/** 事故造成的停工天数（再乘严重度）。 */
+export const INCIDENT_STALL_DAYS = { misdirect: 14, metricGaming: 0 } as const;
+/** 紧急审计一次补的对齐，OOM。 */
+export const INCIDENT_AUDIT_ALIGN_GAIN_OOM = 0.3;
+/** 默认策略的安全研究：占营收的比例、上限、每出一次事的倍数（替换 POLICY_SAFETY_USD_PER_YEAR；下限仍 3×10⁸）。 */
+export const POLICY_SAFETY_REVENUE_SHARE = 0.0025;
+export const POLICY_SAFETY_REVENUE_SHARE_MAX = 0.04;
+export const POLICY_SAFETY_RAISE_ON_INCIDENT = 2;
+/** 人机共生：任意连续 SYMBIOSIS_WINDOW_WEEKS 周的看不住占比均值不超过它（Q-3、QB-2）。 */
+export const SYMBIOSIS_UNSUP_SHARE_MAX = 0.2;
+/** 共生窗口的周数（oversight.exposureWeeks 的长度；地基读）。 */
+export const SYMBIOSIS_WINDOW_WEEKS = 52;
+
+// ---- M5-A：小行星带（belt.ts；包 A5）----
+
+// ---- M5-B：水星与戴森群（swarm.ts；包 B5）----
+
+// ---- M5-C：套娃脑（brain.ts；包 C5）----
+
+// ---- M5-D：结局与校准（meta.ts 的结局与校准段、signals.ts 的复制题与参数题；包 D5）----
+
+// ---- M5-E：跨局与解锁（meta.ts 的洞见、目录、预案段，save/metaStore.ts；包 E5）----

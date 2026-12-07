@@ -58,7 +58,7 @@ describe('阶段二以后', () => {
     const s = fresh();
     meetPhase1(s);
     stepPhases(s);
-    expect(LAST_JUDGED_PHASE).toBe(3);
+    expect(LAST_JUDGED_PHASE).toBe(6); // M5 地基：阶段四至六也判定（Q-2）
     const view = selectPhase(s);
     expect(view.current).toBe(2);
     expect(view.judged).toBe(true);
@@ -79,7 +79,7 @@ describe('阶段二以后', () => {
     expect(s.events.log[s.events.log.length - 1].text).toBe('进入阶段三：地月空间');
   });
 
-  it('阶段三 → 四：月面质量份额 + 太空功率（读 lunar 切片和在轨功率）；阶段四以后只显示、不判定', () => {
+  it('阶段三 → 四：月面质量份额 + 太空功率（读 lunar 切片和在轨功率）；阶段四照常判定（M5 地基：三项读数是桩，未达到）', () => {
     const s = fresh();
     meetPhase1(s);
     stepPhases(s);
@@ -101,7 +101,8 @@ describe('阶段二以后', () => {
     expect(moonMassShare(s)).toBeGreaterThanOrEqual(PHASE3_MOON_MASS_SHARE);
     stepPhases(s);
     expect(s.phase.current).toBe(4);
-    expect(selectPhase(s).judged).toBe(false);
+    expect(selectPhase(s).judged).toBe(true);
+    expect(phaseThresholds(s).map((t) => t.key)).toEqual(['spaceW', 'microFab', 'importFree']);
     expect(phaseComplete(s)).toBe(false);
     const logged = s.events.log.length;
     stepPhases(s);

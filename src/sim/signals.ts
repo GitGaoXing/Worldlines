@@ -28,6 +28,15 @@
 //     结算（每天检查）：里程碑在截止前发生 → 当天揭晓为“发生”；世界时间到了截止还没发生 → 揭晓为“没发生”。
 //     揭晓时写 resolved / outcome / resolvedDay，作答过的再写 brier = (p − 结果)²（校准分在 M5 由这些 Brier 分数算）。
 // 【后验不进状态】隐藏参数的可信区间是 (种子, readings) 的纯函数，在 src/forecast/signalPanel.ts，不在这里算、不存进存档。
+// 【M5 地基（F5）】（设计 5.4、13.3；调度方 Q-12）
+// - 按种噪声倍数：makeSignalReading 的 noiseMult 可以是一个数或按种的表；stepSignals 传 signalNoiseMultipliers(s)
+//   = signalNoiseMultiplier(s)（科技 × Neuralink）× meta.instrumentNoiseFactor(s, 种)（仪器，E5；地基恒为 1）。每种信号照样抽一个高斯，
+//   随机数消耗不变；倍数全为 1 时读数逐位不变。
+// - 题目的 kind（'milestone' 年终里程碑题 / 'cycle' 复制题 / 'param' 参数题；旧存档没有这个字段，按 'milestone' 读）、refP（模拟能算的
+//   参照概率：先验、开题时的公开后验）与 meta（复制题的舰队、轮次、天数门槛；参数题的年数门槛）。年终题的挑选、结算只看 milestone 题。
+// - 复制题与参数题的接口（D5 实现，地基是桩）：askCycleQuestion（replication.startCycle 开轮时调，返回题目 id 或 null）、
+//   settleCycleQuestion（replication.finishCycle 结束时调）、maybeAskParamQuestion（finishCycle 之后调；第 3、8 轮结束开参数题）。
+//   参照概率用 replication 的纯函数（cyclePredictiveP、paramPosteriorP；先验 = priorGrid()）。参数题揭晓时结算（meta.ts 的 D5 段）。
 // 【不许碰】别的切片；SIGNAL_KINDS 的成员和顺序（改要同步 observations.SIGNAL_NOISE、signalPanel.ts，并先和调度方商量）。
 
 import {
@@ -41,12 +50,14 @@ import { dayToYear, isQuarterStart, isYearStart, yearIndex } from './calendar';
 import { spotBaseUsdPerWYear } from './compute';
 import { logEvent, openDecision } from './events';
 import { neuralinkLevel } from './oversight';
+import { instrumentNoiseFactor } from './meta';
 import { gaussian, type RngStreams } from './random';
 import { techEffect } from './tech';
 import type { ActionResult } from './actions';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
 import type { MilestoneKey } from './world';
+import type { CycleObs, CycleRun, FleetId } from './replication';
 
 /** 信号的种类（顺序即抽样顺序和界面顺序）。 */
 export const SIGNAL_KINDS = [
@@ -78,11 +89,27 @@ export interface SignalReading {
   logSd: Record<SignalKind, number>;
 }
 
-/** 一道年终预测题。 */
+/** 题型（M5）：年终里程碑题 / 复制题（下一轮会不会在 X 天内完成）/ 参数题（T 是否短于 X 年，揭晓时结算）。 */
+export type ForecastQuestionKind = 'milestone' | 'cycle' | 'param';
+
+/** 题目的参照概率（M5；只存模拟能算的纯函数结果，开题时写定）：先验答题者、开题时公开后验（面板）答题者的概率。 */
+export interface ForecastRefP {
+  prior?: number;
+  panel?: number;
+}
+
+/** 复制题、参数题的配置（开题时锁定）。 */
+export type ForecastQuestionMeta =
+  | { fleet: FleetId; n: number; thresholdDays: number }
+  | { thresholdYears: number };
+
+/** 一道预测题（M3 的年终题；M5 起还有复制题、参数题，见 kind）。 */
 export interface ForecastQuestion {
   /** 'q1'、'q2'…… */
   id: string;
-  /** 模板键（FORECAST_TEMPLATES 的键，即世界层里程碑的键）。 */
+  /** 题型；没有这个字段（M3、M4 的存档与年终题）= 'milestone'。读用 questionKind。 */
+  kind?: ForecastQuestionKind;
+  /** 模板键（年终题：FORECAST_TEMPLATES 的键，即世界层里程碑的键；复制题、参数题由 D5 定，例如 'cycle:belt:3'）。 */
   key: string;
   /** 题目（中文）。 */
   text: string;
@@ -100,6 +127,15 @@ export interface ForecastQuestion {
   resolvedDay: number | null;
   /** Brier 分数 (p − 结果)²，揭晓时写入；没作答或未揭晓时没有这个字段。M5 用它算校准分。 */
   brier?: number;
+  /** （M5）参照概率；年终题没有。 */
+  refP?: ForecastRefP;
+  /** （M5）复制题、参数题的配置；年终题没有。 */
+  meta?: ForecastQuestionMeta;
+}
+
+/** 题型（缺省 'milestone'）。 */
+export function questionKind(q: Readonly<ForecastQuestion>): ForecastQuestionKind {
+  return q.kind ?? 'milestone';
 }
 
 /** 上一季度边界的真值（隐藏）。 */
@@ -166,20 +202,30 @@ export function trueSignalValues(cur: SignalTruth, prev: SignalPrevTrue): Record
   };
 }
 
-/** 现在的噪声倍数：科技（evals 等）× Neuralink 等级。 */
+/** 现在的噪声倍数：科技（evals 等）× Neuralink 等级（各种信号共用的部分）。 */
 export function signalNoiseMultiplier(s: GameState): number {
   return techEffect(s, 'signalNoise') * (NEURALINK_SIGNAL_NOISE_FACTOR[neuralinkLevel(s)] ?? 1);
 }
 
+/** （M5）按种的噪声倍数：signalNoiseMultiplier(s) × 仪器的倍数（meta.instrumentNoiseFactor，E5；地基恒为 1，逐位等于共用的倍数）。 */
+export function signalNoiseMultipliers(s: GameState): Record<SignalKind, number> {
+  const base = signalNoiseMultiplier(s);
+  const out = {} as Record<SignalKind, number>;
+  for (const k of SIGNAL_KINDS) out[k] = base * instrumentNoiseFactor(s, k);
+  return out;
+}
+
 /**
- * 给真值加噪声，得到一组读数：按 SIGNAL_KINDS 的顺序各抽一个 'signals' 流的标准正态。
+ * 给真值加噪声，得到一组读数：按 SIGNAL_KINDS 的顺序各抽一个 'signals' 流的标准正态。noiseMult 是各种共用的倍数，或按种的表（M5）。
  * 真值不是有限正数时（不应发生）读数记 0，信号面板会跳过它，存档里也不会出现 NaN/±Infinity。
  */
-export function makeSignalReading(streams: RngStreams, day: number, t: number, truth: Readonly<Record<SignalKind, number>>, noiseMult: number): SignalReading {
+export function makeSignalReading(
+  streams: RngStreams, day: number, t: number, truth: Readonly<Record<SignalKind, number>>, noiseMult: number | Readonly<Record<SignalKind, number>>,
+): SignalReading {
   const values = {} as Record<SignalKind, number>;
   const logSd = {} as Record<SignalKind, number>;
   for (const k of SIGNAL_KINDS) {
-    const sd = SIGNAL_NOISE[k].logSd * noiseMult;
+    const sd = SIGNAL_NOISE[k].logSd * (typeof noiseMult === 'number' ? noiseMult : noiseMult[k]);
     const z = gaussian(streams, 'signals');
     const v = truth[k] * Math.exp(sd * z);
     values[k] = Number.isFinite(v) && v > 0 ? v : 0;
@@ -211,16 +257,23 @@ export const FORECAST_TEMPLATES: readonly { key: MilestoneKey; text: (year: numb
 /** 结算的时间容差（小数年；世界时间是 T0 + k/52，截止时刻是整年）。 */
 const T_EPS = 1e-9;
 
-/** 挑下一道题的模板：从上一道题的模板之后按表的顺序轮，跳过已发生的和正在问的。都不合适时返回 null。 */
+/** 最近一道年终题（milestone）的模板键；没有为 null。 */
+function lastMilestoneKey(s: GameState): string | null {
+  const qs = s.signals.questions;
+  for (let i = qs.length - 1; i >= 0; i--) if (questionKind(qs[i]) === 'milestone') return qs[i].key;
+  return null;
+}
+
+/** 挑下一道题的模板：从上一道年终题的模板之后按表的顺序轮，跳过已发生的和正在问的。都不合适时返回 null。 */
 function pickTemplate(s: GameState): (typeof FORECAST_TEMPLATES)[number] | null {
   const sg = s.signals, ms = s.world.state.ms;
-  const last = sg.questions.length > 0 ? sg.questions[sg.questions.length - 1].key : null;
+  const last = lastMilestoneKey(s);
   const n = FORECAST_TEMPLATES.length;
   const start = last === null ? 0 : FORECAST_TEMPLATES.findIndex((x) => x.key === last) + 1;
   for (let i = 0; i < n; i++) {
     const tpl = FORECAST_TEMPLATES[(start + i) % n];
     if (ms[tpl.key] !== undefined) continue;
-    if (sg.questions.some((q) => !q.resolved && q.key === tpl.key)) continue;
+    if (sg.questions.some((q) => !q.resolved && questionKind(q) === 'milestone' && q.key === tpl.key)) continue;
     return tpl;
   }
   return null;
@@ -244,11 +297,11 @@ function askForecastQuestion(s: GameState): void {
   q.decisionId = openDecision(s, makeForecastDecision(s, q));
 }
 
-/** 揭晓到期或已发生的预测题。 */
+/** 揭晓到期或已发生的年终题（复制题、参数题另有结算，见文件头）。 */
 function settleQuestions(s: GameState): void {
   const t = s.world.reading.t, ms = s.world.state.ms;
   for (const q of s.signals.questions) {
-    if (q.resolved) continue;
+    if (q.resolved || questionKind(q) !== 'milestone') continue;
     const at = ms[q.key as MilestoneKey];
     let outcome: boolean;
     if (at !== undefined && at <= q.deadlineT + T_EPS) outcome = true;
@@ -280,12 +333,38 @@ export function stepSignals(s: GameState): void {
     const cur = signalTruthNow(s);
     const prev = sg.prevTrue;
     if (s.day > 0 && prev !== null && Math.abs(cur.t - prev.t - SIGNAL_INTERVAL_YEARS) < T_EPS) {
-      sg.readings.push(makeSignalReading(s.rng, s.day, cur.t, trueSignalValues(cur, prev), signalNoiseMultiplier(s)));
+      sg.readings.push(makeSignalReading(s.rng, s.day, cur.t, trueSignalValues(cur, prev), signalNoiseMultipliers(s)));
       if (sg.readings.length > SIGNAL_LOG_CAP) sg.readings.splice(0, sg.readings.length - SIGNAL_LOG_CAP);
     }
     sg.prevTrue = { t: cur.t, horizonHours: cur.horizonHours, robotProductionPerYear: cur.robotProductionPerYear };
   }
   if (isYearStart(s.day + 1)) askForecastQuestion(s);
+}
+
+// ============================================================================
+// M5：复制题与参数题（地基：接口定死，实现是桩；D5 实现。见文件头）
+// ============================================================================
+
+/**
+ * 一轮开始时（replication.startCycle 调）：按 D5 的规则决定开不开复制题（距上一道预测题 ≥ FORECAST_MIN_GAP_MINUTES 个基础分钟等），
+ * 开了就记题（kind 'cycle'，meta = { fleet, n: cycle.n, thresholdDays }，refP 用 replication.cyclePredictiveP 写先验与公开后验的概率）、
+ * 开 'forecastQuestion' 决策，返回题目 id；不开返回 null。不许读 cycle.endDay（隐藏）。地基：桩，返回 null。
+ */
+export function askCycleQuestion(_s: GameState, _fleet: FleetId, _cycle: Readonly<CycleRun>): string | null {
+  return null;
+}
+
+/**
+ * 一轮结束时（replication.finishCycle 调；questionId 是这一轮挂的题，没有为 null）：结算复制题（days ≤ thresholdDays 为“发生”），
+ * 写 resolved / outcome / resolvedDay / brier（作答过的）。地基：桩，什么都不做。
+ */
+export function settleCycleQuestion(_s: GameState, _questionId: string | null, _obs: Readonly<CycleObs>): void {
+  // D5
+}
+
+/** 一轮结束、后验更新之后（replication.finishCycle 调）：第 3、8 轮结束时开参数题（kind 'param'，揭晓时结算）。地基：桩。 */
+export function maybeAskParamQuestion(_s: GameState): void {
+  // D5
 }
 
 /** 年终预测题的决策草稿：题目 + 说明；答案是概率，用 answerForecast 行动填，默认选项“不作答”。 */

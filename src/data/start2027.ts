@@ -45,6 +45,8 @@ const SUNCATCHER = 'https://arxiv.org/html/2511.19468v2';
 const FCC_STARMIND = 'https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt';
 const EPOCH_DC_COST = 'https://epoch.ai/data-insights/ai-datacenter-cost-breakdown';
 const SEMIANALYSIS_SPACE = 'https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters';
+/** M5 地基的占位锚点的“来源”：设计稿第 21 节的待查清单（不是出处；R5 换成真实出处）。 */
+const M5_DESIGN_R5 = 'M5 设计稿第 21 节待查清单（设定值，未查出处）';
 
 const tesla = {
   cash: {
@@ -1256,6 +1258,55 @@ const engineering = {
   spsDesignLife: {
     value: 30, unit: 'yr', label: 'SPS 参考系统设计寿命', asOf: '1978-10', source: SPS_REF_1978, verified: true,
     note: '原文“System life is 30 years with no salvage value or disposition costs”',
+  },
+  // ---- M5 地基：阶段四至六的现实锚点占位（M5 设计第 21 节 R-1…R-8、R-11；R-9、R-10 在 physics.ts）----
+  // 全部是设计稿的占位值，没有查过出处：verified: false，source 指向设计稿那一行。R5 只改 value / source / asOf / range / note / verified，
+  // 键名与单位不动（读点按键名接线）。设计稿把它们写成 START.space.* / START.compute.*，这里统一放 engineering 组（物理与工程常数）。
+  filmArealDensity: {
+    value: 1, unit: 'kg/m2', label: '戴森群采集薄膜的面密度（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-1（Armstrong & Sandberg 2013 一类的 1 kg/m² 级，未查）',
+    verified: false, note: '占位，待 R5：设计 6.4、7.2 用它把薄膜质量换成面积（1 AU 下 340 W/kg，0.387 AU 截获按面积算）',
+  },
+  filmEfficiency: {
+    value: 0.25, unit: 'ratio', label: '采集薄膜的光电（或光热）效率（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-1',
+    verified: false, note: '占位，待 R5：薄膜光伏、太阳帆膜材的效率；节点 collectionFilm 的 filmWPerKg 乘在它算出的 W/kg 上',
+  },
+  chipMaxTempK: {
+    value: 400, unit: 'K', label: '计算芯片的最高工作温度（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-2（硅结温约 125 °C，未查）',
+    range: [400, 500], verified: false,
+    note: '占位，待 R5：JEDEC 结温规范、SiC / GaN / 金刚石等宽禁带器件；节点 hotChips 的 chipTempGainK 加在它上面（区间上沿是加 100 K 之后）。阶段六终局要求第 1 层 ≤ 它',
+  },
+  landauerEfficiency: {
+    value: 1e-8, unit: 'ratio', label: '今天的芯片离兰道尔极限的倍数（每 FLOP 能耗的倒数比，占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-3',
+    range: [1e-9, 1e-7], verified: false, note: '占位，待 R5：可逆计算与能效文献（Landauer、Koomey 趋势）；只进文明报告的比特率，不进门槛',
+  },
+  powerBeamEfficiencyAu: {
+    value: 0.3, unit: 'ratio', label: 'AU 尺度激光 / 微波送电的端到端效率（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-4',
+    verified: false, note: '占位，待 R5：空间太阳能电站与激光送电研究；设计 6.3 的 BEAM_EFF_2P7AU（内侧送往 2.7 AU），也可能给计算层送电（BRAIN_BEAM_EFF）',
+  },
+  replicationVitaminShare: {
+    value: 1e-3, unit: 'ratio', label: '自复制工厂要从地球进口的“配套”占新工厂质量的比例（占位）', asOf: '2026-12',
+    source: M5_DESIGN_R5 + ' R-5（NASA 1980 Advanced Automation for Space Missions 材料闭合度 90–96%，按“只有高技术件进口”取低值，未查）',
+    verified: false, note: '占位，待 R5：设计 6.1 的 BELT_VITAMIN_KG_PER_KG；芯片厂建成后为 0',
+  },
+  replicationSeedVitaminShare: {
+    value: 1e-2, unit: 'ratio', label: '种子套件里地球配套的比例（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-5（Freitas & Merkle 2004，未查）',
+    verified: false, note: '占位，待 R5：设计 6.1 的 BELT_SEED_VITAMIN_KG_PER_KG',
+  },
+  replicationEnergyPerKg: {
+    value: 1.6e9, unit: 'J/kg', label: '自复制每 kg 的能耗：采矿、精炼、制造（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-6（光伏与金属制造的隐含能，未查）',
+    verified: false, note: '占位，待 R5：设计 6.3 的舰队用电 BELT_POWER_W_PER_KG = 100 W/kg 由它与一轮约半年推出；用电不随 T 变（否则功率读数泄露 T）',
+  },
+  mercuryMinableShare: {
+    value: 0.8, unit: 'ratio', label: '水星可采质量份额（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-7（MESSENGER 的内部结构，铁核约占质量六到七成，未查）',
+    verified: false, note: '占位，待 R5：设计 8.3 的 MERCURY_MINABLE_SHARE；不变量 I-12 的上限 = 水星质量 × 它',
+  },
+  flareDistanceExponent: {
+    value: 2, unit: 'index', label: '日冕物质抛射 / 耀斑通量随日心距衰减的指数（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-8（日球物理文献，未查）',
+    verified: false, note: '占位，待 R5：设计 7.5，事件频率 ∝ (1 AU / r)^它，0.387 AU 时约 6.7 倍',
+  },
+  computeLayerArealDensity: {
+    value: 2, unit: 'kg/m2', label: '计算层的面密度：散热 + 芯片（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-11（先取 radiatorArealDensityPotential 的 2 kg/m²）',
+    verified: false, note: '占位，待 R5：设计 8.1 的 BRAIN_LAYER_KG_PER_M2；计算芯片很薄，先按散热板的潜力值 2 kg/m²（NASA 1987），液滴散热的估计另查',
   },
 } satisfies Group;
 

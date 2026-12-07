@@ -2,7 +2,7 @@
 // M3 实现包 E。
 //
 // 【做什么】玩家回来时，把离线的现实时间按 ×OFFLINE_SPEED_MULTIPLIER 的流速（基础流速 BASE_DAYS_PER_MINUTE 游戏日/现实分钟）
-// 折成游戏日，上限 OFFLINE_MAX_DAYS（日历 3 个月；阶段四以后放宽，M5 定），然后调用 tick.advance 推进——不给策略，所以：
+// 折成游戏日，上限 offlineMaxDays（3 个基础分钟：阶段一、二日历 3 个月，阶段三 6 个月，阶段四以后再乘流速倍数；见下面 M5 一段），然后调用 tick.advance 推进——不给策略，所以：
 // - 遇到需要拍板的决策就停下（stoppedBy = 'decision'），决策留给玩家回来答；
 // - 玩家委托给 Grok 的业务域照常由调度员代做（dispatcher.ts 是每日步进的第 0 步，在 advance 里面），没委托的保持玩家离开时的设置；
 // - 走的是和在线完全相同的 stepDayInPlace，所以“离线推进到下一个决策事件”的结果与在线跑到同一时刻逐位相同（M3 验收标准；
@@ -10,21 +10,25 @@
 // 不满一个游戏日的零头不推进，按比例换回现实毫秒放进 leftoverMs，由调用方攒到下次。少于 OFFLINE_MIN_MS 的离线不推进。
 //
 // 【M4 实现包 G：按阶段流速（设计 7.2，调度方 R-12）】现实时间按**离线开始时**所在阶段的流速折算（sim/pacing.daysPerMinute(阶段)，
-// 阶段一与 M3 逐位相同；OFFLINE_SPEED_MULTIPLIER 仍是 1，指“不额外加速”）。上限仍是 OFFLINE_MAX_DAYS 个游戏日。跨进下一个阶段
+// 阶段一与 M3 逐位相同；OFFLINE_SPEED_MULTIPLIER 仍是 1，指“不额外加速”）。上限当时仍是 OFFLINE_MAX_DAYS 个游戏日（M5 改，见下）。跨进下一个阶段
 // 就停（advance 的 stopAtPhase = 当前阶段 + 1，stoppedBy = 'phase'）：之后的流速变了，没用掉的现实时间按开始时的流速换回
 // leftoverMs，报告的 phaseNote 写一句“跨入阶段 N，流速变了，剩下的时间留到下次”。
 //
 // 【离线报告】OfflineReport 只放“回来时弹窗要显示的数据”：推进了几天、为什么停、现金与信誉的变化、离线期间的日志（按 seq 区间取）、
 // 待决决策。界面用它画离线报告卡（实现包 E 定版式；界面文字用简体中文）。报告里不放隐藏量（世界线参数、真实工期）。
 //
+// 【M5 地基 F5：上限按基础分钟、阶段四以后乘流速倍数（调度方 Q-13、Q-1，设计 15.4）】上限 = OFFLINE_MAX_BASE_MINUTES 个基础分钟按离线开始时
+// 的流速折成的游戏日（取整）：阶段一、二 91 天（与 M4 相同），阶段三 182 天，阶段四以后再乘 state.replication.paceScale。折算现实时间
+// 的流速也乘 paceScale（阶段一至三恒为 1，逐位不变）。这一局已揭晓（advance 返回 'ended'）时不推进、不退还零头。
+//
 // 【实现包 E 要补的】报告里更多的摘要（例如飞行次数、完工项目、在轨算力的变化）；阶段四以后的上限；和 storage.ts 的接线
 // （读档时用存档里的保存时刻和现在的时刻算 elapsedMs——墙钟只在界面层读，不进 src/sim、不进本文件）。
 // 【不许碰】tick.ts 的步进顺序；不要为离线写第二套方程（硬规则 3）。
 
-import { OFFLINE_MAX_DAYS, OFFLINE_MIN_MS, OFFLINE_REPORT_LOG_CAP, OFFLINE_SPEED_MULTIPLIER } from '../data/balance';
+import { OFFLINE_MAX_BASE_MINUTES, OFFLINE_MIN_MS, OFFLINE_REPORT_LOG_CAP, OFFLINE_SPEED_MULTIPLIER } from '../data/balance';
 import { advance, type StepContext, type StopReason } from '../sim/tick';
 import { totalCash } from '../sim/economy';
-import { daysPerMinute } from '../sim/pacing';
+import { daysForMinutes, daysPerMinute } from '../sim/pacing';
 import { phaseName } from '../sim/phases';
 import type { LogEntry } from '../sim/events';
 import type { GameState } from '../sim/state';
@@ -32,11 +36,11 @@ import type { GameState } from '../sim/state';
 const MS_PER_MINUTE = 60_000;
 
 /**
- * 离线推进的上限，游戏日。现在所有阶段都是日历 3 个月（OFFLINE_MAX_DAYS）；阶段四以后放宽的接口留在这里（M5 定放宽到多少，
- * 改这个函数，调用方不用动）。
+ * 离线推进的上限，游戏日 = OFFLINE_MAX_BASE_MINUTES 个基础分钟按当前阶段的流速（阶段四以后含 replication.paceScale）折算、取整
+ * （Q-13：阶段一、二 91 天 = OFFLINE_MAX_DAYS，阶段三 182 天）。
  */
-export function offlineMaxDays(_s: Readonly<GameState>): number {
-  return OFFLINE_MAX_DAYS;
+export function offlineMaxDays(s: Readonly<GameState>): number {
+  return Math.round(daysForMinutes(OFFLINE_MAX_BASE_MINUTES, s.phase.current, s.replication.paceScale));
 }
 
 /** 日志里“值得在报告里单独列出”的来源：世界线事件、监管、里程碑、阶段、信誉。 */
@@ -83,7 +87,7 @@ export interface OfflineDeltas {
 }
 
 export interface OfflineOptions {
-  /** 上限，游戏日（默认 OFFLINE_MAX_DAYS）。 */
+  /** 上限，游戏日（默认 offlineMaxDays(s)）。 */
   maxDays?: number;
   ctx?: StepContext;
 }
@@ -96,16 +100,19 @@ export interface OfflineReport {
   /** 实际想推进的天数（取整并封顶后）。 */
   daysRequested: number;
   daysStepped: number;
-  /** 'days' = 补完了（或到上限）；'decision' = 遇到待决决策停下；'phase' = 跨进下一个阶段停下；'none' = 离线太短，没有推进。 */
+  /**
+   * 'days' = 补完了（或到上限）；'decision' = 遇到待决决策停下；'phase' = 跨进下一个阶段停下；'ended' = 这一局已揭晓（M5）；
+   * 'none' = 离线太短，没有推进。
+   */
   stoppedBy: StopReason | 'none';
-  /** 是否被 3 个月的上限截断。 */
+  /** 是否被上限（offlineMaxDays）截断。 */
   capped: boolean;
   /**
    * 没用掉的现实毫秒：补完时是不满一天的零头；跨阶段停下时是还没补的那段（按离线开始时的流速换回，不超过上限内想补的部分）；
    * 被决策或上限截断时不退还。
    */
   leftoverMs: number;
-  /** 离线开始时所在的阶段；折算用的流速，游戏日 / 现实分钟（该阶段的基础流速 × OFFLINE_SPEED_MULTIPLIER）。 */
+  /** 离线开始时所在的阶段；折算用的流速，游戏日 / 现实分钟（该阶段的基础流速 × 阶段四以后的 paceScale × OFFLINE_SPEED_MULTIPLIER）。 */
   phaseAtStart: number;
   daysPerMinute: number;
   /** 跨进下一个阶段停下时的一句话（“跨入阶段二，流速变了，剩下的时间留到下次。”）；没跨阶段为 null。 */
@@ -132,15 +139,18 @@ export interface OfflineReport {
   logCounts: Record<string, number>;
 }
 
-/** 离线折算用的流速，游戏日 / 现实分钟：所在阶段的基础流速（pacing.daysPerMinute，倍速 ×1）× OFFLINE_SPEED_MULTIPLIER。 */
-export function offlineDaysPerMinute(phase = 1): number {
-  return daysPerMinute(phase) * OFFLINE_SPEED_MULTIPLIER;
+/**
+ * 离线折算用的流速，游戏日 / 现实分钟：所在阶段的基础流速（pacing.daysPerMinute，倍速 ×1；阶段四以后乘 paceScale）
+ * × OFFLINE_SPEED_MULTIPLIER。paceScale 默认 1（阶段一至三本来就不乘）。
+ */
+export function offlineDaysPerMinute(phase = 1, paceScale = 1): number {
+  return daysPerMinute(phase, 1, paceScale) * OFFLINE_SPEED_MULTIPLIER;
 }
 
 /** 现实毫秒 → 游戏日（小数，未取整、未封顶）。phase 是离线开始时所在的阶段（默认阶段一，与 M3 相同）。 */
-export function offlineDaysFor(elapsedMs: number, phase = 1): number {
+export function offlineDaysFor(elapsedMs: number, phase = 1, paceScale = 1): number {
   if (!(elapsedMs > 0)) return 0;
-  return (elapsedMs / MS_PER_MINUTE) * offlineDaysPerMinute(phase);
+  return (elapsedMs / MS_PER_MINUTE) * offlineDaysPerMinute(phase, paceScale);
 }
 
 /**
@@ -181,8 +191,9 @@ function summarizeLog(entries: readonly LogEntry[]): { highlights: LogEntry[]; c
 export function advanceOffline(s: GameState, elapsedMs: number, opts: OfflineOptions = {}): OfflineReport {
   const maxDays = opts.maxDays ?? offlineMaxDays(s);
   const phaseAtStart = s.phase.current;
-  const rate = offlineDaysPerMinute(phaseAtStart);
-  const owed = offlineDaysFor(elapsedMs, phaseAtStart);
+  const pace = s.replication.paceScale;
+  const rate = offlineDaysPerMinute(phaseAtStart, pace);
+  const owed = offlineDaysFor(elapsedMs, phaseAtStart, pace);
   const whole = Math.floor(owed);
   const capped = whole > maxDays;
   const requested = capped ? maxDays : whole;

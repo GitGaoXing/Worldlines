@@ -26,8 +26,14 @@ import { handleOptimusAction, resolveOptimusDecision, setOptimusTarget } from '.
 import { resolveForecastAnswer, resolveSignalsDecision } from './signals';
 import { resolveEventDecision } from './events';
 import { closePending, type Decision, type DecisionKind } from './events';
+import { BELT_ROUTES, handleBeltAction, resolveBeltDecision, type BeltRoute } from './belt';
+import { handleSwarmAction, resolveSwarmDecision, type StormPolicy, type SwarmSeedFrom } from './swarm';
+import { handleBrainAction, resolveBrainDecision } from './brain';
+import { handleMetaAction, resolveMetaDecision } from './meta';
+import { FLEET_IDS, MAX_VERIFY, type FleetId, type VerifyLevel } from './replication';
+import { resolveAlignmentBrinkDecision } from './oversight';
 import { ENTITY_IDS, type EntityId, type PublicEntityId } from './ids';
-import { PROJECT_TEMPLATES, TECH_QUEUE_MAX, type FundingLevel, type ProjectTemplateId } from '../data/balance';
+import { BRAIN_LAYERS_MAX, PROJECT_TEMPLATES, TECH_QUEUE_MAX, type FundingLevel, type ProjectTemplateId } from '../data/balance';
 import type { GameState } from './state';
 
 // ============================================================================
@@ -94,9 +100,41 @@ export type OversightAction =
  */
 export type OptimusAction = { type: 'setOptimusDeployment'; factory: number; external: number; lunar: number; idle: number };
 
+// ---- M5 新增（地基只注册与形状校验；处理函数是桩：返回 unsupported、不改状态，由一波各包实现）----
+
+/**
+ * 自复制舰队的设置：share 是复制份额 s，verify 是验证档（0 不验证 / 1 抽检 / 2 全检），都在下一轮开始时锁定。
+ * fleet = 'belt' 归 belt.ts（A5），'mercury' 归 swarm.ts（B5）。
+ */
+export type FleetPlanAction = { type: 'setFleetPlan'; fleet: FleetId; share: number; verify: VerifyLevel };
+
+/** 小行星带（归 belt.ts，A5）：发种子、订地球配套（航线同种子）、舰队设置、产品去向、送电。 */
+export type BeltAction =
+  | { type: 'launchBeltSeeds'; kg: number; route: BeltRoute }
+  | { type: 'orderVitamins'; kg: number; route: BeltRoute }
+  | FleetPlanAction
+  | { type: 'setBeltSplit'; fab: number; local: number; inner: number; chips: number; mercurySeeds: number }
+  | { type: 'setBeamPower'; w: number };
+
+/** 水星与戴森群（归 swarm.ts，B5）：发水星种子、舰队设置、产品去向（layers 阶段六才开）、耀斑来时的处理。 */
+export type SwarmAction =
+  | { type: 'launchMercurySeeds'; kg: number; from: SwarmSeedFrom }
+  | FleetPlanAction
+  | { type: 'setSwarmSplit'; collectors: number; compute: number; layers: number }
+  | { type: 'setStormPolicy'; policy: StormPolicy };
+
+/** 套娃脑（归 brain.ts，C5）：各层设计温度（第 1 层最热，最多 BRAIN_LAYERS_MAX 层）、把水星舰队回收进计算层，kg。 */
+export type BrainAction =
+  | { type: 'setLayerPlan'; tempsK: number[] }
+  | { type: 'recycleFleet'; kg: number };
+
+/** 这一局（归 meta.ts，D5）：揭晓（结局已定之后随时可以；旁观模式下也允许）。 */
+export type MetaAction = { type: 'endRun' };
+
 export type Action =
   | DecisionAction | EconomyAction | ProjectAction | LaunchAction | OrbitalAction | ChipsAction | ComputeAction | CompanyAction
-  | ForecastAction | ResearchAction | TechAction | OversightAction | OptimusAction;
+  | ForecastAction | ResearchAction | TechAction | OversightAction | OptimusAction
+  | BeltAction | SwarmAction | BrainAction | MetaAction;
 
 export type ActionType = Action['type'];
 
@@ -211,6 +249,38 @@ export function validateShape(a: unknown): ActionResult | null {
     case 'setOptimusDeployment':
       if (!isShare(x.factory) || !isShare(x.external) || !isShare(x.lunar) || !isShare(x.idle)) return fail('invalid', '份额必须在 0–100% 之间');
       return sumsToOne(x.factory as number, x.external as number, x.lunar as number, x.idle as number) ? null : fail('invalid', '各处的份额之和必须是 100%');
+    // ---- M5 ----
+    case 'launchBeltSeeds': case 'orderVitamins':
+      if (!(typeof x.route === 'string' && (BELT_ROUTES as readonly string[]).includes(x.route))) return fail('invalid', '没有这条航线');
+      return isNonNeg(x.kg) && (x.kg as number) > 0 ? null : fail('invalid', '质量必须是正数');
+    case 'setFleetPlan':
+      if (!(typeof x.fleet === 'string' && (FLEET_IDS as readonly string[]).includes(x.fleet))) return fail('invalid', '没有这支舰队');
+      if (!isShare(x.share)) return fail('invalid', '复制份额必须在 0–100% 之间');
+      return Number.isInteger(x.verify) && (x.verify as number) >= 0 && (x.verify as number) <= MAX_VERIFY ? null : fail('invalid', '验证档不对');
+    case 'setBeltSplit':
+      if (!isShare(x.fab) || !isShare(x.local) || !isShare(x.inner) || !isShare(x.chips) || !isShare(x.mercurySeeds)) return fail('invalid', '份额必须在 0–100% 之间');
+      return sumsToOne(x.fab as number, x.local as number, x.inner as number, x.chips as number, x.mercurySeeds as number) ? null : fail('invalid', '各去向的份额之和必须是 100%');
+    case 'setBeamPower':
+      return isNonNeg(x.w) ? null : fail('invalid', '送电功率不能为负');
+    case 'launchMercurySeeds':
+      if (!(x.from === 'inner' || x.from === 'belt')) return fail('invalid', '种子只能从内侧或小行星带出发');
+      return isNonNeg(x.kg) && (x.kg as number) > 0 ? null : fail('invalid', '质量必须是正数');
+    case 'setSwarmSplit':
+      if (!isShare(x.collectors) || !isShare(x.compute) || !isShare(x.layers)) return fail('invalid', '份额必须在 0–100% 之间');
+      return sumsToOne(x.collectors as number, x.compute as number, x.layers as number) ? null : fail('invalid', '各去向的份额之和必须是 100%');
+    case 'setStormPolicy':
+      return x.policy === 'stow' || x.policy === 'ride' ? null : fail('invalid', '耀斑的处理方式不对');
+    case 'setLayerPlan': {
+      const t = x.tempsK;
+      if (!Array.isArray(t) || t.length === 0 || t.length > BRAIN_LAYERS_MAX) return fail('invalid', `计算层要 1–${BRAIN_LAYERS_MAX} 层`);
+      if (!t.every((k) => isNum(k) && k > 0)) return fail('invalid', '层温必须是正数');
+      for (let i = 1; i < t.length; i++) if (!((t[i] as number) < (t[i - 1] as number))) return fail('invalid', '层温要从内到外逐层降低');
+      return null;
+    }
+    case 'recycleFleet':
+      return isNonNeg(x.kg) && (x.kg as number) > 0 ? null : fail('invalid', '质量必须是正数');
+    case 'endRun':
+      return null;
     default:
       return fail('invalid', `未知的操作类型：${x.type}`);
   }
@@ -240,6 +310,18 @@ export const DECISION_HANDLERS: Readonly<Record<DecisionKind, DecisionHandler>> 
   terafabYield: resolveChipsDecision,
   // M4-C：Optimus 召回（阶段二起由 optimus.stepOptimus 开）。
   optimusRecall: resolveOptimusDecision,
+  // M5 地基注册（处理函数是桩：接受任何已有选项、不改状态；各包实现）：结局与前沿预警（meta，D5）、地球配套 / 缺陷失控 / 太空条约（belt，A5）、
+  // 戴森群碰撞 / 水星抗议（swarm，B5）、计算层规划 / 物质来源（brain，C5）、对齐临界（oversight，D5）。
+  ending: resolveMetaDecision,
+  frontierWarning: resolveMetaDecision,
+  vitaminOrder: resolveBeltDecision,
+  defectRunaway: resolveBeltDecision,
+  spaceTreaty: resolveBeltDecision,
+  swarmCollision: resolveSwarmDecision,
+  mercuryOutcry: resolveSwarmDecision,
+  layerPlan: resolveBrainDecision,
+  matterSource: resolveBrainDecision,
+  alignmentBrink: resolveAlignmentBrinkDecision,
 };
 
 function answerDecision(s: GameState, a: DecisionAction): ActionResult {
@@ -298,6 +380,13 @@ export function applyAction(s: GameState, a: Action): ActionResult {
     case 'setResearchQueue': r = handleTechAction(s, a); break;
     case 'setDelegation': case 'setOversightBudget': case 'setResearchThrottle': case 'setJobsToGrok': r = handleOversightAction(s, a); break;
     case 'setOptimusDeployment': r = handleOptimusAction(s, a); break;
+    // M5（地基：桩）
+    case 'launchBeltSeeds': case 'orderVitamins': case 'setBeltSplit': case 'setBeamPower':
+      r = handleBeltAction(s, a); break;
+    case 'setFleetPlan': r = a.fleet === 'belt' ? handleBeltAction(s, a) : handleSwarmAction(s, a); break;
+    case 'launchMercurySeeds': case 'setSwarmSplit': case 'setStormPolicy': r = handleSwarmAction(s, a); break;
+    case 'setLayerPlan': case 'recycleFleet': r = handleBrainAction(s, a); break;
+    case 'endRun': r = handleMetaAction(s, a); break;
   }
   if (r.ok) s.stats.actionsApplied++;
   return r;

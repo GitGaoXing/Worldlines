@@ -193,7 +193,7 @@ describe('调度员：每日步进的第 0 步', () => {
   it('阶段一开放的四个域全部委托（建议后执行，不超容量）：自动玩家只答决策和融资，阶段一照样能过，用时与不委托相近', () => {
     const base = walkPhase1(1, () => {});
     const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(started(1), d) === null);
-    expect(open.length).toBe(DELEGATION_DOMAINS.length - 1);
+    expect(open.length).toBe(DELEGATION_DOMAINS.length - 2); // 阶段一关着“算力分配”和（M5 地基起）“深空作业”
     const run = (): GameState => {
       const s = started(1);
       unlock(s, 'dispatcher', 'autoResearch');
