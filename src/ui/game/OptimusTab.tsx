@@ -24,11 +24,14 @@ export function lineName(index: number): string {
   return `产线 ${index + 1}`;
 }
 
+/** 年产低于各线合计的原因（selectOptimusTab 的 shortfall）。 */
+const SHORTFALL_TEXT = { recall: '召回停产整改中', chips: '地面芯片不够', cash: '资金不够付单位成本' } as const;
+
 function LinesCard({ v }: { v: OptimusTabView }) {
   return (
     <Card title="产线与年产" subtitle="每条线从满产的一小部分起步，朝年产目标爬坡。新产线在公司页签立项「Optimus 产线」（阶段二起）；年产目标在公司页签的经营单元里设。" level={3}>
       <ValueList label="Optimus 产量">
-        <ValueRow label="当前年产" text={formatMetric(v.perYear, '台/年')} detail={v.targetPerYear !== null ? `目标 ${formatMetric(v.targetPerYear, '台/年')}` : '没设目标，维持现产量'} />
+        <ValueRow label="当前年产" text={formatMetric(v.perYear, '台/年')} detail={`${v.targetPerYear !== null ? `目标 ${formatMetric(v.targetPerYear, '台/年')}` : '没设目标，维持现产量'}${v.shortfall !== null ? `；比产线眼下能出的少：${SHORTFALL_TEXT[v.shortfall]}` : ''}`} tone={v.shortfall !== null ? 'warn' : undefined} />
         <ValueRow label="各线满产合计" text={formatMetric(v.capacityPerYear, '台/年')} detail={lineCapText(v)} />
         <ValueRow label="在建产线" text={`${v.linesBuilding} 条`} tone={v.linesBuilding > 0 ? 'warn' : 'muted'} />
       </ValueList>

@@ -5,7 +5,8 @@
 //     grok.G（能力系数：只用玩家自己的 G 和参考世界线的公开门槛，不读隐藏的 G_ROB / G_AGI，见设计第 9 节）、lunar.base.built
 //     （月面部署的前提，M4 实现包 D 维护）、launch.costPerKg / cislunarMultiplier（运上月面的运费）、tech（optimusLineCap、optimusLabor、
 //     optimusRecallRate，阶段二起才认）。
-// 写：只写 state.optimus。花钱只通过 economy.trySpend：开局产线 ol0 扩产的资本开支、阶段二起多造的单位成本（Tesla，'projects'），
+// 写：只写 state.optimus。花钱只通过 economy.trySpend：开局产线 ol0 扩产的资本开支（Tesla，'projects'）、阶段二起多造的单位成本（Tesla，'opex'：
+//     经营成本，不和在建项目抢资本额度，R-23），
 //     运上月面的运费（SpaceX，'projects'）；芯片只通过 chips.takeChips('ground')；信誉只通过 projects.adjustCredibility；
 //     决策只通过 events.openDecision（'optimusRecall'）；日志只通过 events.logEvent（kind 'company'）。
 //     月面那份（stock.lunar）由 lunar.ts 只读镜像到 lunar.optimusOnMoon（M4 实现包 D；镜像相等的不变量也归 D）。
@@ -56,7 +57,7 @@
 import {
   DAYS_PER_YEAR, LABOUR_HUMAN_PERSON_YEARS_PER_YEAR, LABOUR_MIN_FACTOR, OPTIMUS_CAPABILITY_FLOOR, OPTIMUS_CAPABILITY_RAMP_OOM,
   OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_FIRST_UNIT_COST_USD, OPTIMUS_LEARNING_RATE,
-  OPTIMUS_LINE_START_SHARE, OPTIMUS_MASS_KG, OPTIMUS_MAX_LINES, OPTIMUS_PERSON_YEARS_PER_UNIT, OPTIMUS_RECALL_CREDIBILITY_LOSS,
+  OPTIMUS_LINE_START_SHARE, OPTIMUS_MASS_KG, OPTIMUS_MAX_DAILY_DROP_KEEP, OPTIMUS_MAX_LINES, OPTIMUS_PERSON_YEARS_PER_UNIT, OPTIMUS_RECALL_CREDIBILITY_LOSS,
   OPTIMUS_RECALL_HALT_DAYS, OPTIMUS_RECALL_P_PER_DOUBLING, OPTIMUS_RECALL_SEVERITY_MIN, OPTIMUS_RECALL_SHIP_CAP_FACTOR, OPTIMUS_RECALL_SHIP_DAYS,
   OPTIMUS_WRIGHT_REF_UNITS, PROJECT_LABOUR_PERSON_YEARS_PER_USD,
 } from '../data/balance';
@@ -323,10 +324,24 @@ function payExtraProduction(s: GameState, gross: number): number {
   const avail = availableChipsW(s.chips, 'ground');
   const chipFrac = avail >= wNeed ? 1 : avail > 0 ? avail / wNeed : 0;
   const cost = units * chipFrac * s.optimus.unitCostUsd;
-  const paid = cost > 0 ? trySpend(s, 'tesla', cost, 'projects') : 0;
+  const paid = cost > 0 ? trySpend(s, 'tesla', cost, 'opex') : 0;
   const frac = cost > 0 ? chipFrac * (paid / cost) : 0;
   if (frac > 0) takeChips(s, 'ground', wNeed * frac);
   return gross - extra + extra * frac;
+}
+
+/**
+ * 当天年产低于各线合计的原因（界面用，只读）：召回停产整改 → 'recall'；否则按这一天领走芯片后地面芯片是否见底分：见底 → 'chips'，
+ * 还有余量 → 'cash'（钱不够，只造得起一部分）；没有缺口为 null。阶段一不收单位成本与芯片，恒为 null。
+ */
+export function optimusShortfallReason(s: GameState): 'recall' | 'chips' | 'cash' | null {
+  const o = s.optimus;
+  let gross = 0;
+  for (let i = 0; i < o.lines.length; i++) gross += o.lines[i].perYear;
+  if (o.recall.active && o.recall.mode === 'halt') return gross > 0 ? 'recall' : null;
+  if (s.phase.current < 2 || !(o.perYear < gross * 0.999)) return null;
+  const wNeed = (extraPerYear(s, gross) / DAYS_PER_YEAR) * OPTIMUS_CHIP_W_PER_UNIT;
+  return availableChipsW(s.chips, 'ground') < wNeed * 0.01 ? 'chips' : 'cash';
 }
 
 /** 年龄环与退役（见文件头）：年初取出 10 年前那一批定今年每天的退役数；当天造的记进今年那一格；按比例从四处扣。 */
@@ -542,5 +557,11 @@ export function checkOptimusInvariants(s: GameState): string | null {
   for (const v of [d.factory, d.external, d.lunar, d.idle]) if (!(v >= 0 && v <= 1)) return `部署份额 ${v}`;
   if (Math.abs(d.factory + d.external + d.lunar + d.idle - 1) > 1e-6) return '部署份额之和不是 1';
   if (!(o.recall.severity >= 0 && o.recall.severity <= 1)) return `召回严重度 = ${o.recall.severity}`;
+  // R-23 防跌：非停产整改时年产一天不得跌掉一半以上（召回是有日志的事件，不算）。参照用 orbital.growth 的相邻两天记录（阶段 ≥ 2 才有）
+  const ya = s.orbital.growth.prev, td = s.orbital.growth.cur;
+  if (ya.day >= 0 && td.day === ya.day + 1 && !(o.recall.active && o.recall.mode === 'halt')
+    && td.optimusPerYear < ya.optimusPerYear * OPTIMUS_MAX_DAILY_DROP_KEEP) {
+    return `年产一天从 ${ya.optimusPerYear} 跌到 ${td.optimusPerYear} 台/年（没有停产整改）`;
+  }
   return null;
 }

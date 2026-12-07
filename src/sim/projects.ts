@@ -581,6 +581,9 @@ function openMilestoneDecision(s: GameState, p: Project): void {
   }
 }
 
+/** 资金档的中文名（改档日志用；下标同 FundingLevel）。 */
+const FUNDING_NAMES: readonly string[] = ['暂停', '半速', '正常', '加急'];
+
 /** 每日项目推进（tick 顺序 3）：拨款、推进、完工、承诺到期、项目节点。 */
 export function stepProjects(s: GameState): void {
   const st = s.projects;
@@ -690,7 +693,10 @@ export function handleProjectAction(s: GameState, a: ProjectAction): ActionResul
       const p = findProject(s, a.projectId);
       if (p === null) return fail('notFound', '没有这个项目');
       if (p.status !== 'active') return fail('blocked', '项目已经结束，不能调整资金');
-      p.funding = a.level;
+      if (p.funding !== a.level) {
+        logEvent(s, 'project', `「${p.label}」资金档：${FUNDING_NAMES[p.funding]} → ${FUNDING_NAMES[a.level]}`, 'info');
+        p.funding = a.level;
+      }
       return { ok: true };
     }
     case 'cancelProject': {

@@ -130,7 +130,7 @@ import {
   PHASE2_OPTIMUS_PER_YEAR, POLICY_JOBS_TO_GROK_STEP, POLICY_LINE_CHIP_HEADROOM, POLICY_MAX_CONCURRENT_MODULES,
   POLICY_MAX_CONCURRENT_PADS_LATE, POLICY_OPTIMUS_LINE_STEP, POLICY_OPTIMUS_TARGET_MARGIN, POLICY_P2_SIZE_CLASS, POLICY_TERAFAB_GAP_MULT,
   POLICY_TERAFAB_MODULE_BUDGET_DAYS, POLICY_TERAFAB_MODULE_STEP, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE,
-  UNIT_RAMP_FACTOR_PER_YEAR, POLICY_P2_ORBITAL_TARGET_MARGIN, POLICY_P2_BACKLOG_DAYS, POLICY_P2_BACKLOG_CLEAR_YEARS, POLICY_P2_PRODUCTION_HYSTERESIS,
+  POLICY_RUSH_DROP_RATIO, POLICY_RUSH_RAISE_RATIO, POLICY_P2_ORBITAL_TARGET_MARGIN, POLICY_P2_BACKLOG_DAYS, POLICY_P2_BACKLOG_CLEAR_YEARS, POLICY_P2_PRODUCTION_HYSTERESIS,
   POLICY_TERAFAB_PLAN_YEARS, POLICY_P2_GROUND_DC_CHIP_UTIL,
   LUNAR_BASE_SEED_POWER_W, LUNAR_DOSE_LOSS, LUNAR_DOUBLING_DAYS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS,
   LUNAR_PLANT_W_PER_KG_PER_YEAR, LUNAR_SHELTER_M3_PER_W, LUNAR_SHELTER_SHIELD_MAX, LUNAR_VITAMIN_KG_PER_KG_YEAR, PROJECT_MIN_COST_USD,
@@ -167,7 +167,7 @@ import {
   type SatDesign, type ShellId,
 } from './orbital';
 import {
-  optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear, optimusLineBlockedReason, optimusStockTotal,
+  optimusCapacityPerYear, optimusChipNeedWPerYear, optimusLineBlockedReason, optimusStockTotal,
 } from './optimus';
 import { phaseThresholds } from './phases';
 import { projectDailyCostUsd, projectEntity, projectEtaInterval, templateCostUsd, type Project } from './projects';
@@ -700,6 +700,23 @@ function satTargetPerYear(v: View, rich: boolean): number {
 }
 
 /**
+ * Terafab 加急档的滞回（R-40）：加急 ×FUNDING_COST[3] 自己会把资金压力比推过 1，没有滞回时阶段二每局来回切一百多次。
+ * 无状态，用项目当前的资金档当记忆：已在加急，压力比超过 POLICY_RUSH_DROP_RATIO 才降回正常档；不在加急，预计升档后的压力比
+ * （把这个项目和本轮已决定升档的项目多出的日费用加进需求）不超过 POLICY_RUSH_RAISE_RATIO 才升。gate 是原来降档的附加条件
+ * （阶段二的一期要“现金也低”才降），pending 累加本轮已决定升档的项目多出的日费用，免得几个同时升档冲过头。
+ */
+function rushLevelHyst(v: View, p: Project, gate: boolean, pending: { usd: number }): 2 | 3 {
+  if (p.funding === 3) return v.cashRatio > POLICY_RUSH_DROP_RATIO && gate ? 2 : 3;
+  const f = v.s.finance;
+  const extra = projectDailyCostUsd({ ...p, funding: 3 }) - projectDailyCostUsd(p);
+  const sup = f.pressure.supply;
+  const ratioIfRush = sup > 0 ? (f.pressure.demand + pending.usd + extra) / sup : Infinity;
+  if (ratioIfRush > POLICY_RUSH_RAISE_RATIO && gate) return 2;
+  pending.usd += extra;
+  return 3;
+}
+
+/**
  * 扩建立项（buildout）：关键路径项目的资金档、卫星产线、发射台、地面机房、Terafab；阶段二起再加 Starship V3、环评扩容、
  * Terafab 模块、Optimus 产线（见文件头「M4-I」）。
  */
@@ -784,15 +801,17 @@ function buildout(v: View, out: Action[]): void {
   if (!startedOf(s, 'terafab') && (p2 ? !broke : tight(v, 'chips') && !v.cashTight)) {
     out.push({ type: 'startProject', template: 'terafab', size: 1, powerSource: null });
   }
+  // 阶段二才用滞回（阶段一逐位不变：阶段一的一期仍按原来的“钱紧就降档”）
+  const pendingRush = { usd: 0 };
   for (const p of activeOf(v, 'terafab')) {
-    const want = (p2 ? broke : v.cashTight) ? 2 : 3;
+    const want = p2 ? rushLevelHyst(v, p, v.cashLow, pendingRush) : v.cashTight ? 2 : 3;
     if (p.funding !== want) out.push({ type: 'setProjectFunding', projectId: p.id, level: want });
   }
   if (!p2) return;
   // Terafab 模块：钱不紧就开加急档（芯片是阶段二最长的一段，模块晚一年就要多靠外购撑一年）。钱紧时回到正常档：模块造价是
   // 百亿美元级，加急多花的 60% 会挤掉卫星和芯片订单（参考线试过“不缺钱就加急”，阶段二中位慢了约 3 分钟）。
   for (const p of activeOf(v, 'terafabModule')) {
-    const want = v.cashTight ? 2 : 3;
+    const want = rushLevelHyst(v, p, true, pendingRush);
     if (p.funding !== want) out.push({ type: 'setProjectFunding', projectId: p.id, level: want });
   }
   terafabModules(v, out, broke);
@@ -1441,23 +1460,10 @@ function jobsToGrokPlan(v: View, plan: AutoResearchPlan | null): number {
   return want;
 }
 
-/**
- * 阶段二起给 projects 线多留的日额度，美元/日（C 包交接：合并后 Optimus 的单位成本记在 Tesla 的 projects 线上，和项目抢额度；
- * 近期需求是平滑过的，跟不上 ×UNIT_RAMP_FACTOR_PER_YEAR 的爬坡）= 一年后的年产（爬一年，不超过目标）下的单位成本支出 − 现在的，
- * 摊到每天。合并前 Tesla 的钱不归资本计划管，不留。
- */
-function optimusRampRoomPerDay(s: GameState): number {
-  if (s.phase.current < 2 || !s.finance.merged) return 0;
-  const o = s.optimus;
-  const next = Math.min(optimusTargetPerYear(), Math.max(o.perYear, START.tesla.optimusProduction.value) * UNIT_RAMP_FACTOR_PER_YEAR);
-  return Math.max(0, optimusExtraCostPerYear(s, next) - optimusExtraCostPerYear(s)) / DAYS_PER_YEAR;
-}
-
 function finance(v: View, out: Action[]): void {
   const s = v.s, f = s.finance;
-  // 份额按各线近期需求（加下限），只在钱不够分时起作用；阶段二起 projects 线另加 Optimus 爬坡要的（optimusRampRoomPerDay）
+  // 份额按各线近期需求（加下限），只在钱不够分时起作用（Optimus 的单位成本记经营成本，不占 projects 线额度，R-23）
   const d: Record<CapexLine, number> = { ...f.budget.demandSmooth };
-  d.projects += optimusRampRoomPerDay(s);
   let tot = 0;
   for (const k of CAPEX_LINES) tot += d[k];
   if (tot > 0) {

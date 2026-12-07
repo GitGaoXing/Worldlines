@@ -1085,6 +1085,8 @@ export const OPTIMUS_MASS_KG = 63;
 export const OPTIMUS_LINE_START_SHARE = 0.02;
 /** 最多几条 Optimus 产线（含开局的 ol0 和在建的产线项目；状态有上限）。 */
 export const OPTIMUS_MAX_LINES = 24;
+/** Optimus 防跌不变量（R-23）：没有停产整改时，当天年产不得低于前一天的这个比例（0.5 = 一天跌掉一半以上就报错）。设定值。 */
+export const OPTIMUS_MAX_DAILY_DROP_KEEP = 0.5;
 /**
  * 能力系数 = clamp((玩家 G − 参考世界线的结构化体力门槛) / OPTIMUS_CAPABILITY_RAMP_OOM + 1, OPTIMUS_CAPABILITY_FLOOR, 1)：
  * 玩家 Grok 追到参考门槛时为 1，每低一个量级降 1/RAMP，最低 FLOOR（设计 5.5 的 clamp((G − G_struct)/1, 0.25, 1)）。设定值。
@@ -1567,3 +1569,9 @@ export const POLICY_P3_RECTENNA_MAX_LABOUR_UTIL = 0.8;
  */
 export const POLICY_P3_BORING_LOW_DAYS = 30;
 export const POLICY_P3_BORING_RESERVE_DAYS = 120;
+
+// ---- M4-I（修复包 G3）：Terafab 加急档的滞回（policy.ts 的 terafab 资金档）----
+/** 已在加急（funding 3）的 Terafab 项目：资金压力比（需求 / 供给）超过这个值才降回常规档。加急 ×1.6 自己会把压力比推过 1，所以要比 1 高一点。设定值。 */
+export const POLICY_RUSH_DROP_RATIO = 1.1;
+/** 不在加急的 Terafab 项目：预计升档后的压力比（加上升档多出的日费用）不超过这个值才升到加急。设定值。 */
+export const POLICY_RUSH_RAISE_RATIO = 1.0;

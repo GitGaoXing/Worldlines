@@ -91,7 +91,7 @@ import {
 // M4-C：Optimus 搬进 optimus 切片后的读取路径（只换路径、不改行为）
 import { cybercabCapacityPerYear } from './companies';
 import {
-  capabilityFactor, labourFactor, lunarShippingCostPerUnitUsd, optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear,
+  capabilityFactor, labourFactor, lunarShippingCostPerUnitUsd, optimusCapacityPerYear, optimusChipNeedWPerYear, optimusExtraCostPerYear, optimusShortfallReason,
   optimusLineBlockedReason, optimusLineCapPerYear, optimusStockTotal, recallMarketCapFactor, type RecallMode,
 } from './optimus';
 import {
@@ -2474,6 +2474,8 @@ export interface OptimusTabView {
   maxLines: number;
   /** 当天年产、玩家的年产目标（null = 维持）、各线满产合计、单线上限（立项规模的基础上限，不含科技倍数），台/年；开局年产（超出它的部分才收成本与芯片）。 */
   perYear: number;
+  /** 年产低于各线合计的原因（召回停产整改 / 缺芯片 / 缺钱）；没有缺口为 null。 */
+  shortfall: 'recall' | 'chips' | 'cash' | null;
   targetPerYear: number | null;
   capacityPerYear: number;
   lineMaxPerYear: number;
@@ -2513,7 +2515,7 @@ export function selectOptimusTab(s: GameState): OptimusTabView {
     lines: o.lines.map((l) => ({ id: l.id, capacityPerYear: optimusLineCapPerYear(s, l), perYear: l.perYear, onlineDay: l.onlineDay })),
     linesBuilding: s.projects.list.filter((p) => p.template === 'optimusLine' && p.status === 'active').length,
     maxLines: OPTIMUS_MAX_LINES,
-    perYear: o.perYear, targetPerYear: o.targetPerYear, capacityPerYear: optimusCapacityPerYear(s), lineMaxPerYear: OPTIMUS_CAPACITY_PER_YEAR,
+    perYear: o.perYear, shortfall: optimusShortfallReason(s), targetPerYear: o.targetPerYear, capacityPerYear: optimusCapacityPerYear(s), lineMaxPerYear: OPTIMUS_CAPACITY_PER_YEAR,
     lineTechMultiplier: s.phase.current >= 2 ? techEffect(s, 'optimusLineCap') : 1,
     lineMaxWithTechPerYear: OPTIMUS_CAPACITY_PER_YEAR * (s.phase.current >= 2 ? techEffect(s, 'optimusLineCap') : 1),
     startPerYear: START.tesla.optimusProduction.value,

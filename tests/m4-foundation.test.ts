@@ -304,9 +304,11 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(s.phase.current).toBe(cont.phase);
     expect(s.phase.enteredDay).toEqual(cont.enteredDay);
     // M4-I：这一年里（第 913 天）阶段一的科技树做完了，M3 的默认策略随即把研究支出降到维持水平；现在接着预研阶段二的节点、支出
-    // 不降，还给 Terafab 一期开了加急档：花钱的节奏与 M3 不同，现金池、债务、Grok 能力（研究支出喂它）、行动数都和 M3 差开（种子 42：
-    // 集团现金 993 亿 vs M3 527 亿，SpaceX 债务 917 亿 vs 388 亿，G 2.025 vs 1.961，行动 148 vs 114），不再比。预研的节点到
-    // 阶段二才生效，下面的实物量、科技、信誉、随机流仍与 M3 逐位相同。
+    // 不降，还给 Terafab 一期开了加急档：花钱的节奏与 M3 不同，现金池、Grok 能力（研究支出喂它）、行动数和 M3 差开（种子 42：
+    // G 2.026 vs 1.961，研究支出 50 亿 vs 15 亿/年，行动 133 vs 114，一期加急档 3 vs 2；现金还受 M 的季度市场快照与备用飞船 1 → 6 影响），
+    // 不再比；债务两边相同（Tesla 95 亿、SpaceX 388 亿，J 核实），加回断言。预研的节点到阶段二才生效，下面的实物量、科技、信誉、随机流
+    // 仍与 M3 逐位相同。
+    expect(Object.fromEntries(Object.entries(s.finance.entities).map(([k, v]) => [k, v.debtUsd]))).toEqual(cont.debtUsd);
     expect(s.orbital.metrics.effectiveW).toBe(cont.orbitalEffectiveW);
     expect(s.orbital.metrics.massKg).toBe(cont.orbitalMassKg);
     expect(s.orbital.metrics.satellites).toBe(cont.orbitalSatellites);

@@ -666,11 +666,12 @@ describe('岗位交给 Grok', () => {
 });
 
 describe('接到整局里', () => {
-  // M4-I 把区间从 3.5–4 年放宽到 3.5–5 年（种子 1：3.56 → 4.36 年）。阶段二的默认策略现在会立项（V3、发射台、环评扩容、Terafab
-  // 模块、卫星产线、Optimus 产线），资本计划的预算常被分光；合并后 Optimus 超出开局产量的单位成本记在 projects 线上，每天排在项目
-  // 之后付，项目把 projects 的额度用光的日子只出开局的 2 万台（种子 1 第 1.5–3.5 年里三成多的日子；芯片当天都够）。参考线 20 个种子
-  // 3.57–5.45 年到（中位约 4.0；阶段二整段约 5.5–6.9 年，Optimus 不是最晚到的那一半）。
-  it('默认策略打进阶段二后把 Optimus 年产目标设到 100 万台：每天不变量成立（含 I-5、体力市场镜像、Robotaxi 只记一次），3.5–5 年到', () => {
+  // M4-I 把区间从 3.5–4 年放宽到 3.5–5 年，理由是 R-23（单位成本记 projects 线、排在项目之后，被饿的日子只出 2 万台）。
+  // 修复包 G3 只做修法 A（单位成本改记 opex、删 optimusRampRoomPerDay）：被饿的日子降到 0、年产不再跳变（下面每天的 checkInvariants
+  // 现在查“非召回时年产一天不跌一半以上”），但 ol0 扩产的资本开支仍排在项目之后付，到百万台还是要 3.57–4.7 年（种子 1–5：
+  // 4.17、3.98、4.17、3.57、4.70），回不到 ≤ 4 年（要回去得做每日顺序 B2，调度方否决了：读档重复读 completedToday、阶段一不逐位相同）。
+  // 所以区间仍是 3.5–5 年，但放宽的原因变了，R-23 本身由防跌检查盖住。
+  it('默认策略打进阶段二后把 Optimus 年产目标设到 100 万台：每天不变量成立（含 I-5、体力市场镜像、Robotaxi 只记一次、年产不跌），3.5–5 年到', () => {
     const s = createInitialState(1, { worldLine: 'reference' });
     advance(s, 12 * DAYS_PER_YEAR, { policy: defaultPolicy, stopAtPhase: 2 });
     expect(s.phase.current).toBe(2);
@@ -685,6 +686,21 @@ describe('接到整局里', () => {
     expect(years).toBeGreaterThanOrEqual(3.5);
     expect(years).toBeLessThanOrEqual(5);
     expect(findJsonHazard(s)).toBeNull();
+  });
+
+  it('防跌不变量：非停产整改时年产一天跌掉一半以上报错；停产整改不报', () => {
+    const s = started(23);
+    toPhase2(s);
+    advance(s, 3, { policy: defaultPolicy });
+    const g = s.orbital.growth;
+    s.optimus.recall.active = false; s.optimus.recall.mode = 'none'; // 这个种子刚进阶段二就召回停产，先清掉
+    expect(g.prev.day).toBeGreaterThanOrEqual(0);
+    g.prev.optimusPerYear = 1e6; g.cur.optimusPerYear = 6e5;
+    expect(checkOptimusInvariants(s)).toBeNull();
+    g.cur.optimusPerYear = 4e5;
+    expect(checkOptimusInvariants(s)).toMatch(/跌到/);
+    s.optimus.recall.active = true; s.optimus.recall.mode = 'halt';
+    expect(checkOptimusInvariants(s)).toBeNull();
   });
 
   it('存档往返：阶段二有新目标、部署、对外销售时存档再读，接着跑与不存档逐位相同', () => {
