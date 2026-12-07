@@ -45,8 +45,6 @@ const SUNCATCHER = 'https://arxiv.org/html/2511.19468v2';
 const FCC_STARMIND = 'https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt';
 const EPOCH_DC_COST = 'https://epoch.ai/data-insights/ai-datacenter-cost-breakdown';
 const SEMIANALYSIS_SPACE = 'https://newsletter.semianalysis.com/p/to-boldly-go-the-case-for-space-datacenters';
-/** M5 地基的占位锚点的“来源”：设计稿第 21 节的待查清单（不是出处；R5 换成真实出处）。 */
-const M5_DESIGN_R5 = 'M5 设计稿第 21 节待查清单（设定值，未查出处）';
 
 const tesla = {
   cash: {
@@ -1259,54 +1257,87 @@ const engineering = {
     value: 30, unit: 'yr', label: 'SPS 参考系统设计寿命', asOf: '1978-10', source: SPS_REF_1978, verified: true,
     note: '原文“System life is 30 years with no salvage value or disposition costs”',
   },
-  // ---- M5 地基：阶段四至六的现实锚点占位（M5 设计第 21 节 R-1…R-8、R-11；R-9、R-10 在 physics.ts）----
-  // 全部是设计稿的占位值，没有查过出处：verified: false，source 指向设计稿那一行。R5 只改 value / source / asOf / range / note / verified，
+  // ---- M5：阶段四至六的现实锚点（M5 设计第 21 节 R-1…R-8、R-11；R-9、R-10 在 physics.ts）----
+  // 地基 F5 先放占位，R5 查过出处后填（2026-12-07）：查不到现成数的是设定值，verified: false，区间和查到的数写在 note。
   // 键名与单位不动（读点按键名接线）。设计稿把它们写成 START.space.* / START.compute.*，这里统一放 engineering 组（物理与工程常数）。
   filmArealDensity: {
-    value: 1, unit: 'kg/m2', label: '戴森群采集薄膜的面密度（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-1（Armstrong & Sandberg 2013 一类的 1 kg/m² 级，未查）',
-    verified: false, note: '占位，待 R5：设计 6.4、7.2 用它把薄膜质量换成面积（1 AU 下 340 W/kg，0.387 AU 截获按面积算）',
+    value: 1, unit: 'kg/m2', label: '戴森群采集面的面密度（膜、结构、控制合计）', asOf: '2026-12',
+    source: 'https://arxiv.org/abs/2206.08373; https://chic.caltech.edu/publication/ultralight-energy-converter-tile-for-the-space-solar-power-initiative/; https://research.jku.at/en/publications/resilient-ultrathin-and-high-specific-power-flexible-quasi-2d-per/',
+    real: '裸薄膜电池约 0.005；整星设计 0.16；已做出的功率瓦片 4.5 kg/m²', range: [0.16, 4.5], verified: false,
+    note: 'M5 R5。设定值，待核：整套采集面没有现成数，取 1 kg/m²，区间从整星设计值到已做出的瓦片。查到的：裸薄膜钙钛矿电池约 0.005 kg/m²（JKU 2024-09，44 W/g、20.1%，自行换算）；'
+      + 'Caltech 空间太阳能整星设计 0.16 kg/m²（arXiv 2206.08373，2022-06，设计值）；已做出的功率瓦片 4.5 kg/m²（Caltech 2018-06；另一个库写 1.5，未判明）。'
+      + 'Armstrong & Sandberg 2013 的反射膜 3.92 kg/m² 只见二手转述。设计 6.4、7.2 用它把质量换成面积',
   },
   filmEfficiency: {
-    value: 0.25, unit: 'ratio', label: '采集薄膜的光电（或光热）效率（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-1',
-    verified: false, note: '占位，待 R5：薄膜光伏、太阳帆膜材的效率；节点 collectionFilm 的 filmWPerKg 乘在它算出的 W/kg 上',
+    value: 0.25, unit: 'ratio', label: '采集面的光电效率', asOf: '2024-09',
+    source: 'https://research.jku.at/en/publications/resilient-ultrathin-and-high-specific-power-flexible-quasi-2d-per/; https://www.ise.fraunhofer.de/en/press-media/press-releases/2022/fraunhofer-ise-develops-the-worlds-most-efficient-solar-cell-with-47-comma-6-percent-efficiency.html',
+    range: [0.2, 0.476], verified: false,
+    note: 'M5 R5。设定值，待核。查到的（都打开过原文）：薄膜钙钛矿冠军 20.1%（JKU 2024-09，地面光强）；四结聚光电池 47.6%（Fraunhofer ISE 2022-05，665 倍聚光）；'
+      + '激光下 GaAs 薄膜 68.9%（Fraunhofer ISE 2021-06，单色光，不适用于太阳光）。太空光强（AM0）下的薄膜记录没查到。节点 collectionFilm 的 filmWPerKg 乘在它算出的 W/kg 上',
   },
   chipMaxTempK: {
-    value: 400, unit: 'K', label: '计算芯片的最高工作温度（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-2（硅结温约 125 °C，未查）',
-    range: [400, 500], verified: false,
-    note: '占位，待 R5：JEDEC 结温规范、SiC / GaN / 金刚石等宽禁带器件；节点 hotChips 的 chipTempGainK 加在它上面（区间上沿是加 100 K 之后）。阶段六终局要求第 1 层 ≤ 它',
+    value: 398, unit: 'K', label: '计算芯片的最高工作温度（商用硅）', asOf: '2024-04', source: 'https://arxiv.org/abs/2404.03510',
+    real: '商用硅约 125 °C（398 K）以上可靠性明显变差', range: [398, 773], verified: true,
+    note: 'M5 R5，打开过原文。节点 hotChips 的 chipTempGainK（+100 K）加在它上面，到 498 K，与 Honeywell 硅 SOI 连续 225 °C（498 K，厂商产品页，自称）一致。'
+      + '区间上沿 773 K：NASA Glenn 的 SiC JFET 集成电路在 500 °C 空气中连续工作一年（2016–2019，只有约 200 个晶体管），不进初值。金刚石场效应管 285–500 °C（1994）。阶段六终局要求第 1 层 ≤ 它',
   },
   landauerEfficiency: {
-    value: 1e-8, unit: 'ratio', label: '今天的芯片离兰道尔极限的倍数（每 FLOP 能耗的倒数比，占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-3',
-    range: [1e-9, 1e-7], verified: false, note: '占位，待 R5：可逆计算与能效文献（Landauer、Koomey 趋势）；只进文明报告的比特率，不进门槛',
+    value: 6.4e-8, unit: 'ratio', label: '今天的芯片离兰道尔极限的倍数（每 FLOP 的兰道尔能量 ÷ 实际能耗）', asOf: '2026-12',
+    source: '自行计算：H100 级约 1.4e12 FLOP/J × 300 K 兰道尔能量 2.87e-21 J/bit × 每 FLOP 擦除 16 比特; https://spectrum.ieee.org/reversible-computing; https://arxiv.org/abs/2312.08595',
+    range: [4e-9, 1.3e-7], verified: false,
+    note: 'M5 R5。推算值，待核：每 FLOP 擦除的比特数 N 没有公认值，比值 = N × 4.0e-9，N 取 1–32 时为 4e-9–1.3e-7，取 N = 16。'
+      + '逻辑门层面离下限“一千倍以上”（IEEE Spectrum 2025-01，打开过，没标出处）；CMOS 物理上限约为现有能效的 200 倍（arXiv 2312.08595，打开过）。只进文明报告的比特率，不进门槛',
   },
   powerBeamEfficiencyAu: {
-    value: 0.3, unit: 'ratio', label: 'AU 尺度激光 / 微波送电的端到端效率（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-4',
-    verified: false, note: '占位，待 R5：空间太阳能电站与激光送电研究；设计 6.3 的 BEAM_EFF_2P7AU（内侧送往 2.7 AU），也可能给计算层送电（BRAIN_BEAM_EFF）',
+    value: 0.3, unit: 'ratio', label: 'AU 尺度激光送电的端到端效率', asOf: '2025-05',
+    source: 'https://ntrs.nasa.gov/citations/19760009531; https://www.darpa.mil/news/2025/darpa-program-distance-record-power-beaming; https://arxiv.org/abs/2206.08373',
+    range: [0.07, 0.54], verified: false,
+    note: 'M5 R5。设定值，待核；没有 AU 尺度的实验。查到的：微波直流到直流 54%（JPL 1975，NASA NTRS 摘要）；激光到电 20% 以上（DARPA 2025-05，短距离）；'
+      + 'Caltech 空间太阳能整星设计端到端 7–14%（arXiv 2206.08373）。衍射估计（自行计算）：1.06 µm 激光跨 2.5e11 m，发射与接收口径各约 0.7 km；5.8 GHz 微波各约 157 km，所以按激光。设计 6.3 的 BEAM_EFF_2P7AU',
   },
   replicationVitaminShare: {
-    value: 1e-3, unit: 'ratio', label: '自复制工厂要从地球进口的“配套”占新工厂质量的比例（占位）', asOf: '2026-12',
-    source: M5_DESIGN_R5 + ' R-5（NASA 1980 Advanced Automation for Space Missions 材料闭合度 90–96%，按“只有高技术件进口”取低值，未查）',
-    verified: false, note: '占位，待 R5：设计 6.1 的 BELT_VITAMIN_KG_PER_KG；芯片厂建成后为 0',
+    value: 0.05, unit: 'ratio', label: '自复制工厂要从外面进口的“配套”占新工厂质量的比例（起步时）', asOf: '2026-12',
+    source: 'https://www.molecularassembler.com/KSRM/3.13.2.2.htm; https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5',
+    real: '进口 4–10%（材料闭合度 90–96%）', range: [0.04, 0.1], verified: true,
+    note: 'M5 R5，打开过原文：Freitas & Merkle（Kinematic Self-Replicating Machines 3.13.2.2）转述 NASA 1980 之前的引导研究，材料闭合度最多 90–96%，即进口 4–10%；'
+      + 'NASA 1980 月面工厂（Advanced Automation for Space Missions 第 5 章）的设计目标是完全闭合，100 吨种子里造芯片的设施约 7 吨。value 取 0.05 作起步值。'
+      + '成熟后的闭合度靠科技推进（设计稿的 1e-3 是科技目标，不是现实数）；芯片厂（微型 Terafab）建成后为 0。设计 6.1 的 BELT_VITAMIN_KG_PER_KG',
   },
   replicationSeedVitaminShare: {
-    value: 1e-2, unit: 'ratio', label: '种子套件里地球配套的比例（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-5（Freitas & Merkle 2004，未查）',
-    verified: false, note: '占位，待 R5：设计 6.1 的 BELT_SEED_VITAMIN_KG_PER_KG',
+    value: 0.05, unit: 'ratio', label: '种子套件里地球配套的比例', asOf: '2026-12', source: 'https://www.molecularassembler.com/KSRM/3.13.2.2.htm',
+    range: [0.04, 0.1], verified: false,
+    note: 'M5 R5。设定值，待核：种子从月面产线来，地球只配月面和小行星带都造不了的高技术件，比例按工厂起步时的进口占比取（4–10%，见 replicationVitaminShare）。'
+      + 'NASA 1980 种子里造芯片的设施约占 7%（第 5 章）。设计 6.1 的 BELT_SEED_VITAMIN_KG_PER_KG（占位原为 1e-2）',
   },
   replicationEnergyPerKg: {
-    value: 1.6e9, unit: 'J/kg', label: '自复制每 kg 的能耗：采矿、精炼、制造（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-6（光伏与金属制造的隐含能，未查）',
-    verified: false, note: '占位，待 R5：设计 6.3 的舰队用电 BELT_POWER_W_PER_KG = 100 W/kg 由它与一轮约半年推出；用电不随 T 变（否则功率读数泄露 T）',
+    value: 0.5e9, unit: 'J/kg', label: '自复制每 kg 的能耗：采矿、精炼、制造', asOf: '2026-12', source: 'https://en.wikipedia.org/wiki/Embodied_energy',
+    range: [0.05e9, 1.6e9], verified: false,
+    note: 'M5 R5。设定值，待核。常见材料的隐含能：钢 20.1、铝 155、玻璃 15、铜 42 MJ/kg（维基百科转述 Hammond & Jones ICE 2006，原件没打开）；含芯片与机器人的整机没查到，'
+      + '取 0.5 GJ/kg（比常见金属高约一个量级，给芯片与加工留余量）。一轮 0.5 年时持续用电约 32 W/kg，一年一轮约 16 W/kg（设计稿原来的 100 W/kg 对应 1.6 GJ/kg、一轮 0.5 年）。'
+      + '舰队用电不随 T 变（否则功率读数泄露 T）',
   },
   mercuryMinableShare: {
-    value: 0.8, unit: 'ratio', label: '水星可采质量份额（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-7（MESSENGER 的内部结构，铁核约占质量六到七成，未查）',
-    verified: false, note: '占位，待 R5：设计 8.3 的 MERCURY_MINABLE_SHARE；不变量 I-12 的上限 = 水星质量 × 它',
+    value: 0.8, unit: 'ratio', label: '水星可采质量份额', asOf: '2018', source: 'https://arxiv.org/abs/1806.02024',
+    range: [0.26, 1], verified: false,
+    note: 'M5 R5。设定值，待核，口径由阶段五的实现定（拆整颗水星，还是只采幔与壳）。Margot 等 2018（打开过）：铁核约占质量 0.74（mercuryCoreMassShare），幔加壳约 0.26；'
+      + '0.8 意味着要采一部分铁核。设计 8.3 的 MERCURY_MINABLE_SHARE；不变量 I-12 的上限 = 水星质量 × 它',
+  },
+  mercuryCoreMassShare: {
+    value: 0.74, unit: 'ratio', label: '水星铁核占质量的份额', asOf: '2018', source: 'https://arxiv.org/abs/1806.02024', range: [0.69, 0.81], verified: true,
+    note: 'M5 R5。推算值：用 Margot 等 2018 的核半径（2002 km，占行星半径 0.8209）、核密度约 7245 kg/m³、幔加壳密度约 3182 kg/m³ 自行计算（打开过原文）。地壳 17–53 km',
   },
   flareDistanceExponent: {
-    value: 2, unit: 'index', label: '日冕物质抛射 / 耀斑通量随日心距衰减的指数（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-8（日球物理文献，未查）',
-    verified: false, note: '占位，待 R5：设计 7.5，事件频率 ∝ (1 AU / r)^它，0.387 AU 时约 6.7 倍',
+    value: 2, unit: 'index', label: '太阳高能粒子事件总通量随日心距衰减的指数', asOf: '2024',
+    source: 'https://www.cosmos.esa.int/web/solar-orbiter/-/science-nugget-radial-dependence-of-solar-energetic-particle-peak-fluxes-and-fluences; https://arxiv.org/abs/1706.05443',
+    real: '总通量 R^−α，α 约 1.4–2.7；峰值通量 α 约 2–3.7', range: [1.4, 2.7], verified: true,
+    note: 'M5 R5，打开过原文（ESA Solar Orbiter 科学小品，Parker Solar Probe 0.05–0.78 AU 与 Solar Orbiter 0.29–1.01 AU 的统计）；He 等 2017 给下限 R^−1.7（摘要）。'
+      + '0.1 AU 以内与 CME 本身的衰减没查到。value 取 2，区间是总通量的。设计 7.5：事件频率 ∝ (1 AU / r)^它，0.387 AU 时约 6.7 倍',
   },
   computeLayerArealDensity: {
-    value: 2, unit: 'kg/m2', label: '计算层的面密度：散热 + 芯片（占位）', asOf: '2026-12', source: M5_DESIGN_R5 + ' R-11（先取 radiatorArealDensityPotential 的 2 kg/m²）',
-    verified: false, note: '占位，待 R5：设计 8.1 的 BRAIN_LAYER_KG_PER_M2；计算芯片很薄，先按散热板的潜力值 2 kg/m²（NASA 1987），液滴散热的估计另查',
+    value: 2, unit: 'kg/m2', label: '计算层的面密度：散热 + 芯片', asOf: '1987', source: 'https://ntrs.nasa.gov/citations/19870010920',
+    range: [1.45, 3], verified: false,
+    note: 'M5 R5。设定值，待核：沿用散热板潜力值 2 kg/m²（NASA 1987，本文件 radiatorArealDensityPotential）；碳-碳推算 1.45 kg/m²；芯片层的面密度没查到，上沿 3 给芯片留余量。'
+      + '设计 8.1 的 BRAIN_LAYER_KG_PER_M2',
   },
 } satisfies Group;
 

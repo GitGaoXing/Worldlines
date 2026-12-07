@@ -100,6 +100,14 @@ export function receiveLayerProductKg(_s: GameState, _kg: number): void {
   // C5
 }
 
+/**
+ * 包与包之间的交接（调度方定名，C5 实现）：物质来源给水星舰队一轮的倍数 M_matter（≥ 1，越大越慢）。B5 在一轮开始时读它，
+ * 传进 CycleInputs.matterMult。地基：桩，恒为 1。
+ */
+export function matterCycleMult(_s: Readonly<GameState>): number {
+  return 1; // C5
+}
+
 // ============================================================================
 // 行动、决策、不变量
 // ============================================================================

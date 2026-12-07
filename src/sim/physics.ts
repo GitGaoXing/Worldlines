@@ -28,15 +28,15 @@ export const MERCURY_ESCAPE_VELOCITY_M_S = 4250;
 export const EARTH_MOON_DISTANCE_M = 3.844e8;
 /** 小行星带的代表半径，AU（M5 设计 6.1、6.3：主带中心约 2.7 AU；阶段四舰队的工作距离）。 */
 export const ASTEROID_BELT_CENTER_AU = 2.7;
-/** 小行星带总质量，kg（约 2.4×10²¹ kg，主带质量估计的常用值；待核：M5 研究清单 R-9，归 R5）。 */
-export const ASTEROID_BELT_MASS_KG = 2.4e21;
-/** 火星质量，kg（0.64171×10²⁴ kg 取三位；NASA Mars fact sheet 的标准值，待核：R-10，归 R5）。 */
-export const MARS_MASS_KG = 6.42e23;
-/** 金星质量，kg（4.8673×10²⁴ kg 取三位；NASA Venus fact sheet 的标准值，待核：R-10，归 R5）。 */
-export const VENUS_MASS_KG = 4.87e24;
-/** 火星逃逸速度，m/s（5.03 km/s；NASA Mars fact sheet 的标准值，待核：R-10，归 R5）。 */
+/** 小行星带总质量，kg（EPM2017：(4.008 ± 0.029)×10⁻⁴ 个地球质量，3σ；Pitjeva & Pitjev 2018，arXiv 1811.05191，摘要页核实；地球质量 5.9722×10²⁴ kg）。 */
+export const ASTEROID_BELT_MASS_KG = 2.39e21;
+/** 火星质量，kg（0.64169×10²⁴ kg；NASA NSSDC 火星数据页，2025-05-19 更新，M5 R5 核实）。 */
+export const MARS_MASS_KG = 6.4169e23;
+/** 金星质量，kg（4.8673×10²⁴ kg；NASA NSSDC 金星数据页，2024-01-11 更新，M5 R5 核实）。 */
+export const VENUS_MASS_KG = 4.8673e24;
+/** 火星逃逸速度，m/s（5.03 km/s；NASA NSSDC 火星数据页，M5 R5 核实）。 */
 export const MARS_ESCAPE_VELOCITY_M_S = 5030;
-/** 金星逃逸速度，m/s（10.36 km/s；NASA Venus fact sheet 的标准值，待核：R-10，归 R5）。 */
+/** 金星逃逸速度，m/s（10.36 km/s；NASA NSSDC 金星数据页，M5 R5 核实）。 */
 export const VENUS_ESCAPE_VELOCITY_M_S = 10360;
 
 // ------------------------------------------------------------------- power

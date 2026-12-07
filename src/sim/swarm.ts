@@ -109,6 +109,15 @@ export function receiveBeltSeeds(_s: GameState, _kg: number): void {
   // B5
 }
 
+/**
+ * 包与包之间的交接（调度方定名，B5 实现）：把水星舰队里 kg 的工厂回收进计算层（C5 的行动 recycleFleet 调）。B5 实现成
+ * replication.removeFleetKg(s, s.swarm.fleet, kg) 拿走、swarm.ledger.productKg 加上实际拿走的量（I-12 不变），返回实际拿走的 kg；
+ * C5 拿到返回值后自己调 brain.receiveLayerProductKg。地基：桩，返回 0、不改状态。
+ */
+export function recycleToLayers(_s: GameState, _kg: number): number {
+  return 0; // B5
+}
+
 /** 水星与戴森群的行动（地基：桩，一律拒绝、不改状态）。 */
 export function handleSwarmAction(_s: GameState, a: SwarmAction): ActionResult {
   return { ok: false, code: 'unsupported', message: `水星与戴森群的操作（${a.type}）还没有实现` };
