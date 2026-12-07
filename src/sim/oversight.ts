@@ -4,8 +4,8 @@
 // 不碰本切片——lastRunDay 由 dispatcher 调本文件的 markDelegationRun 写）。
 // 读：tech（techBonus(s, 'oversightSlots')、techEffect(s, 'alignmentRiskRate' | 'safetyResearch')、techUnlocked(s, 'dispatcher' |
 //     'autoResearch' | 'neuralinkL2…4')）、companies.neuralink.level、research.playerResearchMultiplier（Grok 对玩家研究人力的
-//     全部放大倍数 m_full，“研发放大倍数”）与 research.autoResearchMultiplier（委托一档拿到多少）、world.state.ms.AR、
-//     finance.revenue（事故损失按营收折算）。
+//     全部放大倍数 m_full，“研发放大倍数”；修复包 G5 起只用公开量，见 research.ts【信息边界】）与 research.autoResearchMultiplier
+//     （委托一档拿到多少）、events.announced（研发自动化的日志公开了没有）、finance.revenue（事故损失按营收折算）。
 // 反过来，research.effectiveResearchMultiplier 只读本切片的 delegations.autoResearch 与 researchThrottle（不写）。
 // 写：state.oversight；花钱只通过 economy.trySpend / trySpendExact（治理团队、安全研究、事故损失、审计都记 'opex'，SpaceX 付；
 //     合并后自动走集团池）；信誉只通过 projects.adjustCredibility；开决策只通过 events.openDecision（'alignmentIncident'）；
@@ -21,7 +21,7 @@
 //   m_deleg = research.autoResearchMultiplier(m_full, 自主程度, 1)：这一档委托拿到的放大倍数（限速之前）。研发自动化之前
 //   m_full ≤ AMDAHL_AT_AR ≈ 333，m_deleg = m_full，倍数为 1（落后前沿时世界层先到 AR 也不放大）；之后完全自主每个量级的能力
 //   m 约 ×10、占用约 ×√10，低档拿得少、涨得也慢——这是容量最紧的时候，降档或限速可以腾出容量。
-//   pastResearchAutomation（世界层 AR 里程碑已记录，或 m_full 已到 AMDAHL_AT_AR）给界面和默认策略判断“越过研发自动化”。
+//   pastResearchAutomation（研发自动化的世界里程碑已在日志里公开）给界面和默认策略判断“越过研发自动化”。
 // 【限速与委托给研究的效果】在 research.effectiveResearchMultiplier（Grok 自己的研究和 tech 的科技树共用）：越过研发自动化以后
 //   超出的那部分提速按 AUTORESEARCH_SHARE_BY_AUTONOMY[自主程度] × 限速 按数量级取用；没委托就拿不到。研发自动化之前委托与否、
 //   限速多少，研究速度都一样（那时没有自动研究的提速可收），限速只少占格。
@@ -219,9 +219,13 @@ export function researchAmplification(s: GameState): number {
   return playerResearchMultiplier(s, s.grok.G);
 }
 
-/** 是否越过了研发自动化：世界层的 AR 里程碑已记录，或玩家 Grok 的放大倍数已到研发自动化那一点（AMDAHL_AT_AR）。 */
+/**
+ * 是否越过了研发自动化：研发自动化的世界里程碑已在日志里公开（events.announced 的 'ms:AR'；世界层记下里程碑的第二天宣布）。只读公开量。
+ * 修复包 G5 之前还有“或 m_full ≥ AMDAHL_AT_AR”（玩家自己先到研发自动化）：m_full 现在在研发自动化公开之前不越过 AMDAHL_AT_AR
+ * （research.playerResearchMultiplier），那一条只会在恰好等于时误报，去掉。
+ */
 export function pastResearchAutomation(s: GameState): boolean {
-  return s.world.state.ms.AR !== undefined || researchAmplification(s) >= AMDAHL_AT_AR;
+  return s.events.announced.includes('ms:AR');
 }
 
 /**

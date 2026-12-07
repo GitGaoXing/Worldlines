@@ -13,7 +13,7 @@ import { applyAction, type Action } from '../src/sim/actions';
 import { dayToYear } from '../src/sim/calendar';
 import { makeBoardDecision } from '../src/sim/economy';
 import { makeLeaseExpiryDecision } from '../src/sim/compute';
-import { makeModelReleaseDecision } from '../src/sim/research';
+import { makeModelReleaseDecision, publicResearchParams } from '../src/sim/research';
 import { makeRegulatoryDecision, makeWorldMilestoneDecision, openDecision, type DecisionDraft, type DecisionKind } from '../src/sim/events';
 import { starshipFlightsPerYearCap } from '../src/sim/launch';
 import { currentSatTech, satSpec, specEffectiveW } from '../src/sim/orbital';
@@ -531,7 +531,10 @@ describe('M3 第二波：研究与监督', () => {
 });
 
 describe('M3 第二波：默认策略委托自动研究', () => {
-  /** 解锁调度员和自动研究，把玩家的 Grok 推到研发自动化之后 dG 个量级（前沿的放大倍数放开，玩家的倍数只由自己的能力决定）。 */
+  /**
+   * 解锁调度员和自动研究，把玩家的 Grok 推到研发自动化之后 dG 个量级：研发自动化在日志里公开，季度快照的前沿与玩家同高（上限放开，
+   * 玩家的倍数只由自己的能力决定）。G5 起默认策略只读公开量（公开参数的 G_AR、events.announced、markets.snapshot）。
+   */
   function pastAR(dG = 1, seed = SEED): GameState {
     const s = afterMerger(seed);
     for (const flag of ['dispatcher', 'autoResearch'] as const) {
@@ -540,8 +543,9 @@ describe('M3 第二波：默认策略委托自动研究', () => {
     }
     recomputeTechEffects(s);
     expect(s.tech.flags.dispatcher && s.tech.flags.autoResearch).toBe(true);
-    s.world.reading.researchSpeedup = 1e9;
-    s.grok.G = s.world.params.G_AR + dG;
+    if (!s.events.announced.includes('ms:AR')) s.events.announced.push('ms:AR');
+    s.grok.G = publicResearchParams().G_AR + dG;
+    s.markets.snapshot.G = s.grok.G;
     expect(researchAmplification(s)).toBeGreaterThan(AMDAHL_AT_AR);
     expect(pastResearchAutomation(s)).toBe(true);
     return s;
@@ -589,8 +593,8 @@ describe('M3 第二波：默认策略委托自动研究', () => {
 
   it('还没越过研发自动化、或者没解锁“自动研究”时不委托，也不收回玩家自己的委托；对齐风险到了事故线不新委托', () => {
     const pre = pastAR(1);
-    pre.grok.G = pre.world.params.G_AR - 1;
-    pre.world.reading.researchSpeedup = 1;
+    pre.grok.G = publicResearchParams().G_AR - 1;
+    pre.events.announced = pre.events.announced.filter((k) => k !== 'ms:AR');   // 研发自动化还没在日志里公开
     expect(pastResearchAutomation(pre)).toBe(false);
     expect(delegationOf(defaultPolicy(pre))).toBeNull();
     const mine = cloneState(pre);

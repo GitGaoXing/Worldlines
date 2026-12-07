@@ -337,7 +337,11 @@ export function resolveEventDecision(s: GameState, d: Decision, optionId: string
 // 每日步进
 // ============================================================================
 
-/** 世界层里程碑的中文说明（日志用）。快照键（G2028、capShare 等）不记；C0 与 ROUTINE50 是同一个条件，只记后者。 */
+/**
+ * 世界层里程碑的中文说明（日志用）。快照键（G2028、capShare 等）不记；C0 与 ROUTINE50 是同一个条件，只记后者。
+ * 世界太空段的 K1、K2 不记（修复包 G5，调度方 R-34）：一条日志就把太空段的倍增时间告诉玩家，叙事上也和“玩家就是太空工业”矛盾；
+ * 世界太空段只在推演模式与揭晓页出现，它和玩家的关系由 M5 定。旧存档 announced 里留着的 'ms:K1'、'ms:K2' 没有代码读，无害。
+ */
 export const MILESTONE_LABELS: Readonly<Partial<Record<MilestoneKey, string>>> = {
   AR: '前沿 AI 实现研发自动化：AI 开始主导 AI 研究',
   AGI: '前沿 AI 达到通用人工智能',
@@ -352,8 +356,6 @@ export const MILESTONE_LABELS: Readonly<Partial<Record<MilestoneKey, string>>> =
   ROBOT1B: '全球通用机器人存量达到 10 亿台',
   P1TW: '全球 AI 用电达到 1 TW',
   PEARTH: 'AI 用电触及地球可用电力的上限',
-  K1: '太空功率达到卡尔达舍夫 1 级',
-  K2: '太空功率达到卡尔达舍夫 2 级',
   C1: '远程长程认知工作过半由 AI 完成',
   C2: '现场与关系型工作过半由 AI 完成',
   C3: '持证问责型工作过半由 AI 完成',

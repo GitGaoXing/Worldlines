@@ -13,7 +13,7 @@ import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
 import { findJsonHazard } from '../src/sim/invariants';
 import { LN10 } from '../src/data/priors';
-import { playerResearchMultiplier } from '../src/sim/research';
+import { playerResearchMultiplier, publicResearchLaborMultiplier, publicResearchParams } from '../src/sim/research';
 import { snapshotFromReading } from '../src/sim/markets';
 
 const SEED = 99;
@@ -171,14 +171,16 @@ describe('快起飞世界线上的数值稳定（回归）', () => {
     expect(s.world.state.lnQ / LN10).toBeLessThan(200);
     expect(s.events.log.some((e) => e.text.includes('NaN') || e.text.includes('Infinity'))).toBe(false);
   });
-  it('AI 对玩家研究的助力不超过前沿当前的 m_L，也不低于 1', () => {
+  it('AI 对玩家研究的助力不超过前沿当前的 m_L（G5：公开模型在季度快照的前沿能力上的值），也不低于 1', () => {
     const s = createInitialState(20270101);
     advance(s, DAYS_PER_YEAR, { policy: defaultPolicy });
-    const frontier = Math.pow(s.world.reading.researchSpeedup, 1 / s.world.params.aL);
-    for (const G of [0, s.grok.G, s.world.params.G_AR, s.world.params.G_AR + 5, 1e3]) {
+    expect(s.grok.isFrontier).toBe(false);
+    const p = publicResearchParams();
+    const frontier = publicResearchLaborMultiplier(s, s.markets.snapshot.G);
+    for (const G of [0, s.grok.G, p.G_AR, p.G_AR + 5, 1e3]) {
       const m = playerResearchMultiplier(s, G);
       expect(m).toBeGreaterThanOrEqual(1);
-      expect(m).toBeLessThanOrEqual(frontier * (1 + 1e-12));
+      expect(m).toBeLessThanOrEqual(frontier);
     }
   });
 });

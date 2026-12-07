@@ -17,7 +17,7 @@ import {
   domainUnavailableReason, governanceBudgetForCapacity, initOversight, makeAlignmentIncidentDecision, neuralinkLevel, oversightCapacity,
   oversightUsage, pastResearchAutomation, researchAmplification, stepOversight, type Autonomy, type DelegationDomain,
 } from '../src/sim/oversight';
-import { autoResearchMultiplier } from '../src/sim/research';
+import { autoResearchMultiplier, publicResearchParams } from '../src/sim/research';
 import { answerDefaultsPolicy, defaultPolicy, type Policy } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects } from '../src/sim/tech';
@@ -68,11 +68,14 @@ function overDelegated(seed = 3): GameState {
   return s;
 }
 
-/** 把玩家的 Grok 推到研发自动化之后 dG 个量级（前沿的放大倍数放开，玩家的倍数只由自己的能力决定）。 */
+/**
+ * 把玩家的 Grok 推到研发自动化之后 dG 个量级：研发自动化在日志里公开，季度快照的前沿与玩家同高（上限放开，玩家的倍数只由自己的
+ * 能力决定）。G5 起玩家这一侧只读公开量（公开参数的 G_AR、events.announced、markets.snapshot）。
+ */
 function pastAR(s: GameState, dG: number): void {
-  s.world.state.ms.AR = s.world.reading.t;
-  s.world.reading.researchSpeedup = 1e9;
-  s.grok.G = s.world.params.G_AR + dG;
+  if (!s.events.announced.includes('ms:AR')) s.events.announced.push('ms:AR');
+  s.grok.G = publicResearchParams().G_AR + dG;
+  s.markets.snapshot.G = s.grok.G;
 }
 
 describe('监督容量', () => {
@@ -137,28 +140,33 @@ describe('监督占用', () => {
     expect(applyAction(s, { type: 'setResearchThrottle', throttle: 0.5 }).ok).toBe(true);
     expect(domainSlots(s, 'autoResearch')).toBe(base * 0.5);
 
-    // 世界层到了研发自动化，但玩家自己的 Grok 还没到：放大倍数在研发自动化那一点以下，不放大
-    s.world.state.ms.AR = s.world.reading.t;
-    s.world.reading.researchSpeedup = 1e9; // 前沿的放大倍数放开，玩家的倍数只由自己的能力决定
-    s.grok.G = s.world.params.G_AR - 0.3;
+    // 研发自动化在日志里公开了，但玩家自己的 Grok 还没到：放大倍数在研发自动化那一点以下，不放大
+    // （季度快照的前沿抬到 G_AR + 2，上限放开，玩家的倍数只由自己的能力决定）
+    const G_AR = publicResearchParams().G_AR;
+    s.events.announced.push('ms:AR');
+    s.markets.snapshot.G = G_AR + 2;
+    s.grok.G = G_AR - 0.3;
     expect(pastResearchAutomation(s)).toBe(true);
     expect(researchAmplification(s)).toBeLessThan(AMDAHL_AT_AR);
     expect(autoResearchLoadFactor(s)).toBe(1);
 
     // 玩家越过研发自动化一个量级：常规自主拿到 (m / m_AR)^0.8 倍，占用按它的 AUTORESEARCH_LOAD_EXP 次方上涨（限速之前）
-    s.grok.G = s.world.params.G_AR + 1;
+    s.grok.G = G_AR + 1;
     const r1 = researchAmplification(s) / AMDAHL_AT_AR;
     expect(r1).toBeGreaterThan(10);
     const f1 = autoResearchLoadFactor(s);
     expect(f1).toBeCloseTo(Math.pow(Math.pow(r1, AUTORESEARCH_SHARE_BY_AUTONOMY[2]), AUTORESEARCH_LOAD_EXP), 9);
     expect(f1).toBeGreaterThan(2);
     expect(domainSlots(s, 'autoResearch')).toBeCloseTo(base * 0.5 * f1, 12);
-    s.grok.G = s.world.params.G_AR + 2;
+    s.grok.G = G_AR + 2;
     expect(autoResearchLoadFactor(s)).toBeGreaterThan(f1 * 2);
 
-    // 没有世界层的里程碑时，玩家自己越过也算
-    delete s.world.state.ms.AR;
-    expect(pastResearchAutomation(s)).toBe(true);
+    // G5（R-33）：只认日志里公开的里程碑。没公开时玩家自己越过也不算，倍数夹在研发自动化那一点；世界层的记录不算数
+    s.events.announced = s.events.announced.filter((k) => k !== 'ms:AR');
+    s.world.state.ms.AR = s.world.reading.t;
+    expect(pastResearchAutomation(s)).toBe(false);
+    expect(researchAmplification(s)).toBeLessThanOrEqual(AMDAHL_AT_AR);
+    expect(autoResearchLoadFactor(s)).toBe(1);
   });
 
   it('自动研究：各档的负荷倍数按这一档拿到的放大倍数算（限速之前）；占格 = 基准 × 限速 × 负荷；限速不改负荷倍数', () => {

@@ -10,7 +10,7 @@ import { regulatorySlowdownFactor } from '../src/sim/events';
 import { autoResearchSlots, domainSlotsAt, oversightUsage, pastResearchAutomation, researchAmplification } from '../src/sim/oversight';
 import { answerDefaultsPolicy, defaultPolicy, type Policy } from '../src/sim/policy';
 import {
-  autoResearchMultiplier, effectiveResearchMultiplier, grokGFromInputs, playerResearchMultiplier, stepResearch,
+  autoResearchMultiplier, effectiveResearchMultiplier, grokGFromInputs, playerResearchMultiplier, publicResearchParams, stepResearch,
 } from '../src/sim/research';
 import { previewDelegation, previewResearchThrottle, selectOversight, selectResearchThrottle } from '../src/sim/selectors';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
@@ -38,10 +38,14 @@ function setAutoResearch(s: GameState, autonomy: 0 | 1 | 2 | 3, throttle: number
   expect(applyAction(s, { type: 'setResearchThrottle', throttle }).ok).toBe(true);
 }
 
-/** 把玩家的 Grok 推到研发自动化之后 dG 个量级（前沿的放大倍数放开，玩家的倍数只由自己的能力决定）。 */
+/**
+ * 把玩家的 Grok 推到研发自动化之后 dG 个量级：研发自动化在日志里公开，季度快照的前沿与玩家同高（上限放开，玩家的倍数只由自己的
+ * 能力决定）。G5 起玩家这一侧只读公开量（公开参数的 G_AR、events.announced、markets.snapshot），不再改 world.reading。
+ */
 function pushPastAR(s: GameState, dG: number): number {
-  s.world.reading.researchSpeedup = 1e9;
-  s.grok.G = s.world.params.G_AR + dG;
+  if (!s.events.announced.includes('ms:AR')) s.events.announced.push('ms:AR');
+  s.grok.G = publicResearchParams().G_AR + dG;
+  s.markets.snapshot.G = s.grok.G;
   const m = playerResearchMultiplier(s, s.grok.G);
   expect(m).toBeGreaterThan(AMDAHL_AT_AR);
   return m;
@@ -161,8 +165,9 @@ describe('审查的复现：参考世界线、种子 7、推进 1092 天', () =>
   it('把玩家的 Grok 推过研发自动化：委托自动研究时限速 0.1 的 G、lnSp 明显落后于限速 1；没委托时两者逐位相同，并且慢于委托', () => {
     const s = cloneState(base);
     unlock(s, 'dispatcher', 'autoResearch');
-    // 软件效率加到 G = G_AR + 0.5（软件效率是状态，之后每天的 G 都从它算；前沿已过研发自动化，不再卡住玩家的倍数）
-    s.grok.lnSp += (s.world.params.G_AR + 0.5 - s.grok.G) * LN10;
+    // 软件效率加到 G = G_AR + 0.5（软件效率是状态，之后每天的 G 都从它算；研发自动化已在日志里公开、快照里的前沿也已越过，
+    // 不再卡住玩家的倍数；G_AR 取公开参数，参考线上就是这条线的）
+    s.grok.lnSp += (publicResearchParams().G_AR + 0.5 - s.grok.G) * LN10;
     s.grok.G = grokGFromInputs(s.grok, s.grok.trainFlopsSmooth);
     expect(researchAmplification(s)).toBeGreaterThan(AMDAHL_AT_AR);
     const run = (autonomy: 0 | 3, th: number): GameState => {
@@ -195,7 +200,7 @@ describe('监管减速作用到 Grok 自己的研究', () => {
     expect(regulatorySlowdownFactor(pre)).toBe(1);
     const a = cloneState(pre);
     stepResearch(a);
-    const g0 = pre.grok, g1 = a.grok, p = pre.world.params;
+    const g0 = pre.grok, g1 = a.grok, p = publicResearchParams();   // G5：Grok 自己的研究用公开参数
     expect(g1.researchFundedPerYear).toBeGreaterThan(0);
     const dt = 1 / DAYS_PER_YEAR;
     const lnL = Math.log(g1.researchFundedPerYear / GROK_RESEARCH_USD_PER_YEAR_START) + Math.log(effectiveResearchMultiplier(pre));
@@ -249,8 +254,7 @@ describe('监督面板的选择器跟上新机制', () => {
     expect(v.research!.shareByAutonomy).toEqual([...AUTORESEARCH_SHARE_BY_AUTONOMY]);
     for (const d of selectOversight(s).domains) if (d.domain !== 'autoResearch') expect(d.research).toBeNull();
 
-    s.world.state.ms.AR = s.world.reading.t;
-    const m = pushPastAR(s, 1);
+    const m = pushPastAR(s, 1);   // 含研发自动化在日志里公开
     v = selectOversight(s).domains.find((d) => d.domain === 'autoResearch')!;
     expect(v.research!.pastResearchAutomation).toBe(true);
     for (const a of LEVELS) {
@@ -277,8 +281,7 @@ describe('监督面板的选择器跟上新机制', () => {
     unlock(s, 'dispatcher', 'autoResearch');
     expect(selectResearchThrottle(s).pastResearchAutomation).toBe(false);
     expect(previewResearchThrottle(s, 0.2).speedPerYear).toBe(previewResearchThrottle(s, 1).speedPerYear);
-    s.world.state.ms.AR = s.world.reading.t;
-    pushPastAR(s, 1);
+    pushPastAR(s, 1);   // 含研发自动化在日志里公开
     expect(selectResearchThrottle(s).pastResearchAutomation).toBe(true);
     expect(previewResearchThrottle(s, 0.2).speedPerYear).toBe(previewResearchThrottle(s, 1).speedPerYear);   // 没委托
     setAutoResearch(s, 3, 1);

@@ -3,7 +3,8 @@
 // 【所有权】切片 state.tech。只有本文件改写它。节点定义在 data/tech.ts（TECH_NODES）。
 // 读：grok.researchFundedPerYear（研究线实际花到的钱）、grok.trainFlopsSmooth / Cp0Flops（实验算力）、
 //     research.effectiveResearchMultiplier（玩家研究实际用到的放大倍数：Grok 的能力，加上“自动研究”的委托与限速，见 research.ts 文件头）、
-//     world.params（α_L、α_X）、projects.list（由项目承载的节点）、events.regulatorySlowdownFactor（监管减速）。
+//     research.publicResearchParams()（α_L、α_X 的公开值，修复包 G5 / R-33：不读 world.params）、projects.list（由项目承载的节点）、
+//     events.regulatorySlowdownFactor（监管减速）。
 // 写：只写 state.tech。花钱不在这里：研究线的钱由 research.stepResearch 统一花（trySpend(spacex, …, 'research')），
 //     本模块只把花到的钱折算成研发人力，所以 Grok 的软件研究和科技树用的是同一批人（不拆分，设计决定，见报告）。
 // 随机流：'tech'（地基新增，暂未使用；例如研究突破的抖动）。
@@ -17,7 +18,8 @@
 //
 // 【要实现的】（tick 顺序 9b：research 之后、oversight 之前）
 // - 研发人力 laborPersonYearsPerYear = grok.researchFundedPerYear / TECH_USD_PER_RESEARCHER_YEAR（人年/年）。
-// - 研究速度 speedPerYear（有效人年/年）= 研发人力^α_L × 实验算力项^α_X × Grok 的放大倍数（PLAN；α_L、α_X 取这条世界线的参数，
+// - 研究速度 speedPerYear（有效人年/年）= 研发人力^α_L × 实验算力项^α_X × Grok 的放大倍数（PLAN；α_L、α_X 原来取这条世界线的参数，
+//   修复包 G5 起取公开参数 research.publicResearchParams()——先验中位，界面上的研究速度与预览倒不出世界线；
 //   放大倍数用 research.effectiveResearchMultiplier(s)，与 Grok 自己的研究同一个数）。实验算力项和归一化（让起点的
 //   速度 ≈ 起点研发人力）由实现包 C 定，常数放 balance.ts 的「M3-C」小节。监管减速期间乘 events.regulatorySlowdownFactor(s)。
 //   越过研发自动化以后超出的那部分提速要委托“自动研究”才拿得到，限速按数量级收回（都在 effectiveResearchMultiplier 里）；
@@ -51,7 +53,7 @@ import type { ActionResult, TechAction } from './actions';
 import { logEvent, regulatorySlowdownFactor } from './events';
 import { phaseName } from './phases';
 import { hasCompleted } from './projects';
-import { effectiveResearchMultiplier } from './research';
+import { effectiveResearchMultiplier, publicResearchParams } from './research';
 import type { GameState, InitContext } from './state';
 
 export interface TechState {
@@ -239,7 +241,7 @@ function startLabor(): number {
  */
 export function techResearchSpeed(s: GameState, laborPerYear: number): number {
   if (!(laborPerYear > 0)) return 0;
-  const g = s.grok, p = s.world.params;
+  const g = s.grok, p = publicResearchParams();   // α_L、α_X 取公开值（R-33）
   const L0 = startLabor();
   const x = g.Cp0Flops > 0 && g.trainFlopsSmooth > 0 ? g.trainFlopsSmooth / g.Cp0Flops : 1;
   return L0 * Math.pow(laborPerYear / L0, p.aL) * Math.pow(x, p.aX) * effectiveResearchMultiplier(s) * regulatorySlowdownFactor(s);

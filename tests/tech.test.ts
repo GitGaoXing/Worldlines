@@ -10,7 +10,7 @@ import { researchLaborFromSpend, techEffect, techNode, techResearchSpeed, techBo
 import { TECH_BRANCHES, TECH_NODES, type TechNodeDef } from '../src/data/tech';
 import { GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX } from '../src/data/balance';
 import { START } from '../src/data/start2027';
-import { playerResearchMultiplier } from '../src/sim/research';
+import { playerResearchMultiplier, publicResearchParams } from '../src/sim/research';
 
 function started(seed = 3): GameState {
   const s = createInitialState(seed);
@@ -71,7 +71,7 @@ describe('研究速度', () => {
     const s = started();
     run(s, 10);
     const L0 = GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value;
-    const p = s.world.params;
+    const p = publicResearchParams();   // G5（R-33）：α_L、α_X 取公开参数，不是这条世界线的
     const m = playerResearchMultiplier(s, s.grok.G);
     const x = s.grok.trainFlopsSmooth / s.grok.Cp0Flops;
     expect(techResearchSpeed(s, L0)).toBeCloseTo(L0 * Math.pow(x, p.aX) * m, 6);

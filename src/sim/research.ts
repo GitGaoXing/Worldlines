@@ -1,8 +1,9 @@
 // research.ts — 玩家 Grok 相对前沿的位置（M2）。科技树在 tech.ts（M3），研究线的钱仍由本模块统一花。
 //
-// 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading（前沿的算力与软件效率、研究提速）、world.params
-// （aL、aX、r、rhoHist、Smax、aR0、G_AR）、oversight（只读：“自动研究”的自主程度与限速，见下面的 m_eff）、
-// events.regulatorySlowdownFactor（监管减速）。随机流：'grokBonus'（再训一轮的额外收获）。
+// 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading.softwareOOM（扩散的目标）、markets.snapshot（前沿读数；
+// m_full 的上限也按快照里的前沿 G 算）、events.announced（研发自动化公开了没有）、world.steps（日历上的周数）、
+// oversight（只读：“自动研究”的自主程度与限速，见下面的 m_eff）、events.regulatorySlowdownFactor（监管减速）。
+// 不读 world.params：玩家研究用的参数是公开参数 publicResearchParams()（见下面的【信息边界】）。随机流：'grokBonus'（再训一轮的额外收获）。
 //
 // 【公式】（PLAN「玩家的 Grok 与前沿」，与世界模型同一条能力公式，算力和软件效率换成玩家自己的）
 //   G_p = G_p0 + log10(C̄_p / C_p0) + ln S_p / ln10
@@ -23,15 +24,19 @@
 //       lnX_p = ln(C̄_p / C_p0)                                   （实验算力 = 训练算力，相对开局）
 //       lnR_p = ln ρ_hist + α_L · lnL_p + α_X · lnX_p + ln f_reg,   d lnQ_p = R_p / Q_p · dt
 //       d lnS_p = r · max(0, 1 − ln S_p^abs / (S_max ln10)) · d lnQ_p
+//     （玩家这一侧的 ρ_hist、α_L、α_X、r、S_max 都取公开参数 publicResearchParams()，不是这条世界线的；见【信息边界】。）
 //     f_reg = events.regulatorySlowdownFactor(s)：监管减速期内 < 1（PLAN「事件与风险」：研发速度减半，对应世界层给前沿的减速），
 //     其余时间 1，这时加 0（与 world.ts 的 LN_GOV_SLOW 同样的写法，不在减速期时逐位不变）。
 //     积分用精确解，不用显式欧拉（快速起飞的世界线上 R/Q 一天能到 10⁵，欧拉会把 lnS 冲过上限十几万个量级）：
 //       lnQ_p ← lnQ_p + ln(1 + R_p/Q_p · dt)                         （Q ← Q + R·dt）
 //       余量 h = S_max ln10 − ln S_p^abs；ln S_p ← ln S_p + h · (1 − e^(−r · ΔlnQ_p / (S_max ln10)))   （世界层闭式的增量形式）
 //     所以 ln S_p^abs 不会超过 S_max ln10；扩散同样用精确的松弛 lag · (1 − e^(−λ dt))。
-//     m_full = playerResearchMultiplier(s, G_p)：世界层同一条式子 world.researchLaborMultiplier(params, G_p, lnL_h)（研究自动化之前
-//     是 1 / (1 − a_R)，之后受 Amdahl 上限和 AI 研究员供给限制），按玩家自己的 G_p 取值，并且不超过前沿当前的 m_L
-//     （= researchSpeedup^(1/α_L)）。这是 Grok 能给的全部助力（监督面板叫它“研发放大倍数”）。
+//     m_full = playerResearchMultiplier(s, G_p)：世界层同一条式子 world.researchLaborMultiplier(公开参数, G', lnL_h 的公开代理)
+//     （研究自动化之前是 1 / (1 − a_R)，之后受 Amdahl 上限和 AI 研究员供给限制），按玩家自己的 G_p 取值：研发自动化在日志里公开之前
+//     G' = min(G_p, 公开的 G_AR)（不越过研发自动化那一点，m_full ≤ AMDAHL_AT_AR），公开之后 G' = G_p。不在前沿时（isFrontier 为假）
+//     再不超过同一条式子在季度快照的前沿能力 markets.snapshot.G 上的值（同样的公开参数、代理与夹取）——即 AI 给玩家的助力不超过
+//     前沿当前的（公开估计）；不在前沿时 G_p ≤ 快照里前沿自己的 G ≤ 快照 G，所以它只兜住换季、发布当天的几天错位（抽样线 20 个
+//     种子 12 万多天里咬住 2 天），在前沿时前沿就是自己，不封顶。这是 Grok 能给的全部助力（监督面板叫它“研发放大倍数”）。
 //     m_eff = effectiveResearchMultiplier(s)：玩家研究实际用到的那部分（PLAN「监督容量」「科技树」：越过研发自动化以后的提速
 //     是“自动研究”的效果，限速收回它）。设 m_AR = priors.AMDAHL_AT_AR ≈ 333（研发自动化那一点的倍数）：
 //       m_assist = min(m_full, m_AR)                    研发自动化之前 AI 给研究员打下手，不用委托就有
@@ -51,19 +56,31 @@
 //   时 isFrontier = true，第一次记 overtakeDay，每次进出前沿都记日志。
 // - 【信息边界】（M4-M，调度方 R-21）面向玩家的前沿读数——差距 gapOOM、拆分 computeGapOOM / softwareGapOOM、折合月数 gapMonths、
 //   前沿自己的能力 frontierOwnG（服务价格系数、发布决策与日志、反超）——读季度市场快照 state.markets.snapshot（markets.ts 文件头
-//   【季度市场快照】：季度最后一天按 world.reading 取、带持续性冲击、整季度不变）。研究机制本身不变：扩散追的仍是世界层的
-//   softwareOOM，m_full 仍按 world.params 与前沿的研究提速算（这两处是玩家自己研究的动力学，不是读数）。
+//   【季度市场快照】：季度最后一天按 world.reading 取、带持续性冲击、整季度不变）。扩散追的仍是世界层的 softwareOOM（玩家自己研究的
+//   动力学；J 复核 2.3 的逐日通道，留给 M5）。
+//   （修复包 G5，调度方 R-33）玩家自己的研究只用公开量：研究速度（tech.techResearchSpeed）、m_full、m_eff、自动研究的负荷与占格、
+//   默认策略读到的放大倍数，以及 Grok 自己的软件研究，都由 publicResearchParams()（先验中位那条线：α_L、α_X、a_R0、ν、G_AR、ρ_hist、
+//   r、S_max）、lnL_h 的公开代理 publicLnLh（参考线、没有寒冬时的闭式，只随日历走）和季度市场快照算，不读 world.params、
+//   world.state、world.reading.researchSpeedup。所以研发自动化公开之前，玩家自家研发的 AI 助力与世界线无关（开局完全相同），
+//   研究速度、支出预览、节点完成日期和 Grok 的研究进度倒不出这条世界线的参数。参考线上公开参数就是这条线的参数（lnL_h 的闭式与
+//   世界层逐周累加只差 1e-14 量级），自动玩家在参考线上的结果与改之前相同。
+//   上限不用信号面板的“实验室研发提速”读数：读数带噪声（对数标准差约 0.16，换成 m_L 还要乘 1/α_L），本身又随世界线走，抽样线上
+//   35% 的日子会咬住，玩家的研究反而跟着读数和世界线变。G_AR 在研发自动化公开前后都取先验中位：设计要的“公开后取公开那天季度快照里
+//   的前沿 G”得把那个数存进存档（下个季度快照就换了，公开日也不存档），修复包不改存档形状，交调度方定。
 
 import {
   AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DIFFUSION_LAMBDA, GROK_EXTRA_TRAIN_BONUS_OOM, GROK_EXTRA_TRAIN_DAYS, GROK_GAP_SOFTWARE_SHARE,
   GROK_RESEARCH_USD_PER_YEAR_START, GROK_TRAIN_SMOOTH_DAYS, PRICE_FACTOR_PER_OOM_BEHIND,
 } from '../data/balance';
-import { AMDAHL_AT_AR, LN10 } from '../data/priors';
+import {
+  AMDAHL_AT_AR, DT as WORLD_DT, LH_GROWTH0, LH_GROWTH_HALFLIFE, LN10, MEDIAN, sampleParams, type WorldParams,
+} from '../data/priors';
 import { START } from '../data/start2027';
 import { formatGameDate } from './calendar';
 import { trySpend } from './economy';
 import { logEvent, regulatorySlowdownFactor } from './events';
 import { uniform } from './random';
+import { createRng } from './rng';
 import { researchLaborMultiplier } from './world';
 import { techEffect } from './tech';
 import type { Decision, DecisionDraft } from './events';
@@ -171,15 +188,48 @@ export function gapMonths(s: GameState): number | null {
   return (gapOOM(s) / rate) * 12;
 }
 
+let PUBLIC_PARAMS: WorldParams | null = null;
+
 /**
- * AI 对玩家研究的全部助力 m_full = m_L(G_p)：世界层同一条式子按玩家自己的 G 取值，不超过前沿当前的 m_L。
- * 玩家研究实际用到多少还要看“自动研究”的委托与限速，见 effectiveResearchMultiplier。
+ * 玩家这一侧研究用的公开参数（R-33）：先验中位那条世界线（与 createInitialState 的 'reference'、markets 的校准、policy 的参考轨迹
+ * 同一组中位参数；G_AR、ρ_hist、r 由中位推出）。研究只用其中的 aR0、G_AR、nu、aL、aX、rhoHist、r、Smax，都是公开常数。
+ */
+export function publicResearchParams(): Readonly<WorldParams> {
+  if (PUBLIC_PARAMS === null) PUBLIC_PARAMS = sampleParams(createRng(1), MEDIAN as Partial<WorldParams>);
+  return PUBLIC_PARAMS;
+}
+
+/** 世界层 lnL_h 每周的增速衰减比（world.ts：增速 LH_GROWTH0 · 0.5^(年数 / LH_GROWTH_HALFLIFE)，每周加增速 × DT）。 */
+const LH_WEEKLY_DECAY = Math.pow(0.5, WORLD_DT / LH_GROWTH_HALFLIFE);
+
+/**
+ * 人类研究人力 lnL_h 的公开代理：没有寒冬时世界层推进 k 周之后的值（等比数列求和的闭式，k = world.steps，只随日历走），
+ * = LH_GROWTH0 · DT · (1 − q^k) / (1 − q)。世界层的真值只在寒冬里停涨，所以寒冬线上它偏大（AI 研究员的供给相对偏紧）。
+ * 只经 AI 研究员供给进 m_full：研发自动化以后，或 ν 小、研发自动化很晚的时候才起作用。
+ */
+export function publicLnLh(s: GameState): number {
+  return (LH_GROWTH0 * WORLD_DT * (1 - Math.pow(LH_WEEKLY_DECAY, s.world.steps))) / (1 - LH_WEEKLY_DECAY);
+}
+
+/**
+ * 公开模型里能力 G 对应的 m_L：world.researchLaborMultiplier(公开参数, G', publicLnLh(s))，研发自动化在日志里公开之前
+ * G' = min(G, 公开的 G_AR)（m_L ≤ AMDAHL_AT_AR），之后 G' = G。只读 events.announced 与 world.steps。
+ */
+export function publicResearchLaborMultiplier(s: GameState, G: number): number {
+  const p = publicResearchParams();
+  const g = G < p.G_AR || s.events.announced.includes('ms:AR') ? G : p.G_AR;
+  return researchLaborMultiplier(p, g, publicLnLh(s));
+}
+
+/**
+ * AI 对玩家研究的全部助力 m_full（文件头公式）= publicResearchLaborMultiplier(s, G)；不在前沿时不超过同一条式子在季度快照的
+ * 前沿能力上的值。只读公开量。玩家研究实际用到多少还要看“自动研究”的委托与限速，见 effectiveResearchMultiplier。
  */
 export function playerResearchMultiplier(s: GameState, G: number): number {
-  const p = s.world.params;
-  const frontierMl = Math.pow(s.world.reading.researchSpeedup, 1 / p.aL);
-  const m = researchLaborMultiplier(p, G, s.world.state.lnLh);
-  return m < frontierMl ? m : frontierMl;
+  const m = publicResearchLaborMultiplier(s, G);
+  if (s.grok.isFrontier) return m;
+  const cap = publicResearchLaborMultiplier(s, s.markets.snapshot.G);
+  return m < cap ? m : cap;
 }
 
 /**
@@ -206,9 +256,9 @@ export function effectiveResearchMultiplier(s: GameState): number {
   return autoResearchMultiplier(playerResearchMultiplier(s, s.grok.G), o.delegations.autoResearch.autonomy, o.researchThrottle);
 }
 
-/** 软件效率绝对值的上限，自然对数（与世界层相同：S_max 个量级）。 */
-function lnSCap(s: GameState): number {
-  return s.world.params.Smax * LN10;
+/** 软件效率绝对值的上限，自然对数（S_max 个量级；S_max 取公开参数）。 */
+function lnSCap(): number {
+  return publicResearchParams().Smax * LN10;
 }
 
 // ============================================================================
@@ -219,7 +269,7 @@ function release(s: GameState, bonusOOM: number, why: string): void {
   const g = s.grok;
   if (bonusOOM > 0) {
     g.lnSp += bonusOOM * LN10;
-    const over = lnSpAbs(g) - lnSCap(s);
+    const over = lnSpAbs(g) - lnSCap();
     if (over > 0) g.lnSp -= over;                       // 额外收获也不越过软件效率的上限
   }
   g.G = grokGFromInputs(g, g.trainFlopsSmooth);
@@ -237,7 +287,7 @@ function release(s: GameState, bonusOOM: number, why: string): void {
 
 /** 每日 Grok 更新（tick 顺序 9）。 */
 export function stepResearch(s: GameState): void {
-  const g = s.grok, p = s.world.params, rd = s.world.reading;
+  const g = s.grok, p = publicResearchParams(), rd = s.world.reading;
   const dt = 1 / DAYS_PER_YEAR;
 
   // ---- 训练算力（平滑）
@@ -248,7 +298,7 @@ export function stepResearch(s: GameState): void {
   g.researchFundedPerYear = paid * DAYS_PER_YEAR;
 
   // ---- 自己的研究（与世界层同式；精确积分，见文件头）
-  const SmaxLn = lnSCap(s);
+  const SmaxLn = lnSCap();
   if (paid > 0 && g.Cp0Flops > 0 && g.trainFlopsSmooth > 0) {
     const lnL = Math.log(g.researchFundedPerYear / GROK_RESEARCH_USD_PER_YEAR_START) + Math.log(effectiveResearchMultiplier(s));
     const lnX = Math.log(g.trainFlopsSmooth / g.Cp0Flops);

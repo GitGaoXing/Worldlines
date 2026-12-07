@@ -21,17 +21,27 @@
 //                  （M4-M 新找到的口子：快照里体力 aHat 不动，世界产出原样漏出）。
 //            部署加速用前沿 G 与四种 G_AGI 估计的中位。
 // 判据：第 1–3 年末，G_AGI 与 tauDep 各取误差中位最小的那种攻击（精确视图），误差中位 ≥ 面板 80% 区间宽度中位的 1/4
-// （复核的判据：市场页签不比面板尖 4 倍以上）。全过退出码 0，否则 1。
-// 另量一个不在 M4-M 范围里的口子（只报告，不进退出码）：研究页签的研究速度 = L0·(L/L0)^α_L·X^α_X·m，支出预览
-// （selectors.previewResearchSpend）在两个支出下的速度之比 = (人力之比)^α_L，一天就倒出面板参数 α_L。
+// （复核的判据：市场页签不比面板尖 4 倍以上）。
+// 研究页签（修复包 G5，调度方 R-33；J 的攻击 m4j/leak/research_leak.mts，进退出码）：研究速度 = L0·(L/L0)^α_L·X^α_X·m(G_p)·监管倍数
+// （tech.techResearchSpeed）。每个观测日记研究页签的研究速度、研发人力、监管倍数、训练算力倍数 X、支出预览两档
+// （selectors.previewResearchSpend：现在的目标支出与两倍），以及玩家自己的 G_p 和日志里研发自动化公开了没有。
+//   α_L —— 最近一个观测日的预览：ln(速度之比) ÷ ln(人力之比)；
+//   G_AR、a_R0、α_X —— 研发自动化公开之前、不在监管减速期的观测日，y = ln(速度 ÷ (L0·(L/L0)^α_L)) = α_X·ln X + ln m(G_p)，
+//            m = 1/(1 − σ(logit a_R0 + (logit 0.997 − logit a_R0)·G_p / G_AR))（研发自动化之前的式子）：(a_R0, G_AR) 网格加细化，
+//            α_X 闭式回归（无截距）。a_R0 的网格取先验的取值范围，G_AR 取 [门槛下限, 25]。
+// 与同一局面板后验里这四个参数的 80% 区间宽度比，同一判据（≤ 4 倍）。进退出码的是 G_AR、a_R0、α_L：a_R0、α_L 是面板参数，
+// G_AR 由面板参数 H_AR、H0、κ 决定（面板的研发自动化日期跟着它）；α_X 不是面板参数，只报告。另报“先验中位”这个零信息的估计，
+// 作对照：攻击误差与它一样大，说明界面没有给出先验以外的东西。
+// 全过退出码 0，否则 1。
 // 用法：npx tsx tools/check-leak.ts [局数 8] [起始种子 1] [--after 天数] [--json 文件]
 //
 // 推演结果是情景分布，不是预测；这里只量信息边界，不涉及任何投资判断。
 
 import { writeFileSync } from 'node:fs';
-import { MARKET_SALEABLE_FLOOR, SIGNAL_PANEL_INTERVAL } from '../src/data/balance';
+import { GROK_RESEARCH_USD_PER_YEAR_START, MARKET_SALEABLE_FLOOR, SIGNAL_PANEL_INTERVAL } from '../src/data/balance';
 import {
-  AHAT_MAX, CATS, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, GWP_BASE_GROWTH, LOGIT95, MEDIAN, sampleParams, Y0_USD, type WorldParams,
+  AHAT_MAX, AR_SHARE_AT_AR, CATS, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, G_THRESHOLD_FLOOR, GWP_BASE_GROWTH, LOGIT95, MEDIAN, PRIORS,
+  sampleParams, Y0_USD, type WorldParams,
 } from '../src/data/priors';
 import { START } from '../src/data/start2027';
 import { signalPosteriorSamples, type PublicWorldEvent } from '../src/forecast/signalPanel';
@@ -40,7 +50,7 @@ import { marketCalibration } from '../src/sim/markets';
 import { recallMarketCapFactor } from '../src/sim/optimus';
 import { defaultPolicy } from '../src/sim/policy';
 import { createRng } from '../src/sim/rng';
-import { previewResearchSpend, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
+import { previewResearchSpend, selectResearchTab, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
 import type { SignalReading } from '../src/sim/signals';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { techEffect } from '../src/sim/tech';
@@ -131,11 +141,16 @@ interface Row {
   frontierG: number;
   /** 研究支出预览：现在的目标支出与两倍时的研发人力、研究速度（研究页签与监督面板显示）；支出为 0 时 null。 */
   rs: { L1: number; S1: number; L2: number; S2: number } | null;
+  /**
+   * 研究页签：研究速度（有效人年/年）、研发人力（人年/年）、监管倍数、训练算力倍数 X（都显示在研究页签上）；玩家自己的 G_p；
+   * 日志里研发自动化公开了没有（events.announced 的 'ms:AR'）。研究速度为 0 时 null。
+   */
+  res: { S: number; L: number; reg: number; x: number; G: number; arPublic: boolean } | null;
   truth: { capTarget: number[]; aHat: number[]; G: number; gwp: number };
 }
 interface Run {
   seed: number;
-  truth: { G_AGI: number; tauDep: number; aL: number };
+  truth: { G_AGI: number; tauDep: number; aL: number; G_AR: number; aR0: number; aX: number };
   phase2Day: number | null;
   days: number;
   rows: Row[];
@@ -152,11 +167,15 @@ function record(s: GameState): Row {
     const p1 = previewResearchSpend(s, usd), p2 = previewResearchSpend(s, 2 * usd);
     if (p1.speedPerYear > 0 && p2.speedPerYear > 0) rs = { L1: p1.laborPersonYearsPerYear, S1: p1.speedPerYear, L2: p2.laborPersonYearsPerYear, S2: p2.speedPerYear };
   }
+  const rt = selectResearchTab(s);
+  const res: Row['res'] = rt.speedPerYear > 0
+    ? { S: rt.speedPerYear, L: rt.laborPersonYearsPerYear, reg: rt.regulatoryFactor, x: rt.grok.trainComputeMultiple, G: s.grok.G, arPublic: s.events.announced.includes('ms:AR') }
+    : null;
   return {
     day: s.day, asOf: v.marketData.asOfDay, phase: s.phase.current,
     techPhys: techEffect(s, 'physSaleableShare'), recall: recallMarketCapFactor(s), pf: v.frontier.servePriceFactor,
     markets: v.markets.map((m) => ({ cap: m.capPerYear, demand: m.demandPerYear, share: m.saleableShare })),
-    frontierG: s.grok.G - v.frontier.gapOOM, rs,
+    frontierG: s.grok.G - v.frontier.gapOOM, rs, res,
     truth: { capTarget: rd.capTarget.slice(), aHat: rd.aHat.slice(), G: rd.G, gwp: rd.gwpUsdPerYear },
   };
 }
@@ -174,12 +193,13 @@ function playGame(seed: number, after: number, maxDays: number, panel: PanelFn):
     if (s.day % 7 === 1) rows.push(record(s));
     if (s.day % YEAR === 1 && s.day > 1 && s.day <= 3 * YEAR + 1 && s.signals.readings.length > 0) {
       const inp = signalPanelInput(s);   // 季度读数 + 日志里公开的世界线事件（游戏里的面板用的同一份输入）
-      pq.push({ year: (s.day - 1) / YEAR, q: panel(inp.seed, inp.readings, inp.events, ['G_AGI', 'tauDep', 'aL']) });
+      pq.push({ year: (s.day - 1) / YEAR, q: panel(inp.seed, inp.readings, inp.events, ['G_AGI', 'tauDep', ...R_KEYS]) });
     }
     if (phase2Day !== null && s.day > phase2Day + after) break;
   }
+  const wp = s.world.params;
   return {
-    seed, truth: { G_AGI: s.world.params.G_AGI, tauDep: s.world.params.tauDep, aL: s.world.params.aL }, phase2Day, days: s.day, rows, panel: pq,
+    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX }, phase2Day, days: s.day, rows, panel: pq,
     secs: (performance.now() - t0) / 1000,
   };
 }
@@ -435,6 +455,71 @@ function attack(run: Run, view: View, year: number): Est {
 }
 
 // ---------------------------------------------------------------------------
+// 研究页签（修复包 G5，R-33）：研究速度、研发人力、支出预览 → α_L、G_AR、a_R0、α_X（J 的 research_leak.mts）
+// ---------------------------------------------------------------------------
+
+const R_KEYS = ['G_AR', 'aR0', 'aL', 'aX'] as const;
+type RKey = (typeof R_KEYS)[number];
+/** 进退出码的三个（见文件头）；α_X 只报告。 */
+const R_JUDGED: readonly RKey[] = ['G_AR', 'aR0', 'aL'];
+const RES_L0 = GROK_RESEARCH_USD_PER_YEAR_START / START.engineering.researcherCostPerYear.value;   // 同 tech.startLabor
+const LOGIT_AR = logit(AR_SHARE_AT_AR);
+const priorOf = (k: string): (typeof PRIORS)[number] => { const p = PRIORS.find((x) => x.key === k); if (!p) throw new Error(`没有 ${k} 的先验`); return p; };
+const AR0_PRIOR = priorOf('aR0'), AX_PRIOR = priorOf('aX');
+if (AR0_PRIOR.kind !== 'uniform' || AX_PRIOR.kind !== 'normal') throw new Error('check-leak.ts 假定 a_R0 的先验是均匀分布、α_X 的是截断正态');
+const AR0_LO = AR0_PRIOR.min, AR0_HI = AR0_PRIOR.max, AX_LO = AX_PRIOR.clampLo, AX_HI = AX_PRIOR.clampHi;
+const G_AR_HI = 25;
+/** 零信息的对照：先验中位那条世界线的四个参数（G_AR 由中位的 H_AR、H0、κ 推出）。 */
+const R_PRIOR_MEDIAN: Record<RKey, number> = { G_AR: REF.G_AR, aR0: REF.aR0, aL: REF.aL, aX: REF.aX };
+
+type RFit = Record<RKey, number> & { n: number };
+
+/** 到 rows 末尾为止的研究页签攻击；rounded = 研究速度、人力、X 按界面的 formatNumber 三位有效数字。点不够时 null。 */
+function researchFit(rows: readonly Row[], rounded: boolean): RFit | null {
+  const q = (x: number): number => (rounded ? parseNum(formatNumber(x)) : x);
+  let aL = NaN;
+  for (let i = rows.length - 1; i >= 0 && !Number.isFinite(aL); i--) {
+    const r = rows[i].rs;
+    if (r) aL = Math.log(q(r.S2) / q(r.S1)) / Math.log(q(r.L2) / q(r.L1));
+  }
+  if (!Number.isFinite(aL)) return null;
+  const ys: number[] = [], lx: number[] = [], gs: number[] = [];
+  for (const r of rows) {
+    const v = r.res;
+    if (v === null || v.arPublic || v.reg < 1) continue;
+    const S = q(v.S), L = q(v.L), x = q(v.x);
+    if (!(S > 0 && L > 0 && x > 0)) continue;
+    ys.push(Math.log(S / (RES_L0 * Math.pow(L / RES_L0, aL)))); lx.push(Math.log(x)); gs.push(v.G);
+  }
+  if (ys.length < 8) return null;
+  const rr = new Float64Array(ys.length);
+  let best = { sse: Infinity, aR0: NaN, G_AR: NaN, aX: NaN };
+  const search = (aLo: number, aHi: number, gLo: number, gHi: number, n: number): void => {
+    for (let i = 0; i <= n; i++) {
+      const aR0 = aLo + ((aHi - aLo) * i) / n, a = logit(aR0);
+      for (let j = 0; j <= n; j++) {
+        const GAR = gLo + ((gHi - gLo) * j) / n;
+        let sxy = 0, sxx = 0;
+        for (let k = 0; k < ys.length; k++) {
+          rr[k] = ys[k] + Math.log(1 - sig(a + ((LOGIT_AR - a) * gs[k]) / GAR));   // y − ln m
+          sxy += rr[k] * lx[k]; sxx += lx[k] * lx[k];
+        }
+        const aX = Math.min(AX_HI, Math.max(AX_LO, sxx > 0 ? sxy / sxx : R_PRIOR_MEDIAN.aX));
+        let e2 = 0;
+        for (let k = 0; k < ys.length; k++) { const e = rr[k] - aX * lx[k]; e2 += e * e; }
+        if (e2 < best.sse) best = { sse: e2, aR0, G_AR: GAR, aX };
+      }
+    }
+  };
+  search(AR0_LO, AR0_HI, G_THRESHOLD_FLOOR, G_AR_HI, 120);
+  for (let it = 0; it < 4; it++) {
+    const da = (((AR0_HI - AR0_LO) / 120) * 4) / Math.pow(4, it), dg = (((G_AR_HI - G_THRESHOLD_FLOOR) / 120) * 4) / Math.pow(4, it);
+    search(Math.max(AR0_LO, best.aR0 - da), Math.min(AR0_HI, best.aR0 + da), Math.max(G_THRESHOLD_FLOOR, best.G_AR - dg), Math.min(G_AR_HI, best.G_AR + dg), 60);
+  }
+  return { G_AR: best.G_AR, aR0: best.aR0, aL, aX: best.aX, n: ys.length };
+}
+
+// ---------------------------------------------------------------------------
 // 主程序
 // ---------------------------------------------------------------------------
 
@@ -512,25 +597,54 @@ years.forEach((res, i) => {
 });
 console.log(pass ? '\n通过：第 1–3 年末，市场与前沿读数都不比信号面板尖 4 倍以上。' : '\n没通过：有的年份市场读数比信号面板尖 4 倍以上（见上面的 ✗）。');
 
-// ---- 不在 M4-M 范围里的口子（只报告）：研究支出预览 → α_L
-const aLEst = (r: Row, rounded: boolean): number => {
-  if (r.rs === null) return NaN;
-  const q = (x: number): number => (rounded ? parseNum(formatNumber(x)) : x);
-  return Math.log(q(r.rs.S2) / q(r.rs.S1)) / Math.log(q(r.rs.L2) / q(r.rs.L1));
-};
-const alSummary: unknown[] = [];
-console.log('\n==== 不在 M4-M 范围里的口子（只报告，不进退出码）：研究支出预览两档的速度之比 → α_L（面板参数）');
+// ---- 研究页签（R-33，进退出码）
+const R_NAMES: Record<RKey, string> = { G_AR: 'G_AR', aR0: 'a_R0', aL: 'α_L', aX: 'α_X' };
+const R_DIGITS: Record<RKey, number> = { G_AR: 3, aR0: 3, aL: 4, aX: 3 };
+console.log('\n==== 研究页签（R-33）：研究速度、研发人力、支出预览 → G_AR、a_R0、α_L、α_X（每局：真值；面板 80% 区间；精确与舍入视图的估计）');
+let resPass = true;
+const resSummary: unknown[] = [];
 for (let y = 1; y <= 3; y++) {
-  const ex: number[] = [], ro: number[] = [], w: number[] = [];
+  const end = y * YEAR + 1;
+  const err: Record<'exact' | 'rounded' | 'prior', Record<RKey, number[]>> = { exact: { G_AR: [], aR0: [], aL: [], aX: [] }, rounded: { G_AR: [], aR0: [], aL: [], aX: [] }, prior: { G_AR: [], aR0: [], aL: [], aX: [] } };
+  const width: Record<RKey, number[]> = { G_AR: [], aR0: [], aL: [], aX: [] };
+  const perSeed: unknown[] = [];
+  console.log(`第 ${y} 年末：`);
   for (const run of runs) {
-    const row = run.rows.filter((r) => r.day <= y * YEAR + 1).at(-1);
+    const rows = run.rows.filter((r) => r.day <= end);
+    const fe = researchFit(rows, false), fr = researchFit(rows, true);
     const pq = run.panel.find((p) => p.year === y);
-    if (row) { ex.push(aLEst(row, false) - run.truth.aL); ro.push(aLEst(row, true) - run.truth.aL); }
-    if (pq) w.push(pq.q.aL[2] - pq.q.aL[0]);
+    const parts: string[] = [];
+    for (const k of R_KEYS) {
+      const t = run.truth[k];
+      if (fe) err.exact[k].push(fe[k] - t);
+      if (fr) err.rounded[k].push(fr[k] - t);
+      err.prior[k].push(R_PRIOR_MEDIAN[k] - t);
+      if (pq) width[k].push(pq.q[k][2] - pq.q[k][0]);
+      parts.push(`${R_NAMES[k]} 真 ${fmt(t, 3)} 面板 ${pq ? `[${fmt(pq.q[k][0])}, ${fmt(pq.q[k][2])}]` : '—'} 精确 ${fe ? fmt(fe[k], R_DIGITS[k]) : '—'} 舍入 ${fr ? fmt(fr[k], R_DIGITS[k]) : '—'}`);
+    }
+    console.log(`  种子 ${run.seed}（拟合点 ${fe ? fe.n : 0}）：${parts.join('；')}`);
+    perSeed.push({ seed: run.seed, exact: fe, rounded: fr, truth: run.truth });
   }
-  const eEx = medAbs(ex), eRo = medAbs(ro), wM = median(w);
-  console.log(`第 ${y} 年末：面板 α_L 的 80% 宽中位 ${fmt(wM, 3)}；一天的预览反推误差中位：精确 ${eEx.toExponential(1)}、按界面三位有效数字 ${fmt(eRo, 4)}（面板宽度 ÷ 误差 = ${fmt(wM / eRo, 0)} 倍）`);
-  alSummary.push({ year: y, panelWidth: wM, errExact: ex, errRounded: ro });
+  const lines: string[] = [];
+  const judged: Record<string, unknown> = {};
+  for (const k of R_KEYS) {
+    const w = median(width[k]), eE = medAbs(err.exact[k]), eR = medAbs(err.rounded[k]), eP = medAbs(err.prior[k]);
+    // 没有一局拟合得出来时攻击没给出任何数（不算漏）；误差恰好为 0 时倍数是无穷大（算漏）
+    const ratio = Number.isFinite(eE) ? w / eE : 0;
+    const ok = ratio <= 4;
+    const inExit = R_JUDGED.includes(k);
+    if (inExit) resPass = resPass && ok;
+    judged[k] = { panelWidth: w, errExact: eE, errRounded: eR, errPriorMedian: eP, ratio, ok, inExit };
+    lines.push(`  ${R_NAMES[k]}：面板宽中位 ${fmt(w, 3)}；|误差| 中位 精确 ${fmt(eE, 4)}、舍入 ${fmt(eR, 4)}、先验中位（对照）${fmt(eP, 4)}；`
+      + `面板宽 ÷ 精确误差 = ${fmt(ratio, 1)} 倍 ${inExit ? (ok ? '✓' : '✗') : '（只报告）'}；舍入 ${fmt(w / eR, 1)} 倍；先验中位本身 ${fmt(w / eP, 1)} 倍`);
+  }
+  console.log(lines.join('\n'));
+  resSummary.push({ year: y, judged, err, width, perSeed });
 }
-if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, aL: alSummary }, null, 1));
+console.log(resPass
+  ? '通过：第 1–3 年末，研究页签反推的 G_AR、a_R0、α_L 都不比信号面板尖 4 倍以上。'
+  : '没通过：研究页签能把 G_AR、a_R0 或 α_L 反推得比信号面板尖 4 倍以上（见上面的 ✗）。');
+pass = pass && resPass;
+console.log(pass ? '\n全部通过。' : '\n没有全部通过。');
+if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary }, null, 1));
 process.exit(pass ? 0 : 1);
