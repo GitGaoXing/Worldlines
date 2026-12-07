@@ -767,6 +767,23 @@ export const SIGNAL_PANEL_FREE_SWEEPS = 1;
 export const SIGNAL_PANEL_STALL_STEP = 0.5;
 /** 里程碑可信区间推算到这一年为止；之后才发生的显示为“之后”。 */
 export const SIGNAL_PANEL_HORIZON_T = 2060;
+// M4 包 P 新增（同样只影响后验算得准不准、快不快，不是现实参数）：
+/**
+ * 自回归提议（ρ > 0 的各轮）步长的自适应，默认关（两个开关都为 0 时与包 S 的采样器逐位相同）：
+ * - STEP_SPREAD = δ > 0：步长 s = √(1 − ρ²) 乘倍数 μ（s 不超过 1，到 1 就是独立提议），每个提议随机取一档 μ ∈ {λe^{−δ}, λ, λe^{δ}}，
+ *   移动结束后哪一档每个提议平均带来的去相关量（按 Σ 归一的平方跳跃距离）最大，ln λ 就往那一档挪 δ/2。
+ * - TARGET_ACCEPT > 0（且 δ = 0）：ln λ += ADAPT_GAIN × (自回归接受率 − 目标)。
+ * λ 夹在 [MUL_MIN, MUL_MAX]，同一次移动里不变，只由更早的粒子群定。
+ * 包 P 实测（12 条世界线 × 6 年配对，再加一次全量）：两种都只是在“区间宽窄”与“似然秩”之间换，不是混得更好。
+ * δ = 0.4：λ 走到约 2.3（多半成了独立提议），区间宽 1–2%、第 4–6 年覆盖 +2 点，但似然秩 +0.05，全量第 4 年末 0.592（包 S 0.536），
+ * 判据不过。目标 0.3：区间窄 2–3%、覆盖 −1 点、似然秩 −0.04（低于包 S 按轮数外推到无穷多轮的 0.525）。所以默认不开；
+ * 三项一起往对的方向走的只有加轮数（包 J：72 轮覆盖 +1.5–2.4 点、似然秩 −0.007 至 −0.022、计算量 1.6 倍），留给调度方定。
+ */
+export const SIGNAL_PANEL_STEP_SPREAD = 0;
+export const SIGNAL_PANEL_TARGET_ACCEPT = 0;
+export const SIGNAL_PANEL_ADAPT_GAIN = 2;
+export const SIGNAL_PANEL_STEP_MUL_MIN = 0.05;
+export const SIGNAL_PANEL_STEP_MUL_MAX = 4;
 
 // ---- M3-C：科技树（tech.ts、data/tech.ts）----
 

@@ -5,7 +5,7 @@
 // 【缓存】按输入指纹（signalWorkerCore.readingPrefixKeys：种子 + 项数 + 累积指纹）存最近 SIGNAL_CACHE_MAX 份结果，包括分段算出的
 //   部分结果（前缀上的精确后验）。同一组输入（切页签回来、读档回到同一时刻）直接用缓存，不重算。
 // 【显示】只显示当前这一局（同种子）、输入是当前输入前缀的结果里最长的那个：新读数或新事件在算时旧结果照常显示；换了一局立刻清空；
-//   读了更早的档时不显示用“未来”读数算出的结果。
+//   读了更早的档时不显示用“未来”读数算出的结果。状态行写显示的结果截至哪天、比最新读数落后几个季度（panelLag）。
 // 【请求】同时最多一个在算、一个排队（只留最新的）。新输入是在算那组的延续（同种子、以它为前缀）时等它算完再接着算
 //   （Worker 里的增量缓存接得上）；否则（换了局、读了别的档）terminate 掉 Worker、新开一个从头算。Worker 在页签切走后保留。
 // 【出错】Worker 起不来、脚本出错或推断抛错：记下中文原因，旧结果照常显示，界面给“重试”。不退回主线程算（会卡住游戏）。
@@ -32,6 +32,22 @@ export interface SignalPanelShown {
   result: SignalPanelResult;
   /** 结果覆盖的读数组数（前缀长度）。 */
   count: number;
+  /** 结果截至哪一天：覆盖的最后一组读数的游戏日；一组读数都没用（先验）时为 null。 */
+  asOfDay: number | null;
+}
+
+/** 状态行要的数（界面层算，不进状态、不进存档）。 */
+export interface SignalPanelLag {
+  /** 显示的结果截至哪一天（游戏日；先验为 null）。 */
+  asOfDay: number | null;
+  /** 比最新读数落后几个季度：还没算进去的读数组数（每季度一组）。 */
+  lagQuarters: number;
+}
+
+/** 显示的结果截至哪一天、比最新读数落后几个季度；没有可显示的结果时为 null。 */
+export function panelLag(snap: Pick<SignalPanelSnapshot, 'shown' | 'wantedCount'>): SignalPanelLag | null {
+  if (!snap.shown) return null;
+  return { asOfDay: snap.shown.asOfDay, lagQuarters: Math.max(0, snap.wantedCount - snap.shown.count) };
 }
 
 export interface SignalPanelSnapshot {
@@ -230,7 +246,8 @@ export class SignalPanelClient {
           // 正在显示的那份挪到最近使用，免得被新来的部分结果挤出缓存
           this.cache.delete(w.keys[c]);
           this.cache.set(w.keys[c], r);
-          shown = { result: r, count: w.counts[c] };
+          const count = w.counts[c];
+          shown = { result: r, count, asOfDay: count > 0 ? w.readings[count - 1].day : null };
           break;
         }
       }

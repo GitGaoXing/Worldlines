@@ -10,11 +10,12 @@ import { signalPanelInput, type SignalReadingView, type SignalValueView } from '
 import type { SignalKind } from '../../sim/signals';
 import { SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL } from '../../data/balance';
 import { W_PER_GW } from '../../data/priors';
+import { formatGameDate } from '../../sim/calendar';
 import { formatHours, formatNumber, formatPct, formatPower, formatUsd, formatYearMonth } from '../format';
 import { paramInfo } from '../forecast/labels';
 import { Hint } from './controls';
 import { useGame } from './session';
-import { signalPanelClient, useSignalPanel, type SignalPanelSnapshot } from './signalClient';
+import { panelLag, signalPanelClient, useSignalPanel, type SignalPanelLag, type SignalPanelSnapshot } from './signalClient';
 import { formatMetric } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
@@ -30,6 +31,17 @@ function isDisplayOnlyObs(id: string): boolean {
 const SWITCH_NAMES: Readonly<Record<string, string>> = {
   stall: '范式撞墙（研发自动化的门槛更高）', winter: '投资寒冬', gov: '临近研发自动化时的监管减速',
 };
+/**
+ * 只在研发自动化之前发生的开关（与 forecast/signalPanel.ts 的 BEFORE_AR_SWITCHES 一致；这里不引推断模块，免得它进主包）：
+ * 面板给的是它在研发自动化之前真的发生的概率；研发自动化公开时还没发生的，以后也不会来。
+ */
+const BEFORE_AR_SWITCHES: ReadonlySet<string> = new Set(['winter', 'gov']);
+
+/** 情景开关一行的说明。 */
+function switchDetail(iv: ParamInterval): string {
+  if (iv.known) return iv.mid >= 1 ? '已经发生（日志里写明了）' : '没有发生（研发自动化已公开，不会再来）';
+  return BEFORE_AR_SWITCHES.has(iv.key) ? '在研发自动化之前发生的概率' : '这个情景发生的概率';
+}
 /** 区间的覆盖比例（80%）。 */
 const INTERVAL_PCT = Math.round((SIGNAL_PANEL_INTERVAL[1] - SIGNAL_PANEL_INTERVAL[0]) * 100);
 
@@ -77,7 +89,7 @@ function IntervalRows({ items }: { items: ParamInterval[] }) {
     <ValueList label="可信区间">
       {items.map((iv) => {
         if (iv.kind === 'switch') {
-          return <ValueRow key={iv.key} label={SWITCH_NAMES[iv.key] ?? iv.label} text={formatPct(iv.mid)} detail={iv.known ? '已经发生（日志里写明了）' : '这个情景发生的概率'} />;
+          return <ValueRow key={iv.key} label={SWITCH_NAMES[iv.key] ?? iv.label} text={formatPct(iv.mid)} detail={switchDetail(iv)} />;
         }
         if (iv.kind === 'milestone') {
           if (iv.known) return <ValueRow key={iv.key} label={iv.label} text={formatMilestone(iv.mid)} detail="已经发生（日志里的日期）" />;
@@ -106,11 +118,23 @@ function ReadingGrid({ r }: { r: SignalReadingView }) {
   );
 }
 
+/** 显示的结果截至哪天：“截至 2029 年 4 月 1 日的结果”；先验写“先验区间（还没用任何读数）”。 */
+function asOfText(lag: SignalPanelLag): string {
+  return lag.asOfDay === null ? '先验区间（还没用任何读数）' : `截至 ${formatGameDate(lag.asOfDay)} 的结果`;
+}
+
+/** 落后几季：落后 0 季时说明还在补什么。 */
+function lagText(lag: SignalPanelLag, busy: boolean): string {
+  if (lag.lagQuarters > 0) return `，比最新读数落后 ${lag.lagQuarters} 个季度`;
+  return busy ? '（读数已是最新，正在补上新公开的世界线事件）' : '';
+}
+
 function StatusLine({ snap, readingCount }: { snap: SignalPanelSnapshot; readingCount: number }) {
+  const lag = panelLag(snap);
   if (snap.error) {
     return (
       <div class="sig-sec">
-        <Hint>{snap.error}{snap.shown ? ' 下面是上一次算出的结果。' : ''}</Hint>
+        <Hint>{snap.error}{lag ? ` 下面是上一次算出的${asOfText(lag)}${lagText(lag, false)}。` : ''}</Hint>
         <button type="button" class="btn btn--secondary btn--sm" onClick={() => signalPanelClient().retry()}>重试</button>
       </div>
     );
@@ -122,15 +146,17 @@ function StatusLine({ snap, readingCount }: { snap: SignalPanelSnapshot; reading
         <span class="sig-status__dot" aria-hidden="true" />
         <span>
           正在更新{p ? `（已算到第 ${p.done} / ${p.total} 组读数）` : '…'}
-          {snap.shown ? `。下面先显示按 ${snap.shown.count} 组读数算的结果。` : '。第一次算要等一会儿（读档后从头算约半分钟），游戏照常进行。'}
+          {lag ? `。下面先显示${asOfText(lag)}${lagText(lag, true)}。` : '。第一次算要等一会儿（读档后要从头算，局越长越久），游戏照常进行。'}
         </span>
       </p>
     );
   }
-  if (!snap.shown) return null;
+  if (!snap.shown || !lag) return null;
   return (
     <p class="sig-status" role="status" aria-live="polite">
-      {readingCount === 0 ? '还没有季度读数：下面是先验区间（还没用任何观测）。第一组读数在开局一个季度后出来。' : `已按全部 ${snap.shown.count} 组读数更新。`}
+      {readingCount === 0 || lag.asOfDay === null
+        ? '还没有季度读数：下面是先验区间（还没用任何观测）。第一组读数在开局一个季度后出来。'
+        : `已按全部 ${snap.shown.count} 组读数更新，结果截至 ${formatGameDate(lag.asOfDay)}。`}
     </p>
   );
 }
