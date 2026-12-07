@@ -24,7 +24,7 @@ import { padFaaCap } from '../src/sim/launch';
 import { initLunar, moonMassShare, playerSpacePowerW, stepLunar } from '../src/sim/lunar';
 import { snapshotFromReading } from '../src/sim/markets';
 import { initOptimus, stepOptimus } from '../src/sim/optimus';
-import { currentSatTech, satSpec, stepOrbital } from '../src/sim/orbital';
+import { currentSatTech, satSpec, stepOrbital, summarizeOrbital } from '../src/sim/orbital';
 import { daysForMinutes, daysPerMinute, minutesForDays, phaseSpeedFactor } from '../src/sim/pacing';
 import { defaultPolicy } from '../src/sim/policy';
 import { createStreams, deriveStreamSeed, STREAM_IDS } from '../src/sim/random';
@@ -276,7 +276,11 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(m.markets.shock.every((z) => z === 0)).toBe(true);
     expect(m.markets.shockVar.every((v) => v === 0)).toBe(true);
     expect(m.rng.marketShock).toBe(deriveStreamSeed(42, 'marketShock'));
-    expect(m.orbital.metrics.specificPowerWPerKg).toBeCloseTo(fresh.orbital.metrics.specificPowerWPerKg, 9);
+    // M4 修复 G8：阶段一的研究节点工作量 ×2，当前代码同一局的太阳翼节点晚做完，第 800 天的机队规格与存档里那一局不同（在轨比功率差约 1%）；
+    // 改成与迁移后机队按 summarizeOrbital 重算的值比（迁移注释写的“与 summarizeOrbital 同式”）
+    const re = cloneState(m);
+    summarizeOrbital(re.orbital);
+    expect(m.orbital.metrics.specificPowerWPerKg).toBeCloseTo(re.orbital.metrics.specificPowerWPerKg, 9);
     const old = v4.state;
     expect(m.optimus.perYear).toBe(old.companies.optimus.perYear);
     // M4-C：ol0 的形状同新开局（满产 = M3 的产能上限，当前年产单独记）；搬完删掉 companies.optimus 与 targets.optimusPerYear，

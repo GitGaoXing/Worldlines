@@ -105,7 +105,8 @@ function readersOf(fn: 'techEffect' | 'techBonus' | 'techUnlocked', key: string)
   return out;
 }
 
-const M4_EFFECT_KEYS = TECH_EFFECT_KEYS.slice(TECH_EFFECT_KEYS.indexOf('satRadHardening'));
+// M4 修复 G8 在表末加了 optimusUnitCost、lunarDoubling 两个键（由带 approach 的可重复节点给，读点见 tests/m4-fix-g8.test.ts），不算 M4 新键
+const M4_EFFECT_KEYS = TECH_EFFECT_KEYS.slice(TECH_EFFECT_KEYS.indexOf('satRadHardening'), TECH_EFFECT_KEYS.indexOf('optimusUnitCost'));
 const M4_BONUS_KEYS = ['satRadiatorTempGainK'] as const;
 const M4_FLAGS = ['physUnstructuredMarket', 'padCapMultiDaily', 'spaceGradeChips'] as const;
 /**
@@ -383,7 +384,7 @@ describe('预研（R-8 C）', () => {
     s.phase.current = 2;
     markDone(s, 'continuousBoring', 'deepFoundation');
     expect(applyAction(s, { type: 'setResearchQueue', queue: ['lunarShelter'] }).ok).toBe(true);
-    s.tech.progress.lunarShelter = node('lunarShelter').workPersonYears;
+    s.tech.progress.lunarShelter = techNodeWork(s, node('lunarShelter'));   // G8：阶段三的节点工作量 × TECH_PHASE_WORK_MULT[3]
     techDay(s, GROK_RESEARCH_USD_PER_YEAR_START);
     expect(s.tech.preResearched).toEqual(['lunarShelter']);
     expect(techProjectLock(s, 'lunarShelterTunnel')?.id).toBe('lunarShelter');
@@ -482,14 +483,16 @@ describe('可重复节点（R-8 D）：发射降本迭代', () => {
     expect(techNodeWork(s, node(ITER))).toBe(TECH_REPEAT_WORK_GROWTH * node(ITER).workPersonYears);
   });
 
-  it('没有余量的两条分支不做迭代节点：太阳翼一个节点就越过 DOE 2035 目标；散热板做完表里的节点正好到潜力值', () => {
+  // M4 修复 G8：这两条分支改用更远的、有出处的极限（LISA-T 阵列 378.5 W/kg、碳-碳热管 1.45 kg/m²）各加一个向极限收敛的可重复节点
+  // （带 approach，见 tests/m4-fix-g8.test.ts）；M4 语义的“每级乘一次”迭代节点仍然只有发射降本这一个
+  it('M4 语义的迭代节点只有发射降本：太阳翼一个节点就越过 DOE 2035 目标；散热板做完表里的节点正好到潜力值', () => {
     const s = started(), E = START.engineering;
     expect(currentSatTech(s).panelWPerKg).toBeLessThan(E.solarArrayDoe2035Target.value);
     markDone(s, 'rosaFlex');
     expect(currentSatTech(s).panelWPerKg).toBeGreaterThan(E.solarArrayDoe2035Target.value);
     markDone(s, 'heatPipePanel', 'filmRadiator');
     expect(currentSatTech(s).radiatorKgPerM2).toBeCloseTo(E.radiatorArealDensityPotential.value, 12);
-    expect(TECH_NODES.filter((n) => n.repeatable).map((n) => n.id)).toEqual([ITER]);
+    expect(TECH_NODES.filter((n) => n.repeatable && n.approach === undefined).map((n) => n.id)).toEqual([ITER]);
   });
 });
 
@@ -542,8 +545,9 @@ describe('阶段流速：界面与离线（设计 7.2，R-12）', () => {
 
 describe('现有调用方语义不变', () => {
   it('默认策略不预研：整条 tick 跑 500 天，preResearched 一直是空的、队列里只有当前阶段的节点；当前阶段的节点两个判断相同', () => {
+    // G8：阶段一的节点工作量 ×2，500 天只做完 3 个；跑到 650 天（还没到第一个可重复节点开放）
     const s = createInitialState(3);
-    advance(s, 500, { policy: defaultPolicy });
+    advance(s, 650, { policy: defaultPolicy });
     expect(s.tech.done.length).toBeGreaterThan(3);
     expect(s.tech.preResearched).toEqual([]);
     expect(s.tech.levels).toEqual({});
@@ -580,7 +584,7 @@ describe('存档', () => {
     s.phase.current = 2;
     markDone(s, 'shipReflight', 'orbitalRefuelNode', 'catchRefurb', 'fullReuseCost', 'continuousBoring', 'deepFoundation');
     applyAction(s, { type: 'setResearchQueue', queue: ['lunarShelter', ITER] });
-    s.tech.progress.lunarShelter = node('lunarShelter').workPersonYears;
+    s.tech.progress.lunarShelter = techNodeWork(s, node('lunarShelter'));   // G8：阶段三的节点工作量 × TECH_PHASE_WORK_MULT[3]
     s.tech.progress[ITER] = node(ITER).workPersonYears;
     techDay(s, GROK_RESEARCH_USD_PER_YEAR_START);
     expect(s.tech.preResearched).toEqual(['lunarShelter']);

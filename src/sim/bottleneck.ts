@@ -15,14 +15,14 @@
 import {
   BOTTLENECK_BIND_UTILIZATION, DAYS_PER_YEAR, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS,
   REFUEL_MISSION_FLIGHTS, STARSHIP_VEHICLE_TURNAROUND_DAYS,
-  LUNAR_DOSE_LOSS, LUNAR_DOUBLING_DAYS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_SHELTER_SHIELD_MAX, PHASE3_MOON_MASS_SHARE,
+  LUNAR_DOSE_LOSS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_SHELTER_SHIELD_MAX, PHASE3_MOON_MASS_SHARE,
   PHASE3_SPACE_POWER_W,
   LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS, LUNAR_PLANT_W_PER_KG_PER_YEAR, LUNAR_VITAMIN_KG_PER_KG_YEAR, OPTIMUS_LINE_START_SHARE,
   PHASE2_OPTIMUS_PER_YEAR, PHASE2_ORBITAL_COMPUTE_W, ROB_EARLY_LEAD_DAYS, UNIT_RAMP_FACTOR_PER_YEAR,
 } from '../data/balance';
 import { starshipFlightRate, starshipFlightsPerYearCap } from './launch';
 import {
-  lunarAutonomy, lunarDoseFactor, lunarDriverPowerW, lunarDriverRatedKgPerYear, lunarPlantCapKgPerYear, lunarPlantsKgPerYear, moonMassShare,
+  lunarAutonomy, lunarDoseFactor, lunarDoublingDays, lunarDriverPowerW, lunarDriverRatedKgPerYear, lunarPlantCapKgPerYear, lunarPlantsKgPerYear, moonMassShare,
   playerSpacePowerW, robMilestonePublic,
 } from './lunar';
 import { availableChipsW } from './chips';
@@ -446,7 +446,7 @@ const REGOLITH_PLANT_TEMPLATES = ['regolithSolarPlant', 'regolithRadiatorPlant',
  *   2. 月面自主度 < 1（ROB 没公开，或公开了还没落地）而按现在的可用率一个倍增期内补不上缺口：说“在等通用机器人（ROB）”，不给天数——
  *      遥操作下倍增要约 3,600 天，估出来是上万天，而 ROB 什么时候来按公开信息估不出来。一个倍增期内补得上的照常估。
  *   3. 其余照原来的估计：先等基地与种子产线（同上），再等月面产线长出补足缺口的物料：缺口 × SPS 每瓦月面物料 ÷ (1 − 投射损失) = 要的累计
- *      产量 M；产线（已有 + 在建）P kg/年按可用率 a 产出、每 LUNAR_DOUBLING_DAYS / a 天翻倍，t 天累计 P·a/364 × T/ln2 × (2^(t/T) − 1)，
+ *      产量 M；产线（已有 + 在建）P kg/年按可用率 a 产出、每 lunarDoublingDays / a 天翻倍（LUNAR_DOUBLING_DAYS × 月面倍增迭代），t 天累计 P·a/364 × T/ln2 × (2^(t/T) − 1)，
  *      解出 t。可用率：基地建成后按自主度 × 当前剂量因子（不含月夜：月夜按储能补足算），没建成时按掩体全覆盖。没有产线、也没有在建的
  *      按“无期”一年。两段哪段更久读成哪段。粗估：不含投射器、电源、储能、发射跟不上的时间（那些另有读数）。
  */
@@ -477,7 +477,7 @@ function lunarPhaseWait(s: GameState): PhaseWait | null {
       const kgPerW = SPS_NEED_PER_W.panel + SPS_NEED_PER_W.radiator + SPS_NEED_PER_W.structure;
       const needKg = (gapW * kgPerW) / (1 - LUNAR_DRIVER_LOSS_SHARE);
       let grow = DAYS_PER_YEAR;
-      const T = avail > 0 ? LUNAR_DOUBLING_DAYS / avail : Infinity;
+      const T = avail > 0 ? lunarDoublingDays(s) / avail : Infinity;   // M4 修复 G8：含月面倍增迭代
       if (plants > 0 && avail > 0) {
         const perDay = (plants * avail) / DAYS_PER_YEAR;
         grow = T * Math.log2(1 + (needKg * Math.LN2) / (perDay * T));

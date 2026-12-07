@@ -13,7 +13,8 @@
 //   当天产出 = min(产能 / 364, max(0, 线 − 库存))，按需减产、跟着领用走（terafabRunWPerYear）。
 // - 单价：外购每瓦单价保持起点值（chipPriceStartUsdPerW）；每瓦算力随世界层变好，所以每 FLOP 的价格在下降。
 // - 能效：flopsPerJ = START H100 能效 × 10^(world.state.eff)，与世界层同一条曲线。新到货按当天的 flopsPerJ 计，
-//   库存能效按瓦数加权平均（inventoryFlopsPerJ）。
+//   库存能效按瓦数加权平均（inventoryFlopsPerJ）。M4 修复 G8：再乘科技倍数与芯片能效迭代那一项（tech.chipEfficiencyRepeatMul，
+//   上限是 START 的 CMOS 上限 ÷ 当天世界的能效读数）。
 // - Terafab：一期项目完工 → 投产。满良率产能（推导）：
 //     capacityWPerYear = 一期投资 / (外购单价 × 1 / TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR)
 //   即“每 1 美元建厂投资每年产出 TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR 美元的芯片（按外购价计）”，再除以外购每瓦单价
@@ -61,7 +62,7 @@ import {
 import { START } from '../data/start2027';
 import { creditRelatedSupply, spendable, trySpend } from './economy';
 import { logEvent, openDecision } from './events';
-import { techEffect, techUnlocked } from './tech';
+import { chipEfficiencyRepeatMul, techEffect, techUnlocked } from './tech';
 import { makePressure, type Pressure } from './ids';
 import type { ActionResult, ChipsAction } from './actions';
 import type { Decision } from './events';
@@ -423,11 +424,18 @@ function openYieldDecision(s: GameState, m: TerafabModule): void {
   });
 }
 
+/** 当天世界的芯片能效读数，FLOP/J（= H100 × 10^eff；建造页的每瓦算力是它乘科技倍数）。stepChips 与研究页（G8 芯片能效迭代的上限）共用。 */
+export function worldChipFlopsPerJ(s: GameState): number {
+  return START.engineering.chipEfficiencyH100.value * Math.pow(10, s.world.state.eff);
+}
+
 /** 每日芯片到货与 Terafab 产出（tick 顺序 4）。 */
 export function stepChips(s: GameState): void {
   const c = s.chips;
   c.deliveredTodayW = 0;
-  c.flopsPerJ = START.engineering.chipEfficiencyH100.value * Math.pow(10, s.world.state.eff) * techEffect(s, 'chipEfficiency');
+  // M4 修复 G8：芯片能效迭代那一项按当天世界的能效读数算上限（START 的 CMOS 上限，不读世界线的 effMax；0 级时为 1，逐位不变）
+  const worldFlopsPerJ = worldChipFlopsPerJ(s);
+  c.flopsPerJ = worldFlopsPerJ * techEffect(s, 'chipEfficiency') * chipEfficiencyRepeatMul(s, worldFlopsPerJ);
   c.quotaWPerYear = chipQuotaAt(s.day);
 
   // ---- Terafab 投产与良率

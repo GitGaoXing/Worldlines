@@ -1672,3 +1672,30 @@ export const POLICY_P3_BORING_RESERVE_DAYS = 120;
 export const POLICY_RUSH_DROP_RATIO = 1.1;
 /** 不在加急的 Terafab 项目：预计升档后的压力比（加上升档多出的日费用）不超过这个值才升到加急。设定值。 */
 export const POLICY_RUSH_RAISE_RATIO = 1.0;
+
+// ---- M4-G8：研究空转（S14；tech.ts、data/tech.ts、policy.ts 的研究队列；设计 M5_DESIGN_B 第 4 节，调度方 QB-6、QB-7）----
+// 两层：普通节点的工作量按所属阶段乘一个固定的小倍数（只管“树别太小”，不按阶段入口的研究速度定标——阶段三入口的速度跨 4 个量级）；
+// 剩下的研究量交给每个子系统一个可重复节点：第 k 级工作量 = 基数 × TECH_REPEAT_WORK_GROWTH^(k−1)（几何增长，研究速度指数涨时匀速升级），
+// 每级把离物理极限的剩余差距缩小 f（sim/tech.repeatEffectMul），永远到不了底、也永远有事做。物理极限是现实数字，在 start2027.ts；
+// 这里只有游戏性常数。发射降本迭代（launchCostIteration）保持 M4 的语义（每级 ×TECH_REPEAT_FLIGHT_COST_MUL、等级上限），不受本节影响。
+
+/**
+ * 普通研究节点（不可重复、研究承载）的工作量倍数，下标 = 节点所属阶段（0 不用）：节点的实际工作量 = workPersonYears × 它（sim/tech.techNodeWork）。
+ * 阶段一 ×2：阶段一卡在复飞、加注、在轨功率三项物理门槛上，研究不在关键路径上，×2 只把树做完的日子从阶段一的约 55% 挪到约 65%；
+ * 阶段二 ×10、阶段三 ×1000：设计实测节奏不变（再加到 [2, 30, 3×10⁴] 抽样 1 的阶段三就出判据）。阶段四以后先填 1（M5 定）。设定值。
+ */
+export const TECH_PHASE_WORK_MULT: readonly number[] = [1, 2, 10, 1000, 1, 1, 1];
+/**
+ * 向物理极限收敛的可重复节点（data/tech.ts 里带 approach 的节点）第一级的工作量相对 workPersonYears（都取 TECH_WORK_PY.M）的倍数，
+ * 下标 = 解锁阶段：≈ 参考线进这个阶段时的研究速度 × 0.25 年 ÷ TECH_WORK_PY.M（阶段二入口约 1.7×10⁶、阶段三入口约 1.2×10¹⁰ 有效人年/年）。
+ * 阶段一设计填 1，G8 实测改 4（节奏）：阶段一解锁的三个（芯片能效、太阳翼、Optimus 降本）少做约两级，芯片能效那一项让阶段二提前得太多，
+ * 规范种子 1 的阶段二从 63.4 分钟落到 59.97（目标 60–70 之外）；×4 时 61.1，20 局最短 60.9（太阳翼的 f 从 0.03 降到 0.015 都拉不回来，
+ * 见 G8 报告）。阶段四以后先填 1（M5 定）。设定值。
+ */
+export const TECH_REPEAT_BASE_MULT_BY_PHASE: readonly number[] = [1, 4, 100, 1e6, 1, 1, 1];
+/** 可重复节点每做完一级，离物理极限的剩余差距缩小的比例 f（默认；下面两个节点单独给）。差距 ∝ 累计研究量^(−β)，β = −ln(1−f)/ln2 ≈ 0.074。设定值。 */
+export const TECH_REPEAT_GAP_CLOSE = 0.05;
+/** 太阳翼比功率迭代的 f：太阳翼在阶段一、二的在轨功率门槛上（设计说它对节奏敏感，是第一个可调的旋钮），比默认小；G8 实测阶段二对它几乎不敏感，阶段二的旋钮是芯片能效与 TECH_REPEAT_BASE_MULT_BY_PHASE[1]。设定值。 */
+export const TECH_REPEAT_GAP_CLOSE_SOLAR = 0.03;
+/** 月面倍增迭代的 f：阶段三才解锁、只有一个阶段的研究量，比默认大。设定值。 */
+export const TECH_REPEAT_GAP_CLOSE_LUNAR = 0.08;

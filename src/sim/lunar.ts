@@ -28,7 +28,8 @@
 //     e. 自复制（R-3）：三条产线按同一倍数长，倍数 = min(2^(可用率 × 产线电力系数 / LUNAR_DOUBLING_DAYS), 封顶 / 产能)，只长不缩；
 //        封顶 = min(月面 Optimus × LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS × lunarProductivity, 剩电 / 每 kg/年 的耗电,
 //        产能 + 物资库存 / LUNAR_VITAMIN_KG_PER_KG_YEAR)；多出来的产能按 LUNAR_VITAMIN_KG_PER_KG_YEAR 扣物资。
-//        满可用率时 420 天翻一倍，任何情况下都不会更快（物理下界 364 天，见 balance）。
+//        满可用率时 420 天翻一倍，任何情况下都不会更快（物理下界 364 天，见 balance）。M4 修复 G8：倍增天数 = lunarDoublingDays(s)
+//        = LUNAR_DOUBLING_DAYS × 月面倍增迭代的倍数，向 364 天收敛、不越过；单日增长上限跟着用 lunarPlantDailyGrowthMax(s)。
 //     f. 投射：当天能投 = Σ 额定吞吐 / 364 × 投射器电力系数 × 月夜因子（设计 6.3）；按轨道物料仓的读数 orbital.depot.wantKg
 //        （M4-L：当天要的三类物料 = 卫星产线一天的计算套件 + SPS 年建造量一天的 SPS 套件，阶段三 orbital 每天收盘写）的比例分；
 //        它为 0 时按 orbital.depot.perKitKg（M4-K：一颗计算套件要的三类物料）；还没有这个读数时按在轨卫星设计的质量配比（orbital.design：
@@ -145,8 +146,22 @@ const NIGHT_START_PHASE = 0.5;
 const NIGHT_HOURS = LUNAR_SYNODIC_PERIOD_DAYS * (1 - NIGHT_START_PHASE) * HOURS_PER_DAY;
 /** 遥操作自主度（ROB 公开之前、科技倍数为 1 时）≈ 0.08。 */
 export const LUNAR_TELEOP_AUTONOMY = LUNAR_TELEOP_PRODUCTIVITY / (1 + LUNAR_LATENCY_PENALTY_PER_SECOND * LUNAR_ROUND_TRIP_S);
-/** 产线单日增长的上限倍数 = 满可用率时自复制的日倍数 2^(1 / LUNAR_DOUBLING_DAYS)。 */
+/** 产线单日增长的上限倍数 = 满可用率时自复制的日倍数 2^(1 / LUNAR_DOUBLING_DAYS)（没有月面倍增迭代时；有了用 lunarPlantDailyGrowthMax）。 */
 export const LUNAR_PLANT_DAILY_GROWTH_MAX = 2 ** (1 / LUNAR_DOUBLING_DAYS);
+
+/**
+ * 满可用率时自复制的倍增天数（M4 修复 G8）：LUNAR_DOUBLING_DAYS × 月面倍增迭代给的倍数（techEffect 'lunarDoubling'，向一年的物理下限收敛，
+ * 永远不低于它；没研究时为 1，逐位等于 LUNAR_DOUBLING_DAYS）。
+ */
+export function lunarDoublingDays(s: GameState): number {
+  return LUNAR_DOUBLING_DAYS * techEffect(s, 'lunarDoubling');
+}
+
+/** 今天产线单日增长的上限倍数 2^(1 / lunarDoublingDays)（月面的不变量检查与 invariants 的 I-6 用；月面倍增迭代只会让它变大）。 */
+export function lunarPlantDailyGrowthMax(s: GameState): number {
+  const d = lunarDoublingDays(s);
+  return d === LUNAR_DOUBLING_DAYS ? LUNAR_PLANT_DAILY_GROWTH_MAX : 2 ** (1 / d);
+}
 /** 不变量的相对容差（与 invariants.ts 相同）。 */
 const REL_TOL = 1e-9;
 
@@ -461,7 +476,7 @@ function operate(s: GameState): void {
     // e. 自复制：倍增不快于 LUNAR_DOUBLING_DAYS，受 Optimus、电、物资封顶
     const cap = plantCapOf(s, plantAvailW);
     if (cap > total) {
-      const grown = Math.min(total * Math.pow(2, rate / LUNAR_DOUBLING_DAYS), cap);
+      const grown = Math.min(total * Math.pow(2, rate / lunarDoublingDays(s)), cap);
       const f = grown / total;
       p.panelKgPerYear *= f; p.radiatorKgPerYear *= f; p.structureKgPerYear *= f;
       const used = Math.min(L.cargo.stockKg, (grown - total) * LUNAR_VITAMIN_KG_PER_KG_YEAR);
@@ -621,8 +636,9 @@ export function checkLunarInvariants(s: GameState): string | null {
   // 产线单日增长上限（自复制不快于 LUNAR_DOUBLING_DAYS；完工的项目另算），且只长不缩
   const total = p.panelKgPerYear + p.radiatorKgPerYear + p.structureKgPerYear;
   const from = t.plantsStartKgPerYear + t.plantsAddedKgPerYear;
-  if (total > from * LUNAR_PLANT_DAILY_GROWTH_MAX * (1 + REL_TOL)) {
-    return `月壤产线一天从 ${from} 长到 ${total} kg/年，超过自复制的单日上限 ×${LUNAR_PLANT_DAILY_GROWTH_MAX}`;
+  const upMax = lunarPlantDailyGrowthMax(s);
+  if (total > from * upMax * (1 + REL_TOL)) {
+    return `月壤产线一天从 ${from} 长到 ${total} kg/年，超过自复制的单日上限 ×${upMax}`;
   }
   if (total < from * (1 - REL_TOL)) return `月壤产线产能变少了：${from} → ${total} kg/年`;
   return null;

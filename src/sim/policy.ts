@@ -82,6 +82,10 @@
 // - 研究：采用预研（调度方 R-8 C）——候选含下一阶段的节点（techPreResearchable），当前阶段的节点排在前面（效果马上生效），
 //   需要先研究才能立的项目（环评扩容、质量投射器、月面掩体）对应的节点排在同阶段的最前面；可重复节点（发射降本迭代）只排在
 //   队尾、做到一半时一直留在队里（不留半截进度）。研究支出只在当前与下一阶段都没有可研究的节点时才降到维持水平。
+//   M4 修复 G8（研究空转 S14）：向物理极限收敛的可重复节点（data/tech.ts 带 approach 的五个）不进普通节点的排序，排在最后，
+//   按“下一级工作量 / 第一级工作量”（= 2^已做级数）升序、同级按表序——等级齐头并进，新解锁的节点先补上来；只排所属阶段已到的
+//   （不预研：当前阶段的可重复节点永远做不完，下一阶段的排进来也轮不到）。有这样的节点时普通节点最多占 TECH_QUEUE_MAX − 1 格，
+//   至少留一格给它们，所以队列永远不空、研究量不空转，研究支出的“维持水平”与研发自动化时的“照常”不再因为树做完而触发。
 //
 // 【M4-I-b：阶段三】（设计 10.1 表的阶段三列 + D、K、L 的交接；阈值在 balance.ts 的「M4-I-b」小节。阶段一、二的规则一字不动。）
 // 阶段三的门槛是 10 TW 太空功率（R-19：月球质量过半在 SPS 路线上自然先到）。10 TW 约要 89 Mt 月面物料，月面产线靠自复制长
@@ -133,7 +137,7 @@ import {
   POLICY_TERAFAB_MODULE_BUDGET_DAYS, POLICY_TERAFAB_MODULE_STEP, TERAFAB_MAX_MODULES, TERAFAB_TESLA_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE,
   POLICY_RUSH_DROP_RATIO, POLICY_RUSH_RAISE_RATIO, POLICY_P2_ORBITAL_TARGET_MARGIN, POLICY_P2_BACKLOG_DAYS, POLICY_P2_BACKLOG_CLEAR_YEARS, POLICY_P2_PRODUCTION_HYSTERESIS,
   POLICY_TERAFAB_PLAN_YEARS, POLICY_P2_GROUND_DC_CHIP_UTIL,
-  LUNAR_BASE_SEED_POWER_W, LUNAR_DOSE_LOSS, LUNAR_DOUBLING_DAYS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS,
+  LUNAR_BASE_SEED_POWER_W, LUNAR_DOSE_LOSS, LUNAR_DRIVER_LOSS_SHARE, LUNAR_PHASE, LUNAR_PLANT_KG_PER_YEAR_PER_OPTIMUS,
   LUNAR_PLANT_W_PER_KG_PER_YEAR, LUNAR_SHELTER_M3_PER_W, LUNAR_SHELTER_SHIELD_MAX, LUNAR_VITAMIN_KG_PER_KG_YEAR, PROJECT_MIN_COST_USD,
   SPS_GEO_ECLIPSE_AVAILABILITY, POLICY_P3_AHEAD_DAYS, POLICY_P3_CARGO_MARGIN, POLICY_P3_CARGO_SHARE_MAX, POLICY_P3_CARGO_SHARE_STEP,
   POLICY_P3_MAX_CONCURRENT, POLICY_P3_OPTIMUS_MARGIN, POLICY_P3_OPTIMUS_SHARE_STEP, POLICY_P3_RECTENNA_LEAD_YEARS, POLICY_P3_RECTENNA_STEP_SHARE,
@@ -161,7 +165,7 @@ import type { GroupConstraint } from './ids';
 import { isMergerReview } from './companies';
 import { padCapAt, padFaaCap, padTurnaroundDays, starshipFleetFlightsPerYear, starshipFlightsPerYearCap } from './launch';
 import {
-  lunarAutonomy, lunarDriverPowerW, lunarDriverRatedKgPerYear, lunarNightNeedWhAt, lunarPlantsKgPerYear,
+  lunarAutonomy, lunarDoublingDays, lunarDriverPowerW, lunarDriverRatedKgPerYear, lunarNightNeedWhAt, lunarPlantsKgPerYear,
 } from './lunar';
 import {
   SHELL_IDS, busShareOf, currentSatTech, kitStructureKg, manifestKg, moonKitSpec, satSpec, shellCapacity, shellUtilization, specEffectiveW,
@@ -176,7 +180,7 @@ import { SPS_ETA_GRID, SPS_ETA_GROUND, SPS_ETA_SPACE, SPS_KIT_KG_PER_W, SPS_NEED
 import { createRng } from './rng';
 import type { ForecastQuestion } from './signals';
 import type { GameState } from './state';
-import { techEffect, techNode, techPreResearchable, techProjectLock, techUnlocked } from './tech';
+import { techEffect, techNode, techNodeBaseWork, techNodeWork, techPreResearchable, techProjectLock, techUnlocked } from './tech';
 import { horizonHours, initWorld, stepWorldInPlace, type MilestoneKey, type MilestoneRecord } from './world';
 import {
   DELEGATION_DOMAINS, MAX_AUTONOMY, auditCostUsd, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt, governanceBudgetForCapacity,
@@ -965,6 +969,8 @@ interface LunarPlan {
   shelterM3: number;
   driversKgPerYear: number;
   driversW: number;
+  /** 满可用率时的倍增天数（lunar.lunarDoublingDays：月面页显示的数；M4 修复 G8 的月面倍增迭代让它变小）。 */
+  doublingDays: number;
 }
 
 function lunarPlan(v: View): LunarPlan {
@@ -989,20 +995,21 @@ function lunarPlan(v: View): LunarPlan {
     shelterM3: L.shelter.volumeM3 + buildingSize(v, 'lunarShelterTunnel'),
     driversKgPerYear: lunarDriverRatedKgPerYear(s) + drivers * DRIVER_KG_PER_YEAR,
     driversW: lunarDriverPowerW(s) + drivers * DRIVER_W,
+    doublingDays: lunarDoublingDays(s),
   };
 }
 
-/** days 天后的产线产能，kg/年：已有 + 在建，从月面开始运转那天起按规划可用率倍增（自复制不快于 LUNAR_DOUBLING_DAYS，lunar.ts）。 */
+/** days 天后的产线产能，kg/年：已有 + 在建，从月面开始运转那天起按规划可用率倍增（自复制不快于 lunar.lunarDoublingDays）。 */
 function plantsAt(lp: LunarPlan, days: number): number {
   const grow = days - lp.startDays;
-  return grow > 0 ? lp.plantsKgPerYear * 2 ** ((lp.avail * grow) / LUNAR_DOUBLING_DAYS) : lp.plantsKgPerYear;
+  return grow > 0 ? lp.plantsKgPerYear * 2 ** ((lp.avail * grow) / lp.doublingDays) : lp.plantsKgPerYear;
 }
 
 /** 今后 days 天月面产出的物料，kg：产线（已有 + 在建）从月面开始运转那天起按规划可用率产出、倍增（plantsAt 的积分）。 */
 function moonOutputKg(lp: LunarPlan, days: number): number {
   const grow = days - lp.startDays;
   if (!(grow > 0) || !(lp.avail > 0)) return 0;
-  const T = LUNAR_DOUBLING_DAYS / lp.avail;
+  const T = lp.doublingDays / lp.avail;
   return ((lp.plantsKgPerYear * lp.avail) / DAYS_PER_YEAR) * (T / Math.LN2) * (2 ** (grow / T) - 1);
 }
 
@@ -1346,7 +1353,7 @@ function computeDesiredResearchQueue(v: View): string[] {
   for (let grew = true; grew;) {
     grew = false;
     for (const n of TECH_NODES) {
-      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > phase + 1 || have(n.id)) continue;
+      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > phase + 1 || have(n.id) || n.approach !== undefined) continue;
       if (n.prereqs.every((p) => have(p) || cand.has(p))) { cand.set(n.id, n); grew = true; }
     }
   }
@@ -1367,13 +1374,20 @@ function computeDesiredResearchQueue(v: View): string[] {
     if (prog !== null && cand.has(prog.id) && (prog.phase > phase) === next) place(prog);
     for (const x of ranked) if ((x.n.phase > phase) === next) place(x.n);
   }
-  const q = order.slice(0, TECH_QUEUE_MAX);
+  // G8：向物理极限收敛的可重复节点（所属阶段已到、能投研究量），按 2^已做级数 升序；有的话给它们至少留一格
+  const reps: TechNodeDef[] = [];
+  for (const n of TECH_NODES) if (n.approach !== undefined && n.phase <= phase && techPreResearchable(s, n)) reps.push(n);
+  const rank = (n: TechNodeDef): number => techNodeWork(s, n) / techNodeBaseWork(n);
+  reps.sort((a, b) => rank(a) - rank(b));   // 稳定排序：同级按表序
+  const cap = reps.length > 0 ? TECH_QUEUE_MAX - 1 : TECH_QUEUE_MAX;
+  const q = order.slice(0, cap);
   // 可重复节点的下一级（已完成、没到上限、所属阶段已到；G 包交接：原来做完第一级就被换出队列，留下半截进度）
   for (const n of TECH_NODES) {
-    if (!n.repeatable || !t.done.includes(n.id) || !techPreResearchable(s, n) || q.includes(n.id)) continue;
-    if (q.length < TECH_QUEUE_MAX) q.push(n.id);
+    if (!n.repeatable || n.approach !== undefined || !t.done.includes(n.id) || !techPreResearchable(s, n) || q.includes(n.id)) continue;
+    if (q.length < cap) q.push(n.id);
     else if ((t.progress[n.id] ?? 0) > 0) q[q.length - 1] = n.id;
   }
+  for (const n of reps) if (q.length < TECH_QUEUE_MAX) q.push(n.id);
   return q;
 }
 

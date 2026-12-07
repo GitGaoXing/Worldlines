@@ -11,7 +11,7 @@ import {
   previewOversightBudget, previewResearchSpend, previewResearchThrottle, selectAllViews, selectResearchTab, selectResearchThrottle,
   selectWorldTab, signalPanelInput,
 } from '../src/sim/selectors';
-import { recomputeTechEffects, researchLaborFromSpend, techEffect, techNode, techResearchSpeed } from '../src/sim/tech';
+import { recomputeTechEffects, researchLaborFromSpend, techEffect, techNode, techNodeBaseWork, techResearchSpeed } from '../src/sim/tech';
 import { domainSlots, oversightCapacity, oversightUsage } from '../src/sim/oversight';
 import { ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK } from '../src/data/balance';
 import { SIGNAL_KINDS, type SignalReading } from '../src/sim/signals';
@@ -98,7 +98,8 @@ describe('研究页签：科技树', () => {
       // 做不了的节点都给原因，能做的不给
       expect(n.reason === null).toBe(n.status === 'done' || n.status === 'researchable');
       const def = techNode(n.id)!;
-      expect(n.workPersonYears).toBe(def.workPersonYears);
+      // M4 修复 G8：研究承载的节点给乘过阶段倍数的第一级工作量（tech.techNodeBaseWork）
+      expect(n.workPersonYears).toBe(def.carrier.kind === 'research' ? techNodeBaseWork(def) : def.workPersonYears);
       expect(n.phase).toBe(def.phase);
     }
     // 锁定的节点就是节点表里锁定的那些；项目承载的节点不进队列

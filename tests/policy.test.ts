@@ -387,49 +387,52 @@ describe('M3 第二波：研究与监督', () => {
     expect(DOMAIN_POLICIES.autoResearch(d)).toEqual([{ type: 'setResearchQueue', queue: want }]);
   });
 
-  it('研究支出：当前与下一阶段的科技树都做完（排不出队列）以后降到维持水平，研发自动化也不加码；只做完当前阶段时不降；下一阶段开放新节点后恢复', () => {
+  // M4 修复 G8（研究空转 S14）：队列永远有向物理极限收敛的可重复节点，“排不出队列就降到维持水平”（POLICY_RESEARCH_IDLE_SHARE）不再触发。
+  // 原来这条测试断言当前与下一阶段的树都做完以后支出降到维持水平、进阶段二再恢复；改成断言不降、研发自动化以后照常加码。
+  it('研究支出：当前与下一阶段的科技树都做完以后，队列里还有可重复节点，支出不降到维持水平；研发自动化以后照常加码', () => {
     const s = afterMerger();
     const idle = GROK_RESEARCH_USD_PER_YEAR_START * POLICY_RESEARCH_IDLE_SHARE;
     const spendOf = (x: GameState): number | null => {
       const a = defaultPolicy(x).find((y) => y.type === 'setResearchSpend');
       return a && a.type === 'setResearchSpend' ? a.usdPerYear : null;
     };
-    // M4-I（调度方 R-8，采用预研）：只把阶段一的节点标成完成时，队列里还有阶段二的预研节点，支出不降（M3 时这里就降了）
-    for (const n of TECH_NODES) if (n.phase <= 1 && n.carrier.kind === 'research') s.tech.done.push(n.id);
+    const queueOfPolicy = (x: GameState): string[] => {
+      const a = defaultPolicy(x).find((y) => y.type === 'setResearchQueue');
+      return a && a.type === 'setResearchQueue' ? a.queue : x.tech.queue;
+    };
+    // M4-I（调度方 R-8，采用预研）：只把阶段一的普通节点标成完成时，队列里还有阶段二的预研节点，支出不降
+    for (const n of TECH_NODES) if (n.phase <= 1 && n.carrier.kind === 'research' && n.approach === undefined) s.tech.done.push(n.id);
     recomputeTechEffects(s);
-    const pre = defaultPolicy(s).find((a) => a.type === 'setResearchQueue');
-    expect(pre && pre.type === 'setResearchQueue' ? pre.queue : []).not.toHaveLength(0);
+    expect(queueOfPolicy(s)).not.toHaveLength(0);
     expect(spendOf(s)).toBeNull();
-    // 阶段二的节点也预研完（记在 preResearched：没到所属阶段，不生效）：队列排不出东西。阶段二的可重复节点在阶段一不能做下一级
-    for (const n of TECH_NODES) if (n.phase === 2 && n.carrier.kind === 'research') s.tech.preResearched.push(n.id);
-    expect(defaultPolicy(s).some((a) => a.type === 'setResearchQueue' && a.queue.length > 0)).toBe(false);
-    expect(spendOf(s)).toBe(idle);
+    // 阶段二的普通节点也预研完（记在 preResearched）：队列只剩阶段一解锁的三个可重复节点（芯片能效、太阳翼、Optimus 降本），支出照样不降
+    for (const n of TECH_NODES) if (n.phase === 2 && n.carrier.kind === 'research' && n.approach === undefined) s.tech.preResearched.push(n.id);
+    const q = queueOfPolicy(s);
+    expect([...q].sort()).toEqual(['chipEfficiencyIteration', 'optimusCostIteration', 'solarArrayIteration']);
+    expect(spendOf(s)).toBeNull();
+    expect(s.grok.researchUsdPerYear).not.toBe(idle);
     const ar = cloneState(s);
     ar.events.announced.push('ms:AR');
-    expect(spendOf(ar)).toBe(idle);
-    // 研发自动化的决策也不选“加大训练投入”（否则下一个询问日就被撤回）
-    expect(ask(ar, makeWorldMilestoneDecision(ar, 'AR'))).toBe('steady');
-    // 进入阶段二：阶段三的节点开放预研，支出回到开局水平（真进阶段时预研完的节点并进 done，这里只换阶段号，不影响判断）。
-    // M4-I：默认策略进阶段二的第一次询问只换卫星规格档、不跑日常操作（研究队列在日常操作里），先把规格档换好
-    const next = cloneState(s);
-    next.grok.researchUsdPerYear = idle;
-    next.phase.current = 2;
-    expect(applyAction(next, { type: 'setSatelliteSizeClass', sizeClass: POLICY_P2_SIZE_CLASS }).ok).toBe(true);
-    expect(defaultPolicy(next).some((a) => a.type === 'setResearchQueue' && a.queue.length > 0)).toBe(true);
-    expect(spendOf(next)).toBe(GROK_RESEARCH_USD_PER_YEAR_START);
+    expect(spendOf(ar)).toBe(GROK_RESEARCH_USD_PER_YEAR_START * WM_AR_SURGE_MULT);
   });
 
   it('M4-I 预研：阶段一的节点排在前面，后面接阶段二的（要先研究才能立项的 deepFoundation 打头），不排阶段三的；前置要么已完成要么排在前面；能被接受', () => {
     const s = afterMerger();
     const left = ['evals', 'redTeam', 'interpretability'];
-    for (const n of TECH_NODES) if (n.phase <= 1 && n.carrier.kind === 'research' && !left.includes(n.id)) s.tech.done.push(n.id);
+    for (const n of TECH_NODES) if (n.phase <= 1 && n.carrier.kind === 'research' && n.approach === undefined && !left.includes(n.id)) s.tech.done.push(n.id);
     recomputeTechEffects(s);
     const q = queueOf(s);
     expect(q.length).toBe(TECH_QUEUE_MAX);
     expect([...q.slice(0, left.length)].sort()).toEqual([...left].sort());
     const rest = q.slice(left.length).map((id) => TECH_NODES.find((x) => x.id === id)!);
-    expect(rest.every((n) => n.phase === 2)).toBe(true);
-    expect(rest[0].id).toBe('deepFoundation');
+    // M4 修复 G8：普通节点最多占 TECH_QUEUE_MAX − 1 格，队尾留给向物理极限收敛的可重复节点（阶段一解锁的三个，前置已完成）
+    const normal = rest.filter((n) => n.approach === undefined);
+    const reps = rest.filter((n) => n.approach !== undefined);
+    expect(reps.length).toBeGreaterThan(0);
+    expect(rest.slice(normal.length)).toEqual(reps);
+    expect(reps.every((n) => n.phase === 1)).toBe(true);
+    expect(normal.every((n) => n.phase === 2)).toBe(true);
+    expect(normal[0].id).toBe('deepFoundation');
     q.forEach((id, i) => {
       for (const p of TECH_NODES.find((x) => x.id === id)!.prereqs) expect(s.tech.done.includes(p) || q.slice(0, i).includes(p), `${id} 的前置 ${p}`).toBe(true);
     });
@@ -456,7 +459,11 @@ describe('M3 第二波：研究与监督', () => {
     }
     all.tech.levels[LCI] = 1;
     recomputeTechEffects(all);
-    expect(p2QueueOf(all)).toEqual([p3Left, LCI]);
+    // M4 修复 G8：发射降本迭代照 M4 的规则排在普通节点的队尾；再往后是向物理极限收敛的可重复节点（阶段二以内解锁的四个，按下一级工作量 / 基数升序）
+    const isApproach = (id: string): boolean => TECH_NODES.find((x) => x.id === id)!.approach !== undefined;
+    const qa = p2QueueOf(all);
+    expect(qa.filter((id) => !isApproach(id))).toEqual([p3Left, LCI]);
+    expect(qa.slice(2).every(isApproach)).toBe(true);
     const capped = cloneState(all);
     capped.tech.levels[LCI] = max;
     expect(p2QueueOf(capped)).not.toContain(LCI);
@@ -471,7 +478,9 @@ describe('M3 第二波：研究与监督', () => {
     full.tech.progress[LCI] = 100;
     const qf = p2QueueOf(full);
     expect(qf).toHaveLength(TECH_QUEUE_MAX);
-    expect(qf[TECH_QUEUE_MAX - 1]).toBe(LCI);
+    // G8：普通节点那一段的最后一格（最后一格留给向物理极限收敛的可重复节点）
+    expect(qf[TECH_QUEUE_MAX - 2]).toBe(LCI);
+    expect(isApproach(qf[TECH_QUEUE_MAX - 1])).toBe(true);
   });
 
   it('研究支出：平时维持开局水平；研发自动化宣布以后提到 WM_AR_SURGE_MULT 倍；现金少而钱紧时减半，钱不紧了再恢复', () => {

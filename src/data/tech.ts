@@ -24,8 +24,9 @@
 
 import type { EvidenceTier } from './priors';
 import {
-  FLEET_PHYS_SHARE_GAIN, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE, STARSHIP_MAX_FLIGHTS,
-  TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
+  DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, LUNAR_DOUBLING_DAYS, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE,
+  SAT_BUS_MASS_SHARE, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_GAP_CLOSE, TECH_REPEAT_GAP_CLOSE_LUNAR, TECH_REPEAT_GAP_CLOSE_SOLAR,
+  TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
 } from './balance';
 import { START } from './start2027';
 
@@ -74,6 +75,12 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - optimusRecallRate   Optimus 召回概率的倍数（越小越好；optimusReliability）。optimus（C，5.5 / 8.3）
  * - optimusLabor        每台工厂 Optimus 提供的人年数的倍数（factoryDuty；阶段一节点，读点处只在阶段 ≥ 2 生效）。optimus（C，8.3）
  * - cybercabLineCap     Cybercab 单线年产上限的倍数（cybercabMass；阶段一节点，读点处只在阶段 ≥ 2 生效）。companies / markets（C，8.3）
+ *
+ * M4 修复 G8 新增（只由可重复节点的 approach 给，见下）：
+ * - optimusUnitCost     Optimus 单位成本（Wright 律那条）的倍数（越小越好）。optimus.stepOptimus（上限随 Wright 成本变，读点每天算，
+ *                       缓存里只有“其余节点”的连乘，现在没有别的节点给它，恒为 1）
+ * - lunarDoubling       月面产线自复制倍增天数 LUNAR_DOUBLING_DAYS 的倍数（越小越好）。lunar.lunarDoublingDays
+ * 旧的第 6 版存档里没有这两个键：techEffect 缺键时按 1（没有节点完成时的值），下一次重算缓存时补上。
  */
 export const TECH_EFFECT_KEYS = [
   'padTurnaround', 'flightCost', 'launchFailure',
@@ -84,6 +91,8 @@ export const TECH_EFFECT_KEYS = [
   'satRadHardening', 'shellCapacity', 'kesslerRisk', 'cislunarMultiplier', 'teleopProductivity', 'lunarProductivity',
   'physSaleableShare', 'researcherCost', 'terafabRamp',
   'optimusLineCap', 'optimusRecallRate', 'optimusLabor', 'cybercabLineCap',
+  // M4 修复 G8
+  'optimusUnitCost', 'lunarDoubling',
 ] as const;
 export type TechEffectKey = (typeof TECH_EFFECT_KEYS)[number];
 
@@ -146,8 +155,42 @@ export interface TechNodeDef {
   unlocksProject?: readonly ProjectTemplateId[];
   /** 可重复的工程迭代节点（调度方 R-8 方案 D）：做完一级还能再做下一级，每级工作量按倍数上涨、效果固定（见文件头）。 */
   repeatable?: boolean;
-  /** 可重复节点的等级上限（由 START 的物理极限封住；repeatable 而不填 = 没有上限，现在的表里没有这种节点）。 */
+  /** 可重复节点的等级上限（由 START 的物理极限封住；repeatable 而不填 = 没有上限：M4 修复 G8 的 approach 节点）。 */
   maxLevel?: number;
+  /**
+   * （M4 修复 G8）可重复节点的渐近效果：不填 = M4 的“每级乘 effects 一次”（发射降本迭代）。填了的节点 effects 为空、没有 maxLevel，
+   * 每级把这个效果键离物理极限的剩余差距缩小 gapClose（sim/tech.repeatEffectMul），工作量 = workPersonYears × TECH_REPEAT_BASE_MULT_BY_PHASE[phase]
+   * × TECH_REPEAT_WORK_GROWTH^(已做级数)（sim/tech.techNodeWork）。
+   */
+  approach?: TechApproach;
+}
+
+/** （M4 修复 G8）可重复节点向物理极限收敛的写法。 */
+export interface TechApproach {
+  /** 这个节点改的效果键（倍数键）。 */
+  key: TechEffectKey;
+  /**
+   * 'linear'：总倍数_n = 极限 + (其余 − 极限) × (1 − f)^n（量的范围不到一个量级）；
+   * 'log'：总倍数_n = 其余 × (极限 / 其余)^(1 − (1 − f)^n)（量跨好几个量级，差距按量级算）。
+   * “其余”是这个键上其他已生效节点的连乘；节点自己那一项 = 总倍数 / 其余，永远不比 1 差（其余已经越过极限时就是 1）。
+   */
+  mode: 'linear' | 'log';
+  /** 越小越好（'lower'：成本、面密度、天数）还是越大越好（'higher'）。 */
+  better: 'lower' | 'higher';
+  /**
+   * 物理极限折成这个效果键上的总倍数（由 START 的锚点推出，写在表末）。null = 随状态变，读点每天给：
+   * 芯片能效（CMOS 上限 ÷ 当天世界的能效读数，chips.stepChips）、Optimus 单位成本（材料下限 ÷ 当天的 Wright 成本，optimus.stepOptimus）。
+   */
+  limitMul: number | null;
+  /** 每级缩小剩余差距的比例 f。 */
+  gapClose: number;
+  /** 界面用：效果倍数为 1 时这个量的值（同单位；limitMul = limitValue ÷ 它）。null = 随状态变（与 limitMul 同为 null，研究页按读点的式子现算）。 */
+  baseValue: number | null;
+  /** 界面用：量的名字、单位、极限值（同单位）与出处（一句中文）。 */
+  quantity: string;
+  unit: string;
+  limitValue: number;
+  limitSource: string;
 }
 
 // ============================================================================
@@ -322,6 +365,7 @@ const TABLE: readonly TechNodeDef[] = [
 // - 太阳翼比功率不超过 solarArrayDoe2035Target（200 W/kg）：AI1 起点约 169 W/kg（orbital.ai1Breakdown），柔性卷展太阳翼一个节点之后
 //   就约 223 W/kg，已经越过，不做；
 // - 散热板面密度不低于 radiatorArealDensityPotential（2 kg/m²）：热管板 5 kg/m² × 薄膜热管 × 超轻散热膜正好到 2 kg/m²，不做。
+// M4 修复 G8 另加五个向物理极限收敛的可重复节点（带 approach，见本节末），太阳翼与散热板改用比树走得更远的锚点（LISA-T 演示值、碳-碳热管推算值）。
 // ============================================================================
 
 /** 表里没锁定的节点给某个效果键的倍数连乘。 */
@@ -357,4 +401,71 @@ const REPEATABLE: readonly TechNodeDef[] = [
   },
 ];
 
-export const TECH_NODES: readonly TechNodeDef[] = [...TABLE, ...REPEATABLE];
+// ============================================================================
+// M4 修复 G8：每个子系统一个向物理极限收敛的可重复节点（研究空转 S14；设计 M5_DESIGN_B 4.2，调度方 QB-6、QB-7）。
+// 前置是各分支在解锁阶段的最后一个普通节点；工作量都按 TECH_WORK_PY.M 起算，再乘 TECH_REPEAT_BASE_MULT_BY_PHASE[解锁阶段]
+// （sim/tech.techNodeWork）。极限都来自 START（出处写在条目里），折成效果键上的总倍数的写法与上面的 FLIGHT_COST_FLOOR_MUL 同法：
+// - 芯片能效 ≤ CMOS 上限 = H100 × chipEfficiencyCmosHeadroom（arXiv 2312.08595：FP16 约 2.9×10¹⁴ FLOP/J ≈ H100 的 207 倍，复核过）。
+//   上限折成倍数要除以当天世界的能效读数（chips.flopsPerJ 的世界部分），所以 limitMul = null、由 chips.stepChips 每天给；不读世界线的 effMax。
+// - 太阳翼比功率 ≤ solarArrayLisaTDemonstrated（378.5 W/kg）÷ AI1 太阳翼的比功率（下面按 orbital.ai1Breakdown 同一组 START 数推出，
+//   tests 核对两边相等）。设计写的 250 W/kg（MegaFlex 预测）比树上已有的三个节点乘出来的约 294 W/kg 还低，用它这个节点就一点用都没有。
+// - Optimus 单位成本 ≥ optimusMaterialFloorUsd（约 1,000 美元，推算）÷ 当天的 Wright 成本：limitMul = null，由 optimus.stepOptimus 每天给。
+// - 散热板面密度 ≥ radiatorArealDensityCarbonCarbon（1.45 kg/m²）÷ 热管板基准 5 kg/m²（orbital.currentSatTech 的基准）。设计写的 2 kg/m²
+//   正好是薄膜热管 × 超轻散热膜做完后的值，差距从阶段二一开始就是 0。
+// - 月面倍增 ≥ selfReplicationTime（一年 = DAYS_PER_YEAR 天）÷ LUNAR_DOUBLING_DAYS（与 balance 的注释、tests/m4-lunar 的下限检查同一个锚点）。
+// 不做的（设计 4.2）：Grok 软件、Starlink 容量、发射台周转、在轨计算载荷 W/kg；不给隐藏的复制周期 T 做可重复节点（QB-7）。
+// ============================================================================
+
+/** AI1 太阳翼的比功率，W/kg：与 orbital.ai1Breakdown 同一组 START 数、同一条式子（数据表不能反过来导入模拟层，tests 核对两边逐位相等）。 */
+export function ai1PanelWPerKg(): number {
+  const X = START.spacex;
+  const massKg = X.ai1AvgComputePower.value / E.satelliteSpecificPowerStart.value;
+  const busKg = massKg * SAT_BUS_MASS_SHARE;
+  const radiatorKg = X.ai1RadiatorArea.value * E.radiatorArealDensityHeatPipe.value;
+  const computeKg = X.ai1AvgComputePower.value / E.computePayloadSpecificPower.value;
+  const rest = massKg - busKg;
+  const panelKg = rest - radiatorKg - computeKg;
+  return X.ai1SolarArrayPower.value / panelKg;
+}
+
+/** CMOS 能效上限，FLOP/J（START：H100 × chipEfficiencyCmosHeadroom）。 */
+export const CMOS_FLOPS_PER_J_MAX = E.chipEfficiencyH100.value * E.chipEfficiencyCmosHeadroom.value;
+
+function approachNodes(): TechNodeDef[] {
+  const pct = (f: number): number => Math.round(f * 100);
+  const g = TECH_REPEAT_WORK_GROWTH;
+  const solarLimit = E.solarArrayLisaTDemonstrated.value;
+  const radLimit = E.radiatorArealDensityCarbonCarbon.value;
+  const lunarLimitDays = E.selfReplicationTime.value * DAYS_PER_YEAR;
+  const optimusFloor = E.optimusMaterialFloorUsd.value;
+  const rep = (base: TechNodeDef, approach: TechApproach): TechNodeDef => ({ ...base, repeatable: true, approach });
+  return [
+    rep(node('chipEfficiencyIteration', 'terafab', '芯片能效迭代',
+      `可重复：每级把芯片能效离 CMOS 上限（H100 的 ${E.chipEfficiencyCmosHeadroom.value} 倍，约 ${CMOS_FLOPS_PER_J_MAX.toExponential(1)} FLOP/J，arXiv 2312.08595）的剩余差距（按量级算）缩小 ${pct(TECH_REPEAT_GAP_CLOSE)}%；世界的芯片越接近上限，这一项越小。下一级工作量 ×${g}（设定值）。`,
+      W.M, ['volumeProduction'], 'C', 1),
+    { key: 'chipEfficiency', mode: 'log', better: 'higher', limitMul: null, baseValue: null, gapClose: TECH_REPEAT_GAP_CLOSE,
+      quantity: '芯片能效', unit: 'FLOP/J', limitValue: CMOS_FLOPS_PER_J_MAX, limitSource: `CMOS 上限：H100 的约 ${E.chipEfficiencyCmosHeadroom.value} 倍（arXiv 2312.08595）` }),
+    rep(node('solarArrayIteration', 'energy', '太阳翼比功率迭代',
+      `可重复：每级把太阳翼比功率离 ${solarLimit} W/kg（NASA LISA-T 小卫星阵列的演示值，含结构）的剩余差距（按量级算）缩小 ${pct(TECH_REPEAT_GAP_CLOSE_SOLAR)}%。下一级工作量 ×${g}（设定值）。`,
+      W.M, ['rosaFlex'], 'C', 1),
+    { key: 'satPanelWPerKg', mode: 'log', better: 'higher', limitMul: solarLimit / ai1PanelWPerKg(), baseValue: ai1PanelWPerKg(), gapClose: TECH_REPEAT_GAP_CLOSE_SOLAR,
+      quantity: '太阳翼比功率', unit: 'W/kg', limitValue: solarLimit, limitSource: 'NASA LISA-T 阵列的演示值（2018）' }),
+    rep(node('optimusCostIteration', 'optimus', 'Optimus 降本迭代',
+      `可重复：每级把 Optimus 单位成本离材料与制造的下限（约 ${optimusFloor} 美元/台：整机约 60 kg × 每 kg 约 14–20 美元，推算）的剩余差距（按量级算）缩小 ${pct(TECH_REPEAT_GAP_CLOSE)}%；只作用在阶段二起超出开局产量要付的单位成本上。下一级工作量 ×${g}（设定值）。`,
+      W.M, ['factoryDuty'], 'C', 1),
+    { key: 'optimusUnitCost', mode: 'log', better: 'lower', limitMul: null, baseValue: null, gapClose: TECH_REPEAT_GAP_CLOSE,
+      quantity: 'Optimus 单位成本', unit: '美元/台', limitValue: optimusFloor, limitSource: '整机质量 × 量产机械每 kg 的制造成本（推算）' }),
+    rep(node('radiatorIteration', 'energy', '散热板减重迭代',
+      `可重复：每级把散热板面密度离 ${radLimit} kg/m²（NASA 1998 年由碳-碳复合材料热管原型推算）的剩余差距缩小 ${pct(TECH_REPEAT_GAP_CLOSE)}%。下一级工作量 ×${g}（设定值）。`,
+      W.M, ['filmRadiator'], 'C', 2),
+    { key: 'satRadiatorKgPerM2', mode: 'linear', better: 'lower', limitMul: radLimit / E.radiatorArealDensityHeatPipe.value, baseValue: E.radiatorArealDensityHeatPipe.value, gapClose: TECH_REPEAT_GAP_CLOSE,
+      quantity: '散热板面密度', unit: 'kg/m²', limitValue: radLimit, limitSource: 'NASA 碳-碳热管原型推算（1998）' }),
+    rep(node('lunarDoublingIteration', 'optimus', '月面倍增迭代',
+      `可重复：每级把月面产线自复制的倍增天数离 ${lunarLimitDays} 天（一年：NASA 1980 种子工厂的复制周期，也是光伏的能量回收期）的剩余差距缩小 ${pct(TECH_REPEAT_GAP_CLOSE_LUNAR)}%。下一级工作量 ×${g}（设定值）。`,
+      W.M, ['lunarOps'], 'C', 3),
+    { key: 'lunarDoubling', mode: 'linear', better: 'lower', limitMul: lunarLimitDays / LUNAR_DOUBLING_DAYS, baseValue: LUNAR_DOUBLING_DAYS, gapClose: TECH_REPEAT_GAP_CLOSE_LUNAR,
+      quantity: '月面倍增', unit: '天', limitValue: lunarLimitDays, limitSource: 'NASA 1980 种子工厂复制周期一年' }),
+  ];
+}
+
+export const TECH_NODES: readonly TechNodeDef[] = [...TABLE, ...REPEATABLE, ...approachNodes()];

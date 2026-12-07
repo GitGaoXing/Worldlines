@@ -29,7 +29,8 @@
 // - 停产整改（召回）期间：产线冻结、不爬坡，当天年产 0。
 // - 阶段二起，超出开局产量（START 2 万台/年，起点成本里已经有它）的部分每台要付单位成本（Wright 律）和 OPTIMUS_CHIP_W_PER_UNIT 的地面芯片；
 //   芯片或钱不够时只造得起的那部分（先看芯片够几成，再按这几成去要钱）。perYear = 当天实际年产。
-// - 单位成本 unitCostUsd = wrightCost(首台成本, (参照 + cumBuilt) / 参照, 学习率)（参照 = OPTIMUS_WRIGHT_REF_UNITS，开局时正好是首台成本）。
+// - 单位成本 unitCostUsd = wrightCost(首台成本, (参照 + cumBuilt) / 参照, 学习率)（参照 = OPTIMUS_WRIGHT_REF_UNITS，开局时正好是首台成本）
+//   × Optimus 降本迭代那一项（M4 修复 G8：tech.optimusCostRepeatMul，下限 = START 的材料与制造下限 ÷ 当天的 Wright 成本；0 级时为 1）。
 //
 // 【存量与部署】deployment 是四处的目标份额（setOptimusDeployment，之和为 1；默认全在自家工厂）。每天：新造的先进地面，
 // 按年龄环退役（ROBOT_LIFETIME = 10 年：第 Y 年里，Y − 10 年造的那批按天均匀退役，各处按比例扣），再把月面补到 总量 × 月面份额
@@ -74,7 +75,7 @@ import { marketCalibration } from './markets';
 import { wrightCost } from './physics';
 import { adjustCredibility, hiringBoost, projectDailyCostUsd } from './projects';
 import { chance, uniform } from './random';
-import { techEffect } from './tech';
+import { optimusCostRepeatMul, techEffect } from './tech';
 import type { ActionResult, OptimusAction } from './actions';
 import type { Project } from './projects';
 import type { Decision, DecisionDraft } from './events';
@@ -489,7 +490,8 @@ export function stepOptimus(s: GameState): void {
   const built = perYear / DAYS_PER_YEAR;
   const prevCum = o.cumBuilt;
   o.cumBuilt += built;
-  o.unitCostUsd = optimusUnitCostUsd(o.cumBuilt);
+  const wright = optimusUnitCostUsd(o.cumBuilt);
+  o.unitCostUsd = wright * techEffect(s, 'optimusUnitCost') * optimusCostRepeatMul(s, wright);
 
   // ---- 存量：新造的进地面，退役，部署
   o.stock.factory += built;

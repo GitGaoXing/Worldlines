@@ -1117,6 +1117,31 @@ const engineering = {
     source: 'https://www.pv-tech.org/itrpv-2026-solar-industry-maintains-historic-learning-curve-despite-market-turbulence/', verified: true,
     note: '打开过原文；上一版 24.9%。与 learningRatePv 的区间 0.20–0.27 一致',
   },
+  // ---- M4 修复 G8 可重复节点的物理极限（调研 2026-12-06；调度方 QB-7：设计里标“待核”的上下限进 START 之前先查出处）----
+  // CMOS 上限（chipEfficiencyCmosHeadroom）与月面倍增的下限（selfReplicationTime 一年）沿用上面已有的条目，核对结果见各节点的说明。
+  solarArrayLisaTDemonstrated: {
+    value: 378.5, unit: 'W/kg', label: '太阳翼阵列比功率：NASA LISA-T 演示值（小卫星阵列，含结构）', asOf: '2018',
+    source: 'https://soma.larc.nasa.gov/stp/tdmo/pdf_files/LISA-T_NASA_MSFC_0522p.pdf', verified: true,
+    note: '打开过原文（NASA STMD 2018 技术演示产业日幻灯片）：“已演示”一栏质量 378.5 W/kg，对照现有水平约 130 W/kg；功率 230.9 W（6U 级，现有约 80 W），'
+      + '收拢 461.8 kW/m³。幻灯片没写是哪件硬件、哪次试验。G8 太阳翼迭代用它作阶段一至三的阵列级上限：节点表已有的三个节点把 AI1 太阳翼'
+      + '（约 169 W/kg）乘到约 294 W/kg，已越过 solarArrayMegaFlexForecast 的 250（MegaFlex 的原始论文 AIAA 2016-1947 写的是“最高约 200 W/kg”）'
+      + '与 DOE 2035 目标 200，查到的阵列级数字里只有它比树走得更远。是演示值，不是物理极限；薄膜的物理极限（效率 × 太阳常数 ÷ 面密度）留给阶段五',
+  },
+  radiatorArealDensityCarbonCarbon: {
+    value: 1.45, unit: 'kg/m2', label: '散热板面密度：碳-碳复合材料热管散热板（由原型推算）', asOf: '1998-10',
+    source: 'https://ntrs.nasa.gov/citations/19980236936', range: [1.45, 2], verified: true,
+    note: 'Juhasz，NASA/TP-1998-207427（NASA Lewis）。打开过原文摘要页：由实测的碳-碳热管原型的几何与传热性能推算出 1.45 kg/m²，不是整板实测。'
+      + 'G8 散热板迭代用它作下限：节点表已有的两个节点把 5 kg/m² 的热管板压到 radiatorArealDensityPotential 的 2 kg/m²（NASA 1987，原文核对过），'
+      + '再往下只有这个推算值有出处。区间上沿取 1987 年的潜力值 2；NASA Glenn 2008 年的碳-碳散热板目标 2、优化设计估计 2.2 kg/m²（ntrs 20080048181，摘要）',
+  },
+  optimusMaterialFloorUsd: {
+    value: 1000, unit: 'USD', label: 'Optimus 单位成本的材料与制造下限（推算）', asOf: '2025-01',
+    source: 'https://electrek.co/2023/12/13/tesla-unveils-optimus-gen-2-next-generation-humanoid-robot/; https://ir.tesla.com/_flysystem/s3/sec/000162828025002993/tsla-20250129-gen.pdf',
+    range: [780, 1260], verified: false,
+    note: '推算值：整机质量 × 高产量复杂机械每 kg 的制造成本。质量：第一代约 73 kg（2022 AI Day），第二代 Tesla 称轻 10 kg（约 63 kg；第三方规格页写 56–57 kg，'
+      + 'Tesla 没有公布），都是二手。每 kg 成本：Tesla 2024 年三、四季度每车成本约 3.5 万美元（季度更新，二手摘要）÷ 整备质量约 1.8–2 吨 ≈ 17–19 美元/kg，'
+      + '去掉电池约 14 美元/kg；整备质量没有核对。56–63 kg × 14–20 美元/kg ≈ 780–1,260 美元。人形机器人每 kg 的精密执行器更多，现实成本多半更高：这是渐近的下限，不是预测',
+  },
   // ---- M4-L 太阳能发电卫星（SPS）：DOE/NASA 1978 年参考系统（DOE/ER-0023，1978-10；调研 2026-12-06）----
   // 打开的是 NSS 的扫描件镜像（NTRS 的 PDF 太大，抓不下来），数字读自扫描件的 OCR 文字层；OCR 读错的数（一张图里的“0.05”“83.0%”）
   // 用另一张图和连乘核对过，写在 note。参考系统有硅（聚光比 1）和砷化镓铝（聚光比 2）两个方案，这里取硅方案，另一个写在 real / note。

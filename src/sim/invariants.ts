@@ -46,7 +46,7 @@ import { depotKitsKg, kitMaterialNeed, manifestKg, shellCapacity, SHELL_IDS, spe
 import { techEffect } from './tech';
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
-import { checkLunarInvariants, LUNAR_PLANT_DAILY_GROWTH_MAX } from './lunar';
+import { checkLunarInvariants, lunarPlantDailyGrowthMax } from './lunar';
 import { checkSpsInvariants, spsMassSplitKg, SPS_ETA_GRID } from './sps';
 import { companyFlowsPerYear, makeCompanyFlows } from './companies';
 import type { GameState } from './state';
@@ -352,7 +352,7 @@ export function checkInvariants(s: GameState): void {
     if (!near(addSum, s.lunar.today.plantsAddedKgPerYear)) {
       throw new InvariantError(`I-6：当天完工的月壤产线按项目数是 ${addSum} kg/年，月面记下的是 ${s.lunar.today.plantsAddedKgPerYear} kg/年`);
     }
-    const upP = LUNAR_PLANT_DAILY_GROWTH_MAX;
+    const upP = lunarPlantDailyGrowthMax(s);   // M4 修复 G8：月面倍增迭代让倍增变快，上限跟着当天的倍增天数
     if (over(td.panelKgPerYear, (ya.panelKgPerYear + a.panel) * upP) || over(td.radiatorKgPerYear, (ya.radiatorKgPerYear + a.radiator) * upP)
       || over(td.structureKgPerYear, (ya.structureKgPerYear + a.structure) * upP)) {
       throw new InvariantError(`I-6：月壤产线一天从 ${ya.panelKgPerYear} / ${ya.radiatorKgPerYear} / ${ya.structureKgPerYear} 涨到 `

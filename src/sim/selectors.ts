@@ -75,8 +75,15 @@ import {
 } from '../data/balance';
 
 // M3 第二波：研究页签、世界页签（只在这里追加；已在上面引入的名字不再重复引入）
-import { researchLaborFromSpend, techLevel, techNodeWork, techPreResearchable, techResearchable, techResearchSpeed } from './tech';
+import {
+  repeatEffectMul, repeatGapClosedShare, researchLaborFromSpend, techEffectOthers, techLevel, techNodeBaseWork, techNodeWork, techPreResearchable,
+  techResearchable, techResearchSpeed,
+} from './tech';
 import { TECH_BRANCHES, TECH_BRANCH_LABELS, TECH_NODES, type TechBranch, type TechFlag, type TechNodeDef } from '../data/tech';
+// M4 修复 G8：研究页的“向物理极限”一节（芯片能效的上限按当天世界的能效读数、Optimus 的下限按当天的 Wright 成本折成倍数）
+import { worldChipFlopsPerJ } from './chips';
+import { optimusUnitCostUsd } from './optimus';
+import { effectiveResearchMultiplier } from './research';
 import { CATS, STEPS_PER_YEAR, T0, type EvidenceTier } from '../data/priors';
 import type { PublicWorldEvent } from '../forecast/signalPanel';
 import { computeGapOOM, releasedBehindOOM, softwareGapOOM } from './research';
@@ -1940,7 +1947,7 @@ export interface TechNodeView {
   status: TechNodeStatus;
   /** blocked / locked / project 时为什么做不了（一句中文）；done、researchable 为 null。 */
   reason: string | null;
-  /** 工作量与已完成的部分，人年（由项目承载的节点为 0）。 */
+  /** 工作量与已完成的部分，人年（由项目承载的节点为 0）。G8 起是乘过阶段倍数的第一级工作量（tech.techNodeBaseWork），不是节点表的档位值。 */
   workPersonYears: number;
   progressPersonYears: number;
   prereqs: TechPrereqView[];
@@ -1961,6 +1968,8 @@ export interface TechNodeView {
   level: number;
   maxLevel: number | null;
   nextLevelWorkPersonYears: number | null;
+  /** （G8）可重复节点（含没有等级上限、向物理极限收敛的那几个）。 */
+  repeatable: boolean;
 }
 
 export interface TechBranchView {
@@ -2013,6 +2022,50 @@ export interface GrokPositionView {
   trainComputeMultiple: number;
 }
 
+/**
+ * （G8）向物理极限收敛的可重复节点，研究页一行一个（data/tech.ts 表末带 approach 的五个；发射降本迭代照 M4 留在科技树里）。
+ * 现值、下一级与极限都按读点的式子现算（芯片能效 = 当天世界的能效读数 × 科技倍数，Optimus = 当天的 Wright 成本 × 科技倍数，
+ * 其余 = 起点值 × 科技倍数），只用玩家自己的量、公开读数和 START 常数。
+ */
+export interface RepeatableRowView {
+  id: string;
+  label: string;
+  branchLabel: string;
+  /** 量的名字与单位（'FLOP/J'、'W/kg'、'美元/台'、'kg/m²'、'天'）；越小越好还是越大越好。 */
+  quantity: string;
+  unit: string;
+  better: 'lower' | 'higher';
+  /** 现值（现在的等级）、再做一级之后的值（其他条件不变）、物理极限，同一单位；极限的出处（一句中文）。 */
+  current: number;
+  next: number;
+  limit: number;
+  limitSource: string;
+  /** 做完的级数（没开始为 0）；离极限的差距这个节点已经走完的比例（0–1，= 1 − (1 − f)^级数）；每级缩小剩余差距的比例 f。 */
+  level: number;
+  gapClosedShare: number;
+  gapClose: number;
+  /** 别的进步（世界的芯片、其他节点）已经到了或越过极限：这个节点现在不起作用。 */
+  atLimit: boolean;
+  /** 下一级还剩的工作量，人年；按现在的研究速度单独做约几天（速度为 0 时为 null）。 */
+  remainingPersonYears: number;
+  days: number | null;
+  /** 在研究队列里的位置（0 起）；不在队列为 null。 */
+  queueIndex: number | null;
+  /** 现在还不能投研究量的原因（阶段不够、前置没完成）；能投为 null。 */
+  reason: string | null;
+}
+
+/** （G8）自动研究的一个档位：研究速度相对不委托的倍数，按这个速度做下一级最便宜的可重复节点约几天（没有能做的为 null）。 */
+export interface AutoResearchTierView {
+  autonomy: number;
+  /** 相对不委托（0 档）的研究速度倍数（与监督面板的“研究 ×”同一个数）。 */
+  boost: number;
+  speedPerYear: number;
+  daysPerLevel: number | null;
+  /** 现在委托的就是这一档。 */
+  current: boolean;
+}
+
 export interface ResearchTabView {
   day: number;
   phase: number;
@@ -2042,6 +2095,18 @@ export interface ResearchTabView {
   /** 自动研究限速（0–1；1 = 不限速）。只作用于委托出去的自动研究，见 ResearchThrottleView。 */
   throttle: number;
   grok: GrokPositionView;
+  /** （G8）向物理极限收敛的可重复节点，一行一个。 */
+  repeatables: RepeatableRowView[];
+  /** （G8）顶部的时间：现在能做的可重复节点里下一级还剩的工作量最少的那个，和按现在的研究速度约几天（速度为 0 时 days 为 null）；没有能做的为 null。 */
+  nextLevel: { id: string; label: string; days: number | null } | null;
+  /** （G8）当前阶段的树上还剩几个节点（研究承载、没锁定、没做完，不含可重复节点）、还剩的工作量（人年）、按现在的研究速度约几天。 */
+  treeLeftNodes: number;
+  treeLeftPersonYears: number;
+  treeLeftDays: number | null;
+  /** （G8）自动研究各档（0 到最高档）；没研究出“自动研究”时为空。 */
+  autoResearchTiers: AutoResearchTierView[];
+  /** （G8，“详细”里）每名研发人员折合几名人类研究员：研究速度 ÷ 研发人力（研发人力为 0 时为 null）。界面上已有的两个数之比，不加新信息。 */
+  perResearcherMultiple: number | null;
 }
 
 /** 当前这一级还剩的工作量，人年（可重复节点按下一级的工作量 tech.techNodeWork）。 */
@@ -2078,8 +2143,11 @@ function researchLaborNow(s: GameState): number {
   return researchLaborFromSpend(s.day > 0 ? s.grok.researchFundedPerYear : s.grok.researchUsdPerYear, s);
 }
 
-/** 排队模拟：各队列节点开工前要先做完的工作量（人年），和第一个开工的节点。可重复节点排到时按做到上限算（它留在队列里）。 */
-function queueSchedule(s: GameState): { ahead: Map<string, number | null>; firstId: string | null } {
+/**
+ * 排队模拟：各队列节点开工前要先做完的工作量（人年），和第一个开工的节点。可重复节点排到时按做到上限算（它留在队列里）。
+ * G8：没有等级上限的可重复节点排到以后会一直做下去，排在它后面的节点都排不上（endlessId 记下它；默认策略每天重排，手动排的要自己挪）。
+ */
+function queueSchedule(s: GameState): { ahead: Map<string, number | null>; firstId: string | null; endlessId: string | null } {
   const t = s.tech;
   const ahead = new Map<string, number | null>();
   for (const id of t.queue) ahead.set(id, null);
@@ -2088,7 +2156,8 @@ function queueSchedule(s: GameState): { ahead: Map<string, number | null>; first
   const left = t.queue.slice();
   let work = 0;
   let firstId: string | null = null;
-  for (let guard = 0; guard < t.queue.length; guard++) {
+  let endlessId: string | null = null;
+  for (let guard = 0; guard < t.queue.length && endlessId === null; guard++) {
     const i = left.findIndex((id) => {
       const n = TECH_BY_ID.get(id);
       return n !== undefined && researchableGiven(s, n, finished, scheduled);
@@ -2101,17 +2170,25 @@ function queueSchedule(s: GameState): { ahead: Map<string, number | null>; first
     finished.add(n.id);
     scheduled.add(n.id);
     left.splice(i, 1);
+    if (n.repeatable && n.maxLevel === undefined) endlessId = n.id;
   }
-  return { ahead, firstId };
+  return { ahead, firstId, endlessId };
 }
 
 /**
  * 队列里排不上的节点为什么排不上。ahead 是排队模拟的结果（queueSchedule）：在队列里、而且排得上的前置不算原因
  * （它会先做完）；在队列里却也排不上的前置才写“前置还排不上”。下一阶段的节点可以预研，阶段不算原因（M4-G）。
  */
-function queueWaitReason(s: GameState, n: TechNodeDef, ahead: ReadonlyMap<string, number | null>): string {
+function queueWaitReason(s: GameState, n: TechNodeDef, ahead: ReadonlyMap<string, number | null>, endlessId: string | null): string {
   const t = s.tech;
   const parts: string[] = [];
+  if (endlessId !== null && n.prereqs.every((p) => t.done.includes(p) || t.preResearched.includes(p) || t.queue.includes(p))
+    && n.phase <= s.phase.current + 1) {
+    const e = techLabel(endlessId);
+    return t.queue.indexOf(n.id) > t.queue.indexOf(endlessId)
+      ? `排在没有等级上限的「${e}」后面：它会一直一级一级做下去，要先做这一项就把它上移`
+      : `前置排在没有等级上限的「${e}」后面：把前置挪到它前面`;
+  }
   if (n.phase > s.phase.current + 1) parts.push(`要到${phaseName(n.phase)}`);
   const missing = n.prereqs.filter((p) => !t.done.includes(p) && !t.preResearched.includes(p));
   const notQueued = missing.filter((p) => !t.queue.includes(p));
@@ -2207,13 +2284,14 @@ function techNodeView(s: GameState, n: TechNodeDef): TechNodeView {
     id: n.id, branch: n.branch, label: n.label, detail: n.detail, evidence: n.evidence, phase: n.phase,
     status: wait === null ? (done ? 'done' : 'researchable') : wait.status,
     reason: wait === null ? null : wait.reason,
-    workPersonYears: n.workPersonYears,
-    progressPersonYears: (done && !more) || pre ? n.workPersonYears : (t.progress[n.id] ?? 0),
+    workPersonYears: techNodeBaseWork(n),
+    progressPersonYears: (done && !more) || pre ? techNodeBaseWork(n) : (t.progress[n.id] ?? 0),
     prereqs: n.prereqs.map((p) => ({ id: p, label: techLabel(p), done: t.done.includes(p) })),
     unlocks: n.unlocks, queueIndex: qi >= 0 ? qi : null, queueAdds, queueBlocked, doneDay: t.doneDay[n.id] ?? null,
     preResearchable: n.phase > s.phase.current && techPreResearchable(s, n), preResearched: pre,
     level, maxLevel: n.repeatable && n.maxLevel !== undefined ? n.maxLevel : null,
     nextLevelWorkPersonYears: more ? techNodeWork(s, n) : null,
+    repeatable: n.repeatable === true,
   };
 }
 
@@ -2227,9 +2305,64 @@ function grokPosition(s: GameState): GrokPositionView {
   };
 }
 
+/** 工作量按某个研究速度要几天（速度不是正数时为 null）。 */
+function workDays(work: number, speedPerYear: number): number | null {
+  return speedPerYear > 0 ? (work / speedPerYear) * DAYS_PER_YEAR : null;
+}
+
+/**
+ * 带 approach 的可重复节点：效果倍数为 1 时的基准值（单位见 approach.unit）、“其余”（这个键上别的已生效节点的连乘）、极限折成的倍数。
+ * 静态极限的取节点表的 baseValue / limitMul 与 tech.techEffectOthers；随状态变的与读点同式：芯片能效 = 当天世界的能效读数（chips.worldChipFlopsPerJ），
+ * Optimus = 当天的 Wright 成本（optimus.optimusUnitCostUsd），“其余”就是缓存里的这个键（这两项不进缓存）。
+ */
+function approachBasis(s: GameState, n: TechNodeDef): { base: number; others: number; limitMul: number } {
+  const a = n.approach!;
+  if (a.limitMul !== null && a.baseValue !== null) return { base: a.baseValue, others: techEffectOthers(s, a.key), limitMul: a.limitMul };
+  const base = a.key === 'chipEfficiency' ? worldChipFlopsPerJ(s) : optimusUnitCostUsd(s.optimus.cumBuilt);
+  return { base, others: techEffect(s, a.key), limitMul: base > 0 ? a.limitValue / base : 1 };
+}
+
+/** 可重复节点现在不能投研究量的原因；能投为 null（与 tech.techPreResearchable 同一条规则）。 */
+function repeatableWaitReason(s: GameState, n: TechNodeDef): string | null {
+  if (techPreResearchable(s, n)) return null;
+  if (n.phase > s.phase.current + 1) return `要到${phaseName(n.phase)}才能研究（${phaseName(n.phase - 1)}起可以预研第一级）`;
+  if (s.tech.preResearched.includes(n.id)) return `第一级已预研，到${phaseName(n.phase)}生效后才能做下一级`;
+  const missing = n.prereqs.filter((p) => !s.tech.done.includes(p) && !s.tech.preResearched.includes(p)).map(techLabel);
+  return missing.length > 0 ? `前置没完成：${missing.join('、')}` : '现在研究不了';
+}
+
+function repeatableRow(s: GameState, n: TechNodeDef, speedPerYear: number): RepeatableRowView {
+  const a = n.approach!;
+  const level = s.tech.done.includes(n.id) ? techLevel(s, n) : 0;   // 预研完成、还没生效的第一级不算
+  const { base, others, limitMul } = approachBasis(s, n);
+  const now = base * others * repeatEffectMul(n, level, others, limitMul);
+  const next = base * others * repeatEffectMul(n, level + 1, others, limitMul);
+  const left = remainingWork(s, n);
+  const qi = s.tech.queue.indexOf(n.id);
+  return {
+    id: n.id, label: n.label, branchLabel: TECH_BRANCH_LABELS[n.branch], quantity: a.quantity, unit: a.unit, better: a.better,
+    current: now, next, limit: a.limitValue, limitSource: a.limitSource,
+    level, gapClosedShare: repeatGapClosedShare(n, level), gapClose: a.gapClose,
+    atLimit: a.better === 'lower' ? !(limitMul < others) : !(limitMul > others),
+    remainingPersonYears: left, days: workDays(left, speedPerYear), queueIndex: qi >= 0 ? qi : null, reason: repeatableWaitReason(s, n),
+  };
+}
+
+/** 自动研究各档：研究速度 = 现在的速度 × 这一档的放大倍数 ÷ 现在用的放大倍数（research.autoResearchMultiplier，与 techResearchSpeed 同式）。 */
+function autoResearchTiers(s: GameState, speedPerYear: number, nextLevelWork: number | null): AutoResearchTierView[] {
+  if (!techUnlocked(s, 'autoResearch')) return [];
+  const m = researchAmplification(s), th = s.oversight.researchThrottle, cur = s.oversight.delegations.autoResearch.autonomy;
+  const now = effectiveResearchMultiplier(s), none = autoResearchMultiplier(m, 0, th);
+  return AUTONOMY_LEVELS.map((a) => {
+    const ma = autoResearchMultiplier(m, a, th);
+    const v = now > 0 ? speedPerYear * (ma / now) : 0;
+    return { autonomy: a, boost: none > 0 ? ma / none : 1, speedPerYear: v, daysPerLevel: nextLevelWork === null ? null : workDays(nextLevelWork, v), current: a === cur };
+  });
+}
+
 export function selectResearchTab(s: GameState): ResearchTabView {
   const t = s.tech, g = s.grok;
-  const { ahead, firstId } = queueSchedule(s);
+  const { ahead, firstId, endlessId } = queueSchedule(s);
   const queue: ResearchQueueItemView[] = [];
   for (const id of t.queue) {
     const n = TECH_BY_ID.get(id);
@@ -2238,7 +2371,7 @@ export function selectResearchTab(s: GameState): ResearchTabView {
     queue.push({
       id, label: n.label, branchLabel: TECH_BRANCH_LABELS[n.branch], workPersonYears: techNodeWork(s, n),
       progressPersonYears: t.progress[id] ?? 0, remainingPersonYears: remainingWork(s, n), workAheadPersonYears: w,
-      active: id === firstId, blockedReason: w === null ? queueWaitReason(s, n, ahead) : null,
+      active: id === firstId, blockedReason: w === null ? queueWaitReason(s, n, ahead, endlessId) : null,
       preResearch: n.phase > s.phase.current,
     });
   }
@@ -2253,17 +2386,33 @@ export function selectResearchTab(s: GameState): ResearchTabView {
   const funded = s.day > 0 ? g.researchFundedPerYear : 0;
   const doneSet = new Set(t.done);
   const phaseTreeDone = TECH_NODES.every((n) => n.locked || n.carrier.kind !== 'research' || n.phase > s.phase.current || doneSet.has(n.id));
+  const labor = researchLaborNow(s), speed = techResearchSpeed(s, labor);
+  // G8：向物理极限收敛的可重复节点；顶部的“下一级约几天”取现在能做的里还剩工作量最少的那个
+  const repeatables = TECH_NODES.filter((n) => n.approach !== undefined).map((n) => repeatableRow(s, n, speed));
+  let cheapest: RepeatableRowView | null = null;
+  for (const r of repeatables) if (r.reason === null && (cheapest === null || r.remainingPersonYears < cheapest.remainingPersonYears)) cheapest = r;
+  let treeLeftNodes = 0, treeLeftPersonYears = 0;
+  for (const n of TECH_NODES) {
+    if (n.locked || n.repeatable || n.carrier.kind !== 'research' || n.phase > s.phase.current || doneSet.has(n.id)) continue;
+    treeLeftNodes++;
+    treeLeftPersonYears += remainingWork(s, n);
+  }
   return {
     day: s.day, phase: s.phase.current, branches, queue, queueIds: t.queue.slice(), queueMax: TECH_QUEUE_MAX, queueIdle: firstId === null,
     phaseTreeDone,
     spendTargetUsdPerYear: g.researchUsdPerYear, spendFundedUsdPerYear: funded, spendStartUsdPerYear: GROK_RESEARCH_USD_PER_YEAR_START,
     underfunded: s.day > 0 && g.researchUsdPerYear > 0 && funded < g.researchUsdPerYear * RESEARCH_UNDERFUNDED_RATIO,
-    laborPersonYearsPerYear: researchLaborNow(s), speedPerYear: techResearchSpeed(s, researchLaborNow(s)),
+    laborPersonYearsPerYear: labor, speedPerYear: speed,
     speedAtTargetPerYear: techResearchSpeed(s, researchLaborFromSpend(g.researchUsdPerYear, s)),
     regulatoryFactor: regulatorySlowdownFactor(s),
     autoResearchUnlocked: techUnlocked(s, 'autoResearch'), autoResearchDelegated: s.oversight.delegations.autoResearch.autonomy > 0,
     pastResearchAutomation: pastResearchAutomation(s),
     throttle: s.oversight.researchThrottle, grok: grokPosition(s),
+    repeatables,
+    nextLevel: cheapest === null ? null : { id: cheapest.id, label: cheapest.label, days: cheapest.days },
+    treeLeftNodes, treeLeftPersonYears, treeLeftDays: workDays(treeLeftPersonYears, speed),
+    autoResearchTiers: autoResearchTiers(s, speed, cheapest === null ? null : cheapest.remainingPersonYears),
+    perResearcherMultiple: labor > 0 ? speed / labor : null,
   };
 }
 

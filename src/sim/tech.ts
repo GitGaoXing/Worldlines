@@ -42,11 +42,22 @@
 //   第 k 级的工作量 = workPersonYears × TECH_REPEAT_WORK_GROWTH^(k−1)（techNodeWork）。预研只能做第一级。
 // - unlocksProject：techProjectLock 给出立项前要先完成（并已生效）的节点，projects.handleProjectAction 的 startProject 校验它。
 // - 研究人力单价读 techEffect('researcherCost')（researchLaborFromSpend 的第二个参数；起点归一用的 L0 不变）。
+//
+// 【M4 修复 G8：研究空转（S14；设计 M5_DESIGN_B 第 4 节，调度方 QB-6、QB-7）】
+// - 普通研究节点的工作量乘 TECH_PHASE_WORK_MULT[所属阶段]（techNodeWork；节点表的 workPersonYears 仍是档位值）。
+// - 带 approach 的可重复节点（data/tech.ts 表末五个）：没有等级上限；第 k 级工作量 = workPersonYears × TECH_REPEAT_BASE_MULT_BY_PHASE[解锁阶段]
+//   × TECH_REPEAT_WORK_GROWTH^(k−1)；效果不是“每级乘一次”，而是每级把效果键离物理极限的剩余差距缩小 f（repeatEffectMul，纯函数）。
+//   极限是静态倍数的（太阳翼、散热板、月面倍增）在 techCacheFor 里算进缓存（“其余”= 这个键上别的已生效节点的连乘）；极限随状态变的
+//   （芯片能效、Optimus 单位成本）不进缓存，读点每天乘 chipEfficiencyRepeatMul / optimusCostRepeatMul。发射降本迭代保持 M4 语义。
+// - techEffect 缺键时按 1：旧的第 6 版存档里没有 G8 新加的两个效果键（optimusUnitCost、lunarDoubling），读进来不升版本，下一次重算缓存时补上。
 
-import { DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, TECH_QUEUE_MAX, TECH_REPEAT_WORK_GROWTH, type ProjectTemplateId } from '../data/balance';
+import {
+  DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, TECH_PHASE_WORK_MULT, TECH_QUEUE_MAX, TECH_REPEAT_BASE_MULT_BY_PHASE, TECH_REPEAT_WORK_GROWTH,
+  type ProjectTemplateId,
+} from '../data/balance';
 import { START } from '../data/start2027';
 import {
-  TECH_BONUS_KEYS, TECH_BRANCH_LABELS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES,
+  CMOS_FLOPS_PER_J_MAX, TECH_BONUS_KEYS, TECH_BRANCH_LABELS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES,
   type TechBonusKey, type TechEffectKey, type TechFlag, type TechNodeDef,
 } from '../data/tech';
 import type { ActionResult, TechAction } from './actions';
@@ -112,9 +123,9 @@ export function initTech(_ctx: InitContext): TechState {
 // 纯查询（别的模块只用这三个读科技）
 // ============================================================================
 
-/** 效果键的当前倍数（默认 1）。 */
+/** 效果键的当前倍数（默认 1；旧的第 6 版存档缺 G8 新加的键时也按 1，见文件头）。 */
 export function techEffect(s: GameState, key: TechEffectKey): number {
-  return s.tech.effects[key];
+  return s.tech.effects[key] ?? 1;
 }
 
 /** 加成键的当前加量（默认 0）。 */
@@ -156,12 +167,84 @@ export function techLevel(s: GameState, n: TechNodeDef): number {
   return t.done.includes(n.id) || t.preResearched.includes(n.id) ? 1 : 0;
 }
 
-/** 下一级（不可重复的节点就是它本身）的工作量，人年：可重复节点每做完一级乘 TECH_REPEAT_WORK_GROWTH。 */
+/**
+ * 第一级（不可重复的节点就是它本身）的工作量，人年（G8）：普通节点 = workPersonYears × TECH_PHASE_WORK_MULT[所属阶段]；
+ * 带 approach 的可重复节点 = workPersonYears × TECH_REPEAT_BASE_MULT_BY_PHASE[解锁阶段]；发射降本迭代（M4）= workPersonYears。
+ */
+export function techNodeBaseWork(n: TechNodeDef): number {
+  if (!n.repeatable) return n.workPersonYears * (TECH_PHASE_WORK_MULT[n.phase] ?? 1);
+  return n.approach === undefined ? n.workPersonYears : n.workPersonYears * (TECH_REPEAT_BASE_MULT_BY_PHASE[n.phase] ?? 1);
+}
+
+/** 下一级（不可重复的节点就是它本身）的工作量，人年：第一级见 techNodeBaseWork，可重复节点每做完一级乘 TECH_REPEAT_WORK_GROWTH。 */
 export function techNodeWork(s: GameState, n: TechNodeDef): number {
-  if (!n.repeatable) return n.workPersonYears;
-  let w = n.workPersonYears;
+  let w = techNodeBaseWork(n);
+  if (!n.repeatable) return w;
   for (let k = techLevel(s, n); k > 0; k--) w *= TECH_REPEAT_WORK_GROWTH;
   return w;
+}
+
+/**
+ * （G8）可重复节点做完 level 级时，它自己给效果键乘的那一项（纯函数；设计 4.2 的两种写法）。others = 这个键上其他已生效节点的连乘，
+ * limitMul = 物理极限折成的总倍数。剩余差距的比例 keep = (1 − f)^level：
+ *   'linear'：总倍数 = 极限 + (其余 − 极限) × keep；'log'：总倍数 = 其余 × (极限 / 其余)^(1 − keep)。返回 总倍数 / 其余。
+ * level = 0、没有 approach、其余已经到了或越过极限（越大越好的键 limitMul ≤ others，越小越好的 ≥ others）时返回 1——这一项永远不比 1 差，
+ * 新的普通节点让“其余”越过极限时总倍数也不会倒退。随 level 单调地向极限逼近，level → ∞ 时总倍数 → 极限，不越过。
+ */
+export function repeatEffectMul(n: TechNodeDef, level: number, others: number, limitMul: number): number {
+  const a = n.approach;
+  if (a === undefined || !(level > 0) || !(others > 0) || !(limitMul > 0)) return 1;
+  if (a.better === 'lower' ? !(limitMul < others) : !(limitMul > others)) return 1;
+  const keep = Math.pow(1 - a.gapClose, level);
+  const total = a.mode === 'linear' ? limitMul + (others - limitMul) * keep : others * Math.pow(limitMul / others, 1 - keep);
+  return total / others;
+}
+
+/** （G8）可重复节点做完 level 级时，离极限的差距已经走完的比例 1 − (1 − f)^level（按节点自己的写法：线性或量级）。没有 approach 为 0。 */
+export function repeatGapClosedShare(n: TechNodeDef, level: number): number {
+  if (n.approach === undefined || !(level > 0)) return 0;
+  return 1 - Math.pow(1 - n.approach.gapClose, level);
+}
+
+/**
+ * （G8）极限随状态变的可重复节点那一项：limitMul 由读点给（当天的极限 ÷ 当天不含这一项的基准）。节点没生效（不在 done）或 0 级时为 1。
+ * 只读 s.tech（等级、done、缓存里这个键的“其余”）；不分配。
+ */
+function dynamicRepeatMul(s: GameState, id: string, limitMul: number): number {
+  const lv = s.tech.levels[id];
+  if (lv === undefined || !(lv > 0) || !s.tech.done.includes(id)) return 1;
+  const n = techNode(id);
+  if (n === undefined || n.approach === undefined) return 1;
+  return repeatEffectMul(n, lv, techEffect(s, n.approach.key), limitMul);
+}
+
+/**
+ * （G8）芯片能效迭代给每瓦算力乘的那一项（chips.stepChips 每天乘）：上限 = START 的 CMOS 上限 CMOS_FLOPS_PER_J_MAX，折成倍数要除以
+ * 当天世界的能效读数 worldFlopsPerJ（= H100 × 10^eff，建造页的每瓦算力就是它乘科技倍数，公开）。不读世界线的 effMax 先验：
+ * 世界的能效越过 CMOS 上限以后这一项为 1。
+ */
+export function chipEfficiencyRepeatMul(s: GameState, worldFlopsPerJ: number): number {
+  return worldFlopsPerJ > 0 ? dynamicRepeatMul(s, 'chipEfficiencyIteration', CMOS_FLOPS_PER_J_MAX / worldFlopsPerJ) : 1;
+}
+
+/** （G8）Optimus 降本迭代给单位成本乘的那一项（optimus.stepOptimus 每天乘）：下限 = START 的材料与制造下限 ÷ 当天的 Wright 成本 wrightUsd。 */
+export function optimusCostRepeatMul(s: GameState, wrightUsd: number): number {
+  return wrightUsd > 0 ? dynamicRepeatMul(s, 'optimusCostIteration', START.engineering.optimusMaterialFloorUsd.value / wrightUsd) : 1;
+}
+
+/**
+ * （G8）效果键 key 上“其余”的连乘：已生效（done）的节点里除带 approach 的可重复节点以外的效果，与 techCacheFor 第一遍同序连乘
+ * （所以与缓存第一遍的这个键逐位相同）。研究页拿它算可重复节点的现值和下一级；不在热路径上。
+ */
+export function techEffectOthers(s: GameState, key: TechEffectKey): number {
+  let m = 1;
+  for (const id of s.tech.done) {
+    const n = techNode(id);
+    if (n === undefined || n.approach !== undefined) continue;
+    const times = n.repeatable ? (s.tech.levels[id] ?? 1) : 1;
+    for (const e of n.effects) if (e.key === key && e.mul !== undefined) for (let k = 0; k < times; k++) m *= e.mul;
+  }
+  return m;
 }
 
 /** 可重复节点还能不能再做一级（没有上限或没到上限）。 */
@@ -184,7 +267,8 @@ export function techProjectLock(s: GameState, template: ProjectTemplateId): Tech
 
 /**
  * 由已完成（已生效）的节点算出效果、加成、标志的缓存（纯函数；recomputeTechEffects 和存档迁移共用一份）。done 里按顺序连乘 / 累加；
- * 可重复节点的效果按做完的级数（levels，缺省 1）乘几次。
+ * 可重复节点的效果按做完的级数（levels，缺省 1）乘几次。G8：带 approach、极限是静态倍数的可重复节点在第二遍乘上 repeatEffectMul
+ * （“其余”= 第一遍算完的这个键）；极限随状态变的不进缓存（读点每天乘）。没有这样的节点完成时缓存与 G8 之前逐位相同。
  */
 export function techCacheFor(
   done: readonly string[], levels: Readonly<Record<string, number>>,
@@ -201,6 +285,12 @@ export function techCacheFor(
       }
     }
     for (const f of n.unlocks) fl[f] = true;
+  }
+  for (const id of done) {
+    const n = techNode(id);
+    const a = n?.approach;
+    if (n === undefined || a === undefined || a.limitMul === null) continue;
+    eff[a.key] *= repeatEffectMul(n, levels[id] ?? 1, eff[a.key], a.limitMul);
   }
   return { effects: eff, bonuses: bon, flags: fl };
 }
@@ -307,8 +397,13 @@ function completeNode(s: GameState, n: TechNodeDef, silent: boolean): void {
   else logEvent(s, 'tech', `科技完成：${name}`, 'good');
 }
 
+/**
+ * 没有等级上限的可重复节点（G8）一天之内最多算几级（护栏，不是游戏性常数）：每级工作量翻倍，一天的研究量是第一级的 2^64 倍才会碰到它。
+ */
+const UNBOUNDED_LEVELS_PER_DAY = 64;
 /** 一天之内最多完成几次（节点或可重复节点的一级）：队列长度 + 1，再加可重复节点的级数（防死循环的护栏，不是游戏性常数）。 */
-const MAX_COMPLETIONS_PER_DAY = TECH_QUEUE_MAX + 1 + TECH_NODES.reduce((a, n) => a + (n.repeatable && n.maxLevel !== undefined ? n.maxLevel : 0), 0);
+const MAX_COMPLETIONS_PER_DAY = TECH_QUEUE_MAX + 1
+  + TECH_NODES.reduce((a, n) => a + (n.repeatable ? n.maxLevel ?? UNBOUNDED_LEVELS_PER_DAY : 0), 0);
 
 /** 每日科技树（tick 顺序 9b）。 */
 export function stepTech(s: GameState): void {

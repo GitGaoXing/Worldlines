@@ -1,8 +1,11 @@
-// ResearchTab.tsx — 研究页签：研究速度与支出（滑杆拖动时预览研发人年与研究速度）、研究队列（增删排序）、
-// 科技树（九个分支，节点状态、证据等级、工作量与预计用时）、自动研究限速（和它对监督占用的影响）、Grok 相对前沿的位置。
+// ResearchTab.tsx — 研究页签：顶部的研究进度（按时间写）、研究速度与支出（滑杆拖动时预览研发人年与研究速度）、研究队列（增删排序）、
+// 向物理极限收敛的可重复节点（M4 修复 G8）、自动研究各档的速度与每级天数、科技树（九个分支，节点状态、证据等级、工作量与预计用时）、
+// Grok 相对前沿的位置。
 //
 // 用时区间来自两个速度：现在实际花到的钱算出的速度，和研究线拿满目标支出时的速度（研究线额度或现金不够时两者不同）。
 // 这是按现在的能力外推，不是承诺：Grok 变强、支出变化、监管减速都会改变它。
+// G8（设计 M5_DESIGN_B 4.6 的研究页部分）：顶部不写放大倍数，写时间——研究速度、下一级约几天、树上剩几个节点约几天；
+// 放大倍数收进“详细”，用研究速度 ÷ 研发人力这一句量级话（界面上已有的两个数之比，不加新信息）。
 
 import { Card, Disclosure, ProgressBar } from '../components/Basics';
 import { Chip, Tag } from '../components/Tag';
@@ -10,10 +13,12 @@ import { DAYS_PER_YEAR } from '../../data/balance';
 import type { TechFlag } from '../../data/tech';
 import {
   previewResearchSpend, selectResearchTab,
-  type GrokPositionView, type ResearchQueueItemView, type ResearchTabView, type TechNodeStatus, type TechNodeView,
+  type AutoResearchTierView, type GrokPositionView, type RepeatableRowView, type ResearchQueueItemView, type ResearchTabView, type TechNodeStatus,
+  type TechNodeView,
 } from '../../sim/selectors';
+import { phaseName } from '../../sim/phases';
 import { formatGameDate } from '../../sim/calendar';
-import { formatNumber, formatDuration, formatPct, formatSigned, formatUsd } from '../format';
+import { formatBig, formatFlops, formatNumber, formatDuration, formatPct, formatSigned, formatUsd } from '../format';
 import { ActionButton, ActionError, useAction } from './ActionButton';
 import { DraftSlider, Hint } from './controls';
 import { gameStore, useGame } from './session';
@@ -47,8 +52,36 @@ const FLAG_LABELS: Readonly<Record<TechFlag, string>> = {
   neuralinkL4: 'Neuralink 4 级：人机共生结局的前提',
 };
 
+/** 自动研究各档的名字（与公司页签监督面板的档位同名）。 */
+const AUTONOMY_NAMES: readonly string[] = ['不委托', '建议后执行', '常规自主', '完全自主'];
+/** 天数写成“约 N 天”的上限；再长改写成月、年。 */
+const DAYS_TEXT_MAX = 730;
+
 function personYears(x: number): string {
   return `${formatNumber(x)} 人年`;
+}
+
+/** 按现在的速度要几天：“约 N 天”；不到一天、太长（改写月年）、做不完、速度为 0 各有说法。 */
+function daysText(d: number | null): string {
+  if (d === null) return '研究速度是 0，不会前进';
+  if (d < 1) return '不到 1 天';
+  if (d <= DAYS_TEXT_MAX) return `约 ${Math.round(d)} 天`;
+  const y = d / DAYS_PER_YEAR;
+  return y > ETA_DATE_MAX_YEARS ? `约 ${formatDuration(y)}，按现在的速度等于做不完` : `约 ${formatDuration(y)}`;
+}
+
+/** 一个数的量级话：小于 1,000 照写，再大写成“10 的 k 次方”（k 取最近的整数）。 */
+function magnitudeText(x: number): string {
+  if (!(x >= 1000)) return formatNumber(x);
+  return `10 的 ${Math.round(Math.log10(x))} 次方`;
+}
+
+/** 可重复节点的量按单位写（芯片能效与建造页同写法：每瓦每秒的算力）。 */
+function repeatValueText(unit: string, x: number): string {
+  if (unit === 'FLOP/J') return `${formatFlops(x)}/W`;
+  if (unit === '美元/台') return `${formatUsd(x)}/台`;
+  if (unit === '天') return `${formatNumber(x)} 天`;
+  return `${formatNumber(x)} ${unit}`;
 }
 
 /** 做完这些工作量要多久：两个速度给出的区间（速度为 0 时说明排着也不前进）。 */
@@ -66,6 +99,98 @@ function etaText(work: number, v: ResearchTabView): string {
 }
 
 // ---------------------------------------------------------------------------
+// 顶部：研究进度（按时间写）
+// ---------------------------------------------------------------------------
+
+function ProgressCard({ v }: { v: ResearchTabView }) {
+  return (
+    <Card title="研究进度" subtitle="按现在的研究速度估：Grok 变强、支出变化、监管减速都会改变它。" level={3}>
+      <ValueList label="研究进度">
+        <ValueRow label="研究速度" text={`${formatNumber(v.speedPerYear)} 有效人年/年`}
+          detail={v.speedAtTargetPerYear > v.speedPerYear * ETA_SAME_RATIO ? `研究线拿满目标支出可到 ${formatNumber(v.speedAtTargetPerYear)}` : '一个有效人年 = 一名人类研究员干一年的研究量'} />
+        <ValueRow label="下一级" text={v.nextLevel !== null ? daysText(v.nextLevel.days) : '没有能做的'}
+          detail={v.nextLevel !== null ? `「${v.nextLevel.label}」：可重复节点里最近的一级，单独做` : '可重复节点还没开放，见下面的「向物理极限」'} />
+        <ValueRow label="树上还剩" text={v.treeLeftNodes > 0 ? `${v.treeLeftNodes} 个节点 · ${daysText(v.treeLeftDays)}` : '这个阶段的做完了'}
+          detail={v.treeLeftNodes > 0 ? `${phaseName(v.phase)}能研究的普通节点，按现在的速度连着做` : '剩下的研究量给可重复节点，或者预研下一阶段'} />
+      </ValueList>
+      <Disclosure summary="详细">
+        <p class="fineprint">
+          研究速度相当于约 {magnitudeText(v.speedPerYear)} 名人类研究员全年工作
+          {v.perResearcherMultiple !== null
+            ? `：研发人力 ${personYears(v.laborPersonYearsPerYear)}/年，每人折合约 ${magnitudeText(v.perResearcherMultiple)} 名（Grok 的研发放大倍数、实验算力和人多了的边际递减合在一起）。`
+            : '。'}
+        </p>
+      </Disclosure>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 向物理极限：可重复节点（M4 修复 G8）
+// ---------------------------------------------------------------------------
+
+function RepeatableItem({ v, r }: { v: ResearchTabView; r: RepeatableRowView }) {
+  const canAdd = r.queueIndex === null && r.reason === null && v.queueIds.length < v.queueMax;
+  return (
+    <li class={`tech tech--${r.reason === null ? 'researchable' : 'blocked'}`}>
+      <div class="tech__head">
+        <span class="tech__name">{r.label}</span>
+        <span class="tech__chips">
+          {r.queueIndex !== null && <Chip tone="cog">队列第 {r.queueIndex + 1} 位</Chip>}
+          <Chip tone={r.level > 0 ? 'accent' : 'neutral'}>{r.level > 0 ? `第 ${r.level} 级` : '没开始'}</Chip>
+        </span>
+      </div>
+      <p class="tech__meta">{r.quantity}：{repeatValueText(r.unit, r.current)} → 极限 {repeatValueText(r.unit, r.limit)}</p>
+      <ProgressBar label={`${r.label} 已走完的差距`} value={r.atLimit ? 1 : r.gapClosedShare}
+        valueText={r.atLimit ? '已到极限' : `已走完差距的 ${formatPct(r.gapClosedShare)}`} tone="cog" />
+      {r.atLimit
+        ? <p class="tech__why">别的进步已经到了或越过这个极限，这个节点现在不起作用。</p>
+        : <p class="tech__meta">下一级：{repeatValueText(r.unit, r.current)} → {repeatValueText(r.unit, r.next)}，{r.days === null ? '研究速度是 0，不会前进' : `单独做${daysText(r.days)}`}</p>}
+      <p class="fineprint">极限的出处：{r.limitSource}。每级把剩下的差距缩小 {formatPct(r.gapClose)}，下一级的工作量翻倍。</p>
+      {r.reason !== null && <p class="tech__why">{r.reason}</p>}
+      {canAdd && (
+        <ActionButton label="加入队列" variant="secondary" size="sm" ariaLabel={`把${r.label}加入研究队列`}
+          action={{ type: 'setResearchQueue', queue: [...v.queueIds, r.id] }} />
+      )}
+    </li>
+  );
+}
+
+function RepeatablesCard({ v }: { v: ResearchTabView }) {
+  return (
+    <Card title="向物理极限" subtitle="可重复节点：每做一级，离物理极限的剩余差距缩小一截，下一级的工作量翻倍——一直有事做，但到不了底。没有等级上限，排在队列里会一级一级做下去。" level={3}>
+      <ul class="tech-list">
+        {v.repeatables.map((r) => <RepeatableItem key={r.id} v={v} r={r} />)}
+      </ul>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 自动研究各档（M4 修复 G8：写成每级几天）
+// ---------------------------------------------------------------------------
+
+function TierRow({ t, pastAr }: { t: AutoResearchTierView; pastAr: boolean }) {
+  return (
+    <ValueRow label={AUTONOMY_NAMES[t.autonomy] ?? `${t.autonomy} 档`} text={t.daysPerLevel !== null ? `每级${daysText(t.daysPerLevel)}` : '没有能做的级'}
+      detail={`${t.current ? '现在这一档；' : ''}研究速度 ${formatNumber(t.speedPerYear)} 有效人年/年${pastAr && t.autonomy > 0 ? `，是不委托的 ${formatBig(t.boost, 2)} 倍` : ''}`}
+      tone={t.current ? 'good' : 'default'} />
+  );
+}
+
+function AutoResearchTiersCard({ v }: { v: ResearchTabView }) {
+  if (v.autoResearchTiers.length === 0) return null;
+  return (
+    <Card title="自动研究各档" subtitle="委托“自动研究”到哪一档，可重复节点每级要几天（按现在的研究速度和下一级最近的那个节点估）。委托在公司页签的「调度员与监督」里调；档位越高占的监督格越多。" level={3}>
+      <ValueList label="自动研究各档">
+        {v.autoResearchTiers.map((t) => <TierRow key={t.autonomy} t={t} pastAr={v.pastResearchAutomation} />)}
+      </ValueList>
+      {!v.pastResearchAutomation && <p class="fineprint">还没越过研发自动化：委托不提速，各档一样。</p>}
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 研究速度与支出
 // ---------------------------------------------------------------------------
 
@@ -75,9 +200,7 @@ function SpendCard({ v }: { v: ResearchTabView }) {
   const max = Math.max(v.spendStartUsdPerYear * SPEND_SLIDER_START_MULT, v.spendTargetUsdPerYear * SPEND_SLIDER_TARGET_MULT, SPEND_SLIDER_STEP_USD);
   return (
     <Card title="研究投入" subtitle="研究速度由研发人力（花钱买）、实验算力、Grok 的研发放大倍数和监管减速共同决定。" level={3}>
-      <ValueList label="研究速度">
-        <ValueRow label="研究速度" text={`${formatNumber(v.speedPerYear)} 有效人年/年`}
-          detail={v.speedAtTargetPerYear > v.speedPerYear * ETA_SAME_RATIO ? `研究线拿满目标支出可到 ${formatNumber(v.speedAtTargetPerYear)}` : '队列里的节点按这个速度推进'} />
+      <ValueList label="研究投入">
         <ValueRow label="研发人力" text={`${formatNumber(v.laborPersonYearsPerYear)} 人年/年`} detail="按实际花到的研究支出折算" />
         <ValueRow label="研究支出" text={`${formatUsd(v.spendTargetUsdPerYear)}/年`}
           detail={`实际花到 ${formatUsd(v.spendFundedUsdPerYear)}/年；开局 ${formatUsd(v.spendStartUsdPerYear)}/年`} tone={v.underfunded ? 'warn' : 'default'} />
@@ -147,8 +270,8 @@ function QueueRow({ v, it, i, locked }: { v: ResearchTabView; it: ResearchQueueI
   );
 }
 
-/** 当前阶段的树做完、又没有预研时，研究支出只剩 Grok 自己的研究在用（research.ts）：照实说取舍，不替玩家下结论。 */
-const TREE_DONE_SPEND = '不预研的话，研究支出只养着 Grok 自己的研究：调低能省下现金，Grok 追前沿会慢一些。';
+/** 当前阶段的树做完、队列又空着时，研究支出只剩 Grok 自己的研究在用（research.ts）：照实说取舍，不替玩家下结论。 */
+const TREE_DONE_SPEND = '队列空着的话，研究支出只养着 Grok 自己的研究：调低能省下现金，Grok 追前沿会慢一些。';
 
 function QueueCard({ v }: { v: ResearchTabView }) {
   const locked = v.autoResearchDelegated;
@@ -158,7 +281,7 @@ function QueueCard({ v }: { v: ResearchTabView }) {
       {locked && <Hint tone="info">“自动研究”已委托给 Grok：队列由它排，手动改会被它改回去。要自己排就到监督面板把自动研究收回来。</Hint>}
       {v.queue.length === 0 ? (
         <p class="fineprint">{v.phaseTreeDone
-          ? `这个阶段能研究的节点都做完了，可以预研下一阶段：把下一阶段的节点排进队列，进度照常累积，到那个阶段一起生效。${TREE_DONE_SPEND}`
+          ? `这个阶段的树做完了：可以排「向物理极限」里的可重复节点，或者预研下一阶段（进度照常累积，到那个阶段一起生效）。${TREE_DONE_SPEND}`
           : '队列是空的：研究量没处可去。到下面的科技树里挑节点加进来。'}</p>
       ) : (
         <ul class="rq-list">
@@ -166,7 +289,7 @@ function QueueCard({ v }: { v: ResearchTabView }) {
         </ul>
       )}
       {v.queueIdle && v.queue.length > 0 && <Hint>{v.phaseTreeDone
-        ? `这个阶段能研究的节点都做完了，可以预研下一阶段；队列里的节点现在都开不了工（前置没完成，或者不止晚一个阶段），研究量先空转着。${TREE_DONE_SPEND}`
+        ? `这个阶段的树做完了；队列里的节点现在都开不了工（前置没完成，或者不止晚一个阶段），研究量先空转着。可以排「向物理极限」里的可重复节点。${TREE_DONE_SPEND}`
         : '队列里现在没有能做的节点（阶段不够或前置没完成）：研究量空转。把能做的节点排上来。'}</Hint>}
       <p class="fineprint">预计用时按现在的研究速度估：Grok 变强会更快，支出、限速或监管变化也会改变它。</p>
     </Card>
@@ -179,8 +302,8 @@ function QueueCard({ v }: { v: ResearchTabView }) {
 
 function TechNodeItem({ v, n }: { v: ResearchTabView; n: TechNodeView }) {
   const done = n.status === 'done';
-  // 可重复节点：进度条分母是下一级的工作量（nextLevelWorkPersonYears），不是第一级的
-  const repeat = n.maxLevel !== null || n.level > 1;
+  // 可重复节点：进度条分母是下一级的工作量（nextLevelWorkPersonYears），不是第一级的（G8：没有等级上限的也算）
+  const repeat = n.repeatable;
   const work = n.nextLevelWorkPersonYears ?? n.workPersonYears;
   return (
     <li class={`tech tech--${n.status}`}>
@@ -269,8 +392,11 @@ export function ResearchTab() {
   if (!v) return null;
   return (
     <div class="tab-body">
+      <ProgressCard v={v} />
       <SpendCard v={v} />
       <QueueCard v={v} />
+      <RepeatablesCard v={v} />
+      <AutoResearchTiersCard v={v} />
       <TreeCard v={v} />
       <GrokCard g={v.grok} day={v.day} />
     </div>
