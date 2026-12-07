@@ -102,6 +102,7 @@ import { START } from '../data/start2027';
 import { robotaxiSalesPerYear } from './companies';
 import { priceFactorStart, recordServeMirror, serveFlopsStart, servePriceFactor, serveRevenueStartPerYear } from './compute';
 import { earn } from './economy';
+import { marketShockFactor } from './meta';
 import { recallMarketCapFactor } from './optimus';
 import { gaussian } from './random';
 import { createRng } from './rng';
@@ -494,6 +495,17 @@ const RHO2 = MARKET_SHOCK_RHO * MARKET_SHOCK_RHO;
 const AR_INNOVATION = Math.sqrt(1 - RHO2);
 
 /**
+ * （M5，E5）按倍数 f 缩放一份冲击数组，给 writeShockedSnapshot 用：f = 1（没装市场情报仪器）原样返回，不分配、不逐位改动；
+ * f ≠ 1 时返回新数组，不改 s.markets.shock / shockVar 本身（那是 AR(1) 的真实状态，'marketShock' 流的消耗与它无关）。
+ */
+function scaledShock(xs: readonly number[], f: number): readonly number[] {
+  if (f === 1) return xs;
+  const out = new Array<number>(xs.length);
+  for (let i = 0; i < xs.length; i++) out[i] = xs[i] * f;
+  return out;
+}
+
+/**
  * 到了更新日就更新快照（每季度最后一天；compute.stepCompute 在 tick 8 的开头调，见文件头）：先按 AR(1) 推进冲击
  * （'marketShock' 流按下标顺序抽 MARKET_SHOCK_COUNT 个 N(0,1)），再按当天的 world.reading 取快照，数据记作新季度第一天的。
  */
@@ -505,7 +517,9 @@ export function stepMarketSnapshot(s: GameState): void {
     z[i] = MARKET_SHOCK_RHO * z[i] + AR_INNOVATION * gaussian(s.rng, 'marketShock');
     v[i] = RHO2 * v[i] + (1 - RHO2);
   }
-  writeShockedSnapshot(snap, s.world.reading, z, v, s.day + 1, snapshotDueDay(s.day + 1));
+  // （M5，E5）市场情报仪器：写进快照的冲击标准差乘 marketShockFactor(s)（≤ 1；'marketShock' 流的消耗已经抽完，不受影响）。
+  const mkf = marketShockFactor(s);
+  writeShockedSnapshot(snap, s.world.reading, scaledShock(z, mkf), scaledShock(v, mkf * mkf), s.day + 1, snapshotDueDay(s.day + 1));
 }
 
 // ============================================================================

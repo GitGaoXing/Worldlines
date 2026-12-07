@@ -1879,3 +1879,37 @@ export const LAYER_YIELD = 1;
 // ---- M5-D：结局与校准（meta.ts 的结局与校准段、signals.ts 的复制题与参数题；包 D5）----
 
 // ---- M5-E：跨局与解锁（meta.ts 的洞见、目录、预案段，save/metaStore.ts；包 E5）----
+// 设计 13.1、13.2（M5_DECISIONS.md Q-8）。全部设定值，地基没有读者。
+
+/** 洞见点（13.1）：到达的最高阶段（0–6）换算的洞见，下标 = 阶段。 */
+export const INSIGHT_BY_PHASE: readonly number[] = [0, 1, 2, 3, 5, 7, 9];
+/** 洞见点：四个结局各换算的洞见。 */
+export const INSIGHT_BY_ENDING: Readonly<Record<'dyson' | 'symbiosis' | 'runaway' | 'sidekick', number>> = {
+  dyson: 4, symbiosis: 6, runaway: 1, sidekick: 1,
+};
+/** 校准技巧分换算的洞见：封顶、每单位技巧分的洞见（技巧分 0.3、答满 15 题 → 3 点，设计 13.1 的例子）。 */
+export const INSIGHT_CAL_MAX = 5;
+export const INSIGHT_CAL_PER_SKILL = 10;
+/** 低于这题数不发校准洞见（与 D5 的 CAL_MIN_ANSWERS 同值 5，各包自己的节里各放一份，数值保持一致）。 */
+export const INSIGHT_CAL_MIN_ANSWERED = 5;
+/** 技巧分换算洞见时，题数的“答满”基准（design 13.1：min(1, nAnswered / 15)）。 */
+export const INSIGHT_CAL_FULL_ANSWERED = 15;
+
+/** 每局最多带几张预案（设计 13.2）；仪器不设上限。 */
+export const PRESETS_PER_RUN_MAX = 2;
+
+/** 解锁目录的价格，洞见点（设计 13.2 的表；speed64 第一次揭晓后免费解锁，不在目录里要钱）。 */
+export const UNLOCK_PRICE = {
+  earlyPower: 3, earlyTerafab: 3, boardMandate: 4, releaseCadence: 4, delegationTemplate: 3,
+  internalEvals: 6, marketIntel: 6,
+} as const;
+
+/** 仪器对读数噪声标准差 / 市场快照冲击标准差的倍数（设计 13.3：× 0.5，两个仪器同一个倍数）。 */
+export const INSTRUMENT_NOISE_FACTOR = 0.5;
+
+/** 预案「提前锁电」第 0 天立项 selfPower 的规模，W（与手动同价：UI 滑杆给的默认值，selectors.ts 的 PROJECT_SLIDER.selfPower.def）。 */
+export const PRESET_EARLY_POWER_W = 1e9;
+/** 预案「Terafab 早开工」立项的规模（terafab 模板的 size 不计价，与默认策略起项目同一个值，policy.ts 的 ROUTINE）。 */
+export const PRESET_EARLY_TERAFAB_SIZE = 1;
+/** 预案「委托模板」进入阶段二那天委托到的自主档（1 = 弱自主，设计 13.2）。 */
+export const PRESET_DELEGATION_AUTONOMY = 1;
