@@ -687,10 +687,13 @@ describe('M5 地基：新行动、新决策、阶段四至六的门槛、深空�
     for (const a of bad) expect(validateShape(a)?.ok, json(a)).toBe(false);
   });
 
-  it('新行动地基里一律 unsupported，状态与行动计数都不变', () => {
+  // 一波各包实现了自己的行动之后，调度方合入时把它加进这张表（行为由各包自己的测试管）。
+  const IMPLEMENTED_M5_ACTIONS = new Set<string>(['setLayerPlan', 'recycleFleet']);
+  it('还没实现的新行动一律 unsupported，状态与行动计数都不变', () => {
     const s = started(2);
     const before = json(s);
     for (const a of actions) {
+      if (IMPLEMENTED_M5_ACTIONS.has(a.type)) continue;
       const r = applyAction(s, a);
       expect(r.ok ? 'ok' : r.code, a.type).toBe('unsupported');
     }
@@ -778,12 +781,14 @@ describe('M5 地基：科技树的挪位与新节点（第 20 节）', () => {
     expect(n('hotChips').branch).toBe('terafab');
   });
 
-  it('效果先占位（新键 ×1、chipTempGainK +0）：阶段四以后的节点全做完，新键仍是中性值、四个新标志为真', () => {
+  // 一波各包把自己的效果改成设计值之后，调度方合入时把它加进这张表；其余仍是中性值。
+  const M5_DESIGN_EFFECTS: Partial<Record<string, number>> = { landauerEfficiency: 10 };
+  it('阶段四以后的节点全做完：新键是设计值或中性值、chipTempGainK = +100 K、四个新标志为真', () => {
     const late = TECH_NODES.filter((x) => x.phase >= 4).map((x) => x.id);
     const c = techCacheFor(late, {});
-    for (const k of ['swarmCoordination', 'replicationDefect', 'mercuryHeat', 'filmWPerKg', 'landauerEfficiency'] as const) expect(c.effects[k], k).toBe(1);
+    for (const k of ['swarmCoordination', 'replicationDefect', 'mercuryHeat', 'filmWPerKg', 'landauerEfficiency'] as const) expect(c.effects[k], k).toBe(M5_DESIGN_EFFECTS[k] ?? 1);
     expect(c.effects.grokDiffusion).toBe(1);
-    expect(c.bonuses.chipTempGainK).toBe(0);
+    expect(c.bonuses.chipTempGainK).toBe(100);
     for (const f of ['beltSeeds', 'powerBeaming', 'mercuryMining', 'microFab'] as const) expect(c.flags[f], f).toBe(true);
     const s = createInitialState(1);
     s.tech.bonuses.chipTempGainK = 100;

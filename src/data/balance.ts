@@ -1847,7 +1847,34 @@ export const SYMBIOSIS_WINDOW_WEEKS = 52;
 
 // ---- M5-B：水星与戴森群（swarm.ts；包 B5）----
 
-// ---- M5-C：套娃脑（brain.ts；包 C5）----
+// ---- M5-C：套娃脑（brain.ts；包 C5）----设计第 8 节；调度方 Q-2。全部设定值（**自行决定**/**待核**，见设计 8.1–8.4）。
+
+/** 计算层的外表面发射率 ε（设计 8.1，**待核**）。 */
+export const BRAIN_EMISSIVITY = 0.9;
+/** 戴森群采集面 → 计算层的送电端到端效率（设计 7.2，**待核**；与送小行星带的 powerBeamEfficiencyAu 是不同的量，没有专门的现实数）。 */
+export const BRAIN_BEAM_EFF = 0.5;
+/** 计算层给经营的那份功率，占经过计算层的功率（设计 8.4：分给 Grok 训练与研究，其余是“文明本身在算”）。 */
+export const BRAIN_OPS_SHARE = 0.001;
+/** 水星可采质量的枯竭倍数封顶（设计 8.3）。 */
+export const MATTER_MULT_CAP = 5;
+/**
+ * 水星可采质量的枯竭指数（设计 8.3：M_matter = 1 / (1 − (mined/cap)^它)）。设计附录把它放进 M5-B 一节，但实际只有
+ * matterCycleMult（C5，brain.ts）读它——B5 的 swarm.ts 从不直接用它，只读 C5 给的 matterCycleMult 结果；放这里避免跨节重复声明。
+ */
+export const MINING_DEPLETION_EXP = 2;
+/** 开火星做第二物质来源之后，M_matter 另乘的倍数（设计 8.3：航程约 0.7 年，逻辑略慢）。 */
+export const MARS_MATTER_MULT = 1.5;
+/** 开金星做第二物质来源之后，M_matter 另乘的倍数（设计 8.3：逃逸 10.4 km/s、大气与高温，逻辑更慢）。 */
+export const VENUS_MATTER_MULT = 3;
+/** 'matterSource' 决策的触发线：水星枯竭倍数达到它、且规划里有 ≤ 300 K 的层（冷方案）时开（**自行决定**，地基没有定）。 */
+export const MATTER_SOURCE_ALERT_MULT = 1.5;
+/**
+ * 水星舰队回收进计算层的产出率（设计 8.2：一次性决定，工厂本身就是水星的物质）。地基注册，B5 的 swarm.recycleToLayers 实现时读，
+ * C5 的 recycleFleet 行动只管调用、不乘它。
+ */
+export const BRAIN_RECYCLE_YIELD = 0.8;
+/** 计算层的产出率，kg 新计算层 / kg 有效工厂 / 轮（设计 8.2：芯片比薄膜难得多）。地基注册，B5 在水星产品分 split.layers 时乘它。 */
+export const LAYER_YIELD = 1;
 
 // ---- M5-D：结局与校准（meta.ts 的结局与校准段、signals.ts 的复制题与参数题；包 D5）----
 

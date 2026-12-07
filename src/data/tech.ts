@@ -251,7 +251,10 @@ const placeholder = T.lockedPlaceholderMul;
 // landauerEfficiency ×10 与 hotChips 的 chipTempGainK +100 K 归 C5，recursiveImprovement 的 grokDiffusion ×1.5 归 I5。
 // 这些节点都在阶段四以后（locked，见文件头），阶段一至三的结果与地基前逐位相同。
 const m5PlaceholderMul = 1;
-const m5PlaceholderAdd = 0;
+// C5（套娃脑）定的设计值：reversibleCompute 的 landauerEfficiency ×10（只进文明报告的比特率，不进门槛），hotChips 的 chipTempGainK +100 K
+// （与 START.engineering.chipMaxTempK = 398 K 相加得 498 K，与 Honeywell 硅 SOI 连续 225 °C 的厂商数据一致，见 start2027.ts 的 note）。
+const c5LandauerEfficiencyMul = 10;
+const c5HotChipsTempGainK = 100;
 
 const TABLE: readonly TechNodeDef[] = [
   // ---- SpaceX 发射 ----
@@ -315,12 +318,12 @@ const TABLE: readonly TechNodeDef[] = [
     [{ key: 'satComputeWPerKg', mul: G4.insituComputeMul }, { key: 'satBusCost', mul: G4.insituBusCostMul }]),
   // M5 地基（第 20 节）：保留芯片能效，另给 landauerEfficiency（设计值 ×10，只进文明报告；占位 ×1，C5 定）
   node('reversibleCompute', 'terafab', '可逆计算', '阶段五以后（D 级，没有现实对应）。', W.XXL, ['insituFab'], 'D', 5,
-    [{ key: 'chipEfficiency', mul: T.reversibleComputeMul }, { key: 'landauerEfficiency', mul: m5PlaceholderMul }]),
+    [{ key: 'chipEfficiency', mul: T.reversibleComputeMul }, { key: 'landauerEfficiency', mul: c5LandauerEfficiencyMul }]),
   // M5 地基新节点（第 20 节）：小行星带的微型 Terafab 网络（阶段四门槛的“就地造芯片”要它）
   node('microFab', 'terafab', '微型 Terafab 网络', '阶段四以后（D 级，没有现实对应）：自复制舰队在小行星带就地造芯片。', W.XXL, ['insituFab', 'selfReplication'], 'D', 4, [], ['microFab']),
   // M5 地基新节点（第 20 节）：计算层芯片的最高工作温度（设计值 +100 K；占位 +0，C5 定）。前置取 reversibleCompute（同分支上一个节点；设计没写前置）
   node('hotChips', 'terafab', '高温芯片', '阶段六以后（D 级，没有现实对应）：计算层第 1 层的芯片能在更高温度下工作。', W.XXL, ['reversibleCompute'], 'D', 6,
-    [{ key: 'chipTempGainK', add: m5PlaceholderAdd }]),
+    [{ key: 'chipTempGainK', add: c5HotChipsTempGainK }]),
 
   // ---- Optimus 制造 ----
   node('dexterousHand', 'optimus', '灵巧手', '手部执行器与触觉：Optimus 可以卖进非结构化体力市场（阶段二起生效）。', W.M, [], 'B', 1, [], ['physUnstructuredMarket']),
