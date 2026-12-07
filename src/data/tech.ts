@@ -27,6 +27,7 @@ import {
   DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, LUNAR_DOUBLING_DAYS, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE,
   SAT_BUS_MASS_SHARE, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_GAP_CLOSE, TECH_REPEAT_GAP_CLOSE_LUNAR, TECH_REPEAT_GAP_CLOSE_SOLAR,
   TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
+  TECH_COLLECTION_FILM_W_PER_KG_MUL, TECH_REGOLITH_SHIELD_DEFECT_MUL,
 } from './balance';
 import { START } from './start2027';
 
@@ -247,7 +248,7 @@ const storageSelfPowerMul = 1 / (1 - E.learningRateLithium.value);              
 const padMultiDailyMul = PAD_TURNAROUND_DAYS_MULTIDAILY / (PAD_REUSE_DAYS * padRapidMul);
 const placeholder = T.lockedPlaceholderMul;
 // M5 地基（设计第 20 节，Q-12）：新效果键先占位 ×1、新加成键先占位 +0（任务书“效果先占位 1”）；设计值写在各节点的注释里，由一波各包定：
-// swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5，replicationDefect ×0.5 归 A5，filmWPerKg ×1.3 归 A5 / B5，
+// swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5，replicationDefect ×0.5 归 A5（已改），filmWPerKg ×1.3 归 A5（已改，W-5），
 // landauerEfficiency ×10 与 hotChips 的 chipTempGainK +100 K 归 C5，recursiveImprovement 的 grokDiffusion ×1.5 归 I5。
 // 这些节点都在阶段四以后（locked，见文件头），阶段一至三的结果与地基前逐位相同。
 const m5PlaceholderMul = 1;
@@ -345,8 +346,9 @@ const TABLE: readonly TechNodeDef[] = [
     unlocksProject: ['launchSiteExpansion'] },
   { ...node('lunarShelter', 'boring', '月面掩体', '在月面挖掘掩体，挡辐射和温差：完成后才能立项“月面掩体”。', W.XL, ['deepFoundation'], 'C', 3),
     unlocksProject: ['lunarShelterTunnel'] },
-  // M5 地基（第 20 节）：月壤屏蔽降低深空复制的缺陷率 replicationDefect（设计值 ×0.5，占位 ×1，A5 定）；行星级采掘给标志 mercuryMining
-  node('regolithShield', 'boring', '月壤屏蔽', '用月壤降低屏蔽质量：深空复制的缺陷更少。', W.XL, ['lunarShelter'], 'C', 4, [{ key: 'replicationDefect', mul: m5PlaceholderMul }]),
+  // M5 地基（第 20 节）：月壤屏蔽降低深空复制的缺陷率 replicationDefect（A5：设计值 ×0.5，TECH_REGOLITH_SHIELD_DEFECT_MUL；belt 的配套占比也乘它，
+  // 屏蔽与耐辐射件改用月壤、少进口）；行星级采掘给标志 mercuryMining
+  node('regolithShield', 'boring', '月壤屏蔽', '用月壤降低屏蔽质量：深空复制的缺陷更少。', W.XL, ['lunarShelter'], 'C', 4, [{ key: 'replicationDefect', mul: TECH_REGOLITH_SHIELD_DEFECT_MUL }]),
   node('planetaryMining', 'boring', '行星级采掘', '阶段五以后（D 级）：可以开采水星。', W.XXL, ['regolithShield'], 'D', 5, [], ['mercuryMining']),
 
   // ---- Grok 智能 ----
@@ -393,10 +395,10 @@ const TABLE: readonly TechNodeDef[] = [
   node('perovskiteTandem', 'energy', '钙钛矿叠层', `裸电池 2–3 万 W/kg，阵列级目标另算：阵列比功率再 ×${E.solarArrayMegaFlexForecast.value}/${E.solarArrayRosaArchitectureForecast.value}（与轻量薄膜阵列同一步长，设定值）。`,
     W.XL, ['thinFilmArray'], 'C', 3, [{ key: 'satPanelWPerKg', mul: megaflexMul }]),
   // M5 地基（第 20 节）：液滴散热挪到阶段五，效果换成水星舰队的散热倍数 mercuryHeat（设计：MERCURY_HEAT_MULT → 1.0；占位 ×1，B5 定）；
-  // 采集薄膜的效果换成 filmWPerKg（设计值 ×1.3，占位 ×1，A5 / B5 定）
+  // 采集薄膜的效果换成 filmWPerKg（A5：设计值 ×1.3，TECH_COLLECTION_FILM_W_PER_KG_MUL；W-5，B5 只读）
   node('dropletRadiator', 'energy', '液滴散热', `阶段五以后（D 级）：1987 年分析的比质量估计，没有在轨实测（约 ${E.radiatorDropletEstimate.value} kg/kW）；水星舰队散热更容易。`,
     W.XXL, ['filmRadiator'], 'D', 5, [{ key: 'mercuryHeat', mul: m5PlaceholderMul }]),
-  node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面，每 kg 发电更多。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'filmWPerKg', mul: m5PlaceholderMul }]),
+  node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面，每 kg 发电更多。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'filmWPerKg', mul: TECH_COLLECTION_FILM_W_PER_KG_MUL }]),
 ];
 
 // ============================================================================

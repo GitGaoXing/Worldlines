@@ -180,7 +180,8 @@ export type ProjectTemplateId =
   | 'lunarStorage'           // 月面储能（size = Wh，可重复；单价锚 START 的 Megapack 价格）
   | 'massDriver'             // 质量投射器（size = 台，可重复；单台锚 START 的 1975 年暑期研究）
   | 'optimusLine'        // M4-C：Optimus 产线（size = 满产年产能，台/年；阶段二起）
-  | 'rectenna';          // M4-L：整流天线（size = 直流输出 W，可重复；阶段三起，接收 GEO 上 SPS 送下来的微波）
+  | 'rectenna'           // M4-L：整流天线（size = 直流输出 W，可重复；阶段三起，接收 GEO 上 SPS 送下来的微波）
+  | 'beltTug';           // M5-A：小行星带拖船（size = 运力 kg/年，可重复；阶段三起，完工后加进 belt.tugKgPerYear）
 
 /** 项目花的钱记在哪条支出线上（economy.COST_LINES 的子集）；也决定它占哪条投资线的预算。 */
 export type ProjectCostLine = 'launchOps' | 'groundCapex' | 'orbitalCapex' | 'chips' | 'projects';
@@ -251,6 +252,10 @@ export const PROJECT_TEMPLATES: Readonly<Record<ProjectTemplateId, ProjectTempla
   // 由 projects.templateCostUsd 读（本表在那一节之前求值，引用会撞上暂时性死区）。计划工期 365 天是设定值（1978 年参考系统没有给整流天线的
   // 工期，按大型地面电力工程取一年）；第一座按 mature 拖期，之后 routine。钱记地面投资线（地面电力设施，与自建电源同一条）。
   rectenna: { label: '整流天线', slip: 'mature', costLine: 'groundCapex', plannedDays: 365, costUsd: null, costPerSize: null, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
+  // M5-A（W-3）：小行星带拖船。size = 运力 kg/年（地月空间 → 2.7 AU，种子与配套共用；快速航线每 kg 占 BELT_FAST_COST_MULT 倍）。
+  // 阶段三起就能立项（阶段三末预发种子要它）；单价 20 美元 /（kg/年，拖船用月面物料造，照月壤产线的单价）、计划工期 180 天是占位
+  // （没有现实锚点），I5 定标；数字写在这里，因为这张表在「M5-A」小节之前求值。完工效果在 belt.ts（已完工的 beltTug 规模之和 = belt.tugKgPerYear）。
+  beltTug: { label: '小行星带拖船', slip: 'mature', costLine: 'projects', plannedDays: 180, costUsd: null, costPerSize: 20, repeatable: true, unit: 'launch', minPhase: 3, expensed: false },
 };
 
 /**
@@ -1844,6 +1849,57 @@ export const SYMBIOSIS_UNSUP_SHARE_MAX = 0.2;
 export const SYMBIOSIS_WINDOW_WEEKS = 52;
 
 // ---- M5-A：小行星带（belt.ts；包 A5）----
+// 设计第 6 节；拍板 W-1、W-3、W-5、W-6。现实数（薄膜面密度与效率、送电效率、配套占比、每 kg 能耗）在 START.engineering，这里只放设定值。
+// 标“I5 定标”的是节奏占位：二波 I5 在真实 step 上调，不为节奏改 START 的现实数。
+
+/** 参考一轮，年：舰队用电 W/kg = START.engineering.replicationEnergyPerKg ÷ (它 × 一年的秒数)（W-6：约 32 W/kg，不随 T 变）。设定值。 */
+export const BELT_REF_CYCLE_YEARS = 0.5;
+/** 快速航线（地球 → 小行星带）的航程，天；霍曼转移由 physics.hohmannHalfPeriodDays(1, 2.7) 算（约 458 天）。设计 6.1 的设定值。 */
+export const BELT_FAST_TRANSIT_DAYS = 300;
+/** 快速航线每 kg 占用的拖船运力是霍曼的几倍（贵、快）。设计 6.1 的设定值。 */
+export const BELT_FAST_COST_MULT = 2.5;
+/** 拖船排期最多排到多少天以后（排满了就不能再发；免得一次排出几十年的单子）。设定值。 */
+export const BELT_TUG_BACKLOG_MAX_DAYS = 364;
+/** 种子工厂本体（月面产线的拷贝，不含地球配套）的价格，美元/kg。占位，I5 定标（设计 6.1 原本扣月面产线产能，belt 不能写 lunar，改成花钱）。 */
+export const BELT_SEED_USD_PER_KG = 100;
+/** 地球配套（芯片、轴承、传感器这类小行星带造不了的高技术件，含运到地月空间）的价格，美元/kg。设计 6.5：2e9 kg 约 10 万亿美元。I5 定标。 */
+export const BELT_VITAMIN_USD_PER_KG = 5000;
+/** 种子套件里薄膜的份额：到达后就地铺开，给第一轮供电（设计 6.3：“只靠少量薄膜，e ≈ 0.14”；0.1 时 e ≈ 0.16）。设定值，I5 定标。 */
+export const BELT_SEED_FILM_SHARE = 0.1;
+/**
+ * 成熟闭合度：配套占新工厂质量的比例靠科技能降到的下限（设计稿的 1e-3 是科技目标，不是现实数；起步值是 START.engineering.replicationVitaminShare
+ * = 0.05）。belt.vitaminShare：起步值 × techEffect('replicationDefect')（月壤屏蔽 ×0.5：屏蔽与耐辐射件改用月壤，少进口），不低于它；
+ * 再乘 (1 − 芯片厂进度)，芯片厂建成后为 0。
+ */
+export const BELT_VITAMIN_SHARE_MATURE = 1e-3;
+/** 薄膜（就地、运回内侧、芯片厂构件）的产出率，kg 产品 / kg 产品投入（设计 6.4：薄膜比工厂简单得多）。设定值，I5 定标。 */
+export const FILM_YIELD = 10;
+/** 芯片的产出率，kg 芯片 / kg 产品投入（要芯片厂建成；每 kg 的计算功率按 START.engineering.computePayloadSpecificPower）。设定值。 */
+export const CHIP_YIELD = 1;
+/** 微型 Terafab 网络建成要投入的产品质量（按薄膜算），kg（设计 6.5：一个分布式芯片厂网络的质量量级）。设定值，I5 定标。 */
+export const BELT_FAB_KG = 1e10;
+/** 缺陷份额到这条线就开 'defectRunaway'（PLAN 的“失控增殖”）。设计 6.2 的设定值。 */
+export const DEFECT_ALARM = 0.15;
+/** 缺陷份额过这条线，坏工厂开始抢原料：一轮的有效产出再乘 1 − DEFECT_RUNAWAY_SLOPE × (d − 它)（夹到 [0, 1]）。设计 6.2。 */
+export const DEFECT_RUNAWAY = 0.5;
+export const DEFECT_RUNAWAY_SLOPE = 2;
+/** “隔离复检”强制全检（验证档 2）的轮数（设计 6.2）。d 靠全检后新工厂几乎不带缺陷来稀释（复制份额 1 时每轮约减半）。 */
+export const DEFECT_QUARANTINE_CYCLES = 2;
+/** 两次 'vitaminOrder' 提醒之间至少隔多少天（一轮结束、后验更新时不受它限）。设定值，I5 按决策密度定。 */
+export const BELT_VITAMIN_ASK_GAP_DAYS = 91;
+/**
+ * 'vitaminOrder' 决策一次最多花掉现金（'opex' 能花的）的多少：公开后验刚开始很宽（80% 下沿的一轮约是中位的 0.4），按它把复制份额复利推一段霍曼航程，
+ * 建议量能比真用量大一两个量级；不封顶时默认选项会把公司现金一次花光（自行决定的保护）。设定值，I5 定标。
+ */
+export const BELT_VITAMIN_ORDER_CASH_SHARE = 0.25;
+/** 'spaceTreaty'（小行星采矿条约）：签约加的信誉、拒签扣的信誉（信誉 0–100）；签约后验证档至少为它（条约要求抽检）。设定值。 */
+export const BELT_TREATY_SIGN_CREDIBILITY = 4;
+export const BELT_TREATY_REFUSE_CREDIBILITY = -3;
+export const BELT_TREATY_MIN_VERIFY = 1;
+/** 月壤屏蔽（regolithShield）对深空复制缺陷率的倍数（设计第 20 节的设计值）。 */
+export const TECH_REGOLITH_SHIELD_DEFECT_MUL = 0.5;
+/** 采集薄膜（collectionFilm）对薄膜每 kg 发电的倍数（设计第 20 节的设计值；W-5 归 A5，B5 只读这个效果）。 */
+export const TECH_COLLECTION_FILM_W_PER_KG_MUL = 1.3;
 
 // ---- M5-B：水星与戴森群（swarm.ts；包 B5）----
 

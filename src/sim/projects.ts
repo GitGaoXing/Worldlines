@@ -556,6 +556,7 @@ function projectLabel(t: ProjectTemplateId, size: number, powerSource: 'grid' | 
     case 'massDriver': return `${base} ${+size.toFixed(1)} 台`;
     case 'optimusLine': return `${base} ${size >= 1e4 ? `${+(size / 1e4).toFixed(1)} 万` : Math.round(size)} 台/年`; // M4-C
     case 'rectenna': return `${base} ${fmtW(size)}（直流输出）`; // M4-L
+    case 'beltTug': return `${base} ${fmtKgPerYear(size)}`; // M5-A：运力（完工效果在 belt.ts）
     default: return base;
   }
 }

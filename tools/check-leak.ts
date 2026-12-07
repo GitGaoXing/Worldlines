@@ -32,29 +32,36 @@
 // 与同一局面板后验里这四个参数的 80% 区间宽度比，同一判据（≤ 4 倍）。进退出码的是 G_AR、a_R0、α_L：a_R0、α_L 是面板参数，
 // G_AR 由面板参数 H_AR、H0、κ 决定（面板的研发自动化日期跟着它）；α_X 不是面板参数，只报告。另报“先验中位”这个零信息的估计，
 // 作对照：攻击误差与它一样大，说明界面没有给出先验以外的东西。
+// 小行星带一轮之内的隐藏 T（M5 A5，进退出码）：同一个刚进阶段四的状态（tests/fixtures/save-v6-phase4.json，参考线种子 1）换世界线的 Tsp
+// （都 ≥ Tfloor），小行星带走一遍等配套 → 开轮 → 送电 → 进行中（中途改送电与配比），逐日比全部界面视图（selectAllViews）、小行星带公开视图
+// 与事件（日志、待决与排队的决策）：任何一个变体的第一轮结束之前必须逐字相同（结束那天起有了观测、后验更新，视图本来就该不同）。
 // 全过退出码 0，否则 1。
 // 用法：npx tsx tools/check-leak.ts [局数 8] [起始种子 1] [--after 天数] [--json 文件]
 //
 // 推演结果是情景分布，不是预测；这里只量信息边界，不涉及任何投资判断。
 
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { GROK_RESEARCH_USD_PER_YEAR_START, MARKET_SALEABLE_FLOOR, SIGNAL_PANEL_INTERVAL } from '../src/data/balance';
 import {
   AHAT_MAX, AR_SHARE_AT_AR, CATS, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, G_THRESHOLD_FLOOR, GWP_BASE_GROWTH, LOGIT95, MEDIAN, PRIORS,
   sampleParams, Y0_USD, type WorldParams,
 } from '../src/data/priors';
 import { START } from '../src/data/start2027';
+import { deserializeState } from '../src/save/codec';
 import { signalPosteriorSamples, type PublicWorldEvent } from '../src/forecast/signalPanel';
 import { weightedQuantiles } from '../src/forecast/stats';
+import { applyAction, type Action } from '../src/sim/actions';
+import { BELT_POWER_W_PER_KG, beltPublicView, filmWPerKgBelt } from '../src/sim/belt';
 import { marketCalibration } from '../src/sim/markets';
 import { recallMarketCapFactor } from '../src/sim/optimus';
 import { defaultPolicy } from '../src/sim/policy';
+import { addPendingSeeds } from '../src/sim/replication';
 import { createRng } from '../src/sim/rng';
-import { previewResearchSpend, selectResearchTab, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
+import { previewResearchSpend, selectAllViews, selectResearchTab, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
 import type { SignalReading } from '../src/sim/signals';
-import { createInitialState, type GameState } from '../src/sim/state';
-import { techEffect } from '../src/sim/tech';
-import { advance } from '../src/sim/tick';
+import { cloneState, createInitialState, type GameState } from '../src/sim/state';
+import { recomputeTechEffects, techEffect } from '../src/sim/tech';
+import { advance, stepDayInPlace } from '../src/sim/tick';
 import { formatNumber, formatPct, formatUsd } from '../src/ui/format';
 
 const YEAR = 364;
@@ -645,6 +652,99 @@ console.log(resPass
   ? '通过：第 1–3 年末，研究页签反推的 G_AR、a_R0、α_L 都不比信号面板尖 4 倍以上。'
   : '没通过：研究页签能把 G_AR、a_R0 或 α_L 反推得比信号面板尖 4 倍以上（见上面的 ✗）。');
 pass = pass && resPass;
+
+// ---- 小行星带一轮之内的隐藏 T（M5 A5，进退出码）
+console.log('\n==== 小行星带（M5 A5）：同一个阶段四状态换隐藏的 Tsp，第一轮结束之前界面视图、日志、决策逐字相同');
+const T_VARIANTS = [0, 0.25, 0.5, 1, 2, 4];
+const answerDefaults = (s: GameState): void => {
+  while (s.events.pending) {
+    const r = applyAction(s, { type: 'answerDecision', decisionId: s.events.pending.id, optionId: s.events.pending.defaultOptionId });
+    if (!r.ok) throw new Error(`决策答不了：${r.message}`);
+  }
+};
+const mustApply = (s: GameState, a: Action): void => {
+  const r = applyAction(s, a);
+  if (!r.ok) throw new Error(`${a.type} 被拒：${r.message}`);
+};
+interface BeltLeakScenario {
+  name: string;
+  setup: (s: GameState) => void;
+  /** 第 k 天（从 1 数）推进之前做的行动（每个变体一样）。 */
+  midRun: (s: GameState, k: number) => void;
+}
+const BELT_SCENARIOS: BeltLeakScenario[] = [
+  {
+    name: '等配套 5 天后开轮；复制 70%、抽检、芯片厂与就地薄膜各半、薄膜不够靠送电补；第 20 天加大送电',
+    setup: (s) => {
+      mustApply(s, { type: 'setDelegation', domain: 'deepSpace', autonomy: 3 });
+      mustApply(s, { type: 'setFleetPlan', fleet: 'belt', share: 0.7, verify: 1 });
+      mustApply(s, { type: 'setBeltSplit', fab: 0.5, local: 0.5, inner: 0, chips: 0, mercurySeeds: 0 });
+      addPendingSeeds(s.belt.fleet, 2e9);
+      const film = (1e9 * BELT_POWER_W_PER_KG) / filmWPerKgBelt(s);
+      s.belt.filmLocalKg += film; s.belt.cum.filmKg += film;
+      mustApply(s, { type: 'setBeamPower', w: (0.3e9 * BELT_POWER_W_PER_KG) / START.engineering.powerBeamEfficiencyAu.value });
+      s.belt.vitamins.inTransit.push({ kg: 1e9, arriveDay: s.day + 5 });
+      s.belt.cum.vitaminsOrderedKg += 1e9;
+    },
+    midRun: (s, k) => {
+      if (k === 20) mustApply(s, { type: 'setBeamPower', w: (2e9 * BELT_POWER_W_PER_KG) / START.engineering.powerBeamEfficiencyAu.value });
+    },
+  },
+  {
+    name: '断电 3 天后送电开轮；全复制、不验证、自主档 1；第 40 天把配比改成全就地薄膜',
+    setup: (s) => {
+      mustApply(s, { type: 'setDelegation', domain: 'deepSpace', autonomy: 1 });
+      mustApply(s, { type: 'setFleetPlan', fleet: 'belt', share: 1, verify: 0 });
+      addPendingSeeds(s.belt.fleet, 1e9);
+      s.belt.vitamins.stockKg += 1e9; s.belt.cum.vitaminsArrivedKg += 1e9;
+    },
+    midRun: (s, k) => {
+      if (k === 4) mustApply(s, { type: 'setBeamPower', w: (0.5e9 * BELT_POWER_W_PER_KG) / START.engineering.powerBeamEfficiencyAu.value });
+      if (k === 40) {
+        mustApply(s, { type: 'setFleetPlan', fleet: 'belt', share: 0.6, verify: 0 });
+        mustApply(s, { type: 'setBeltSplit', fab: 0, local: 1, inner: 0, chips: 0, mercurySeeds: 0 });
+      }
+    },
+  },
+];
+let beltPass = true;
+{
+  const fx = deserializeState(readFileSync(new URL('../tests/fixtures/save-v6-phase4.json', import.meta.url), 'utf8'));
+  if (!fx.ok) throw new Error(fx.error);
+  const p4 = fx.state;
+  answerDefaults(p4);
+  for (const id of ['selfReplication', 'solarBackbone', 'microFab']) if (!p4.tech.done.includes(id)) p4.tech.done.push(id);
+  recomputeTechEffects(p4);
+  const fl = p4.world.params.Tfloor;
+  for (const sc of BELT_SCENARIOS) {
+    const base = cloneState(p4);
+    sc.setup(base);
+    const tsp = T_VARIANTS.map((x) => Math.max(fl, x));
+    const vs = tsp.map((x) => {
+      const s = cloneState(base);
+      s.world.params.Tsp = x;
+      return s;
+    });
+    let k = 0, firstDiff = -1, started = -1;
+    for (;;) {
+      k++;
+      for (const s of vs) { answerDefaults(s); sc.midRun(s, k); stepDayInPlace(s); }
+      if (vs.some((s) => s.belt.fleet.cyclesDone > 0)) break;
+      if (started < 0 && vs[0].belt.fleet.cycle !== null) started = k;
+      const ref = JSON.stringify([selectAllViews(vs[0]), beltPublicView(vs[0]), vs[0].events]);
+      for (let i = 1; i < vs.length && firstDiff < 0; i++) {
+        if (JSON.stringify([selectAllViews(vs[i]), beltPublicView(vs[i]), vs[i].events]) !== ref) firstDiff = k;
+      }
+      if (firstDiff >= 0 || k > 3 * YEAR) break;
+    }
+    const done = vs.map((s, i) => `Tsp ${fmt(tsp[i], 2)}：${s.belt.fleet.cyclesDone > 0 ? '第一轮已结束' : '进行中'}`).join('，');
+    const ok = firstDiff < 0 && started > 0 && k <= 3 * YEAR && vs.some((s) => s.belt.fleet.cyclesDone === 0);
+    beltPass = beltPass && ok;
+    console.log(`  ${sc.name}：第 ${started} 天开轮，比到第 ${k - 1} 天${firstDiff >= 0 ? `，第 ${firstDiff} 天起不同 ✗` : '，逐字相同'}；第 ${k} 天 ${done} ${ok ? '✓' : '✗'}`);
+  }
+}
+console.log(beltPass ? '通过：小行星带一轮之内，公开的东西不随隐藏的 T 变。' : '没通过：小行星带一轮之内有公开的东西随隐藏的 T 变（或用例没走到开轮）。');
+pass = pass && beltPass;
 console.log(pass ? '\n全部通过。' : '\n没有全部通过。');
 if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary }, null, 1));
 process.exit(pass ? 0 : 1);
