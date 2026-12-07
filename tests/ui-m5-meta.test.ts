@@ -14,7 +14,7 @@ import {
   defaultUnlocks, emptyMetaSave, ENDING_KINDS, exportMetaString, importMetaString, setEnding, validateLoadout,
   type EndingKind, type MetaSave,
 } from '../src/sim/meta';
-import type { SignalReading } from '../src/sim/signals';
+import type { ForecastQuestion, SignalReading } from '../src/sim/signals';
 import { applyAction } from '../src/sim/actions';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { createGameStore, type GameStore } from '../src/ui/game/store';
@@ -28,7 +28,7 @@ import { answerInputAtDay, startPanelSync } from '../src/ui/meta/panelSync';
 import { createMetaSession, memoryStorage } from '../src/ui/meta/metaSession';
 import { LoadoutPicker, MetaImportPreview } from '../src/ui/meta/MetaPanel';
 import {
-  answersForCalibration, applyReveal, assembleLoadout, makeRunId, nextRunIndex, runKeyOf, summaryForReveal, toggleChoice, withFirstAnswer,
+  answersForCalibration, applyReveal, assembleLoadout, makeRunId, nextRunIndex, questionIdentity, runKeyOf, summaryForReveal, toggleChoice, withFirstAnswer,
 } from '../src/ui/meta/runMeta';
 import { computePriorRefs, priorAnswererTag, priorMilestoneP } from '../src/ui/forecast/priorAnswerer';
 import { ForecastPool } from '../src/ui/forecast/pool';
@@ -483,7 +483,7 @@ describe('firstAnswers', () => {
 
   it('经仓库派发：读档后重答不改跨局存档里的第一次作答，校准用第一次的', () => {
     const ms = createMetaSession(memoryStorage());
-    const store = createGameStore({ onForecastAnswer: (s, qid, p) => ms.recordFirstAnswer(runKeyOf(s), qid, p) });
+    const store = createGameStore({ onForecastAnswer: (s, qid, p) => ms.recordFirstAnswer(runKeyOf(s), questionIdentity(s.signals.questions.find((q) => q.id === qid) as ForecastQuestion), p) });
     store.newGame(11, { runId: 'r-fa', runIndex: 1 });
     // 推进到第一道预测题（其他决策选默认）
     let saved: GameState | null = null;
@@ -500,13 +500,14 @@ describe('firstAnswers', () => {
     const d = (store.state as GameState).events.pending as { id: string };
     expect(store.dispatch({ type: 'answerForecast', decisionId: d.id, probability: 0.2 }).ok).toBe(true);
     const fa = ms.get().firstAnswers['r-fa'];
-    const qid = Object.keys(fa)[0];
-    expect(fa[qid]).toBe(0.2);
+    const ident = Object.keys(fa)[0];
+    const qid = (store.state as GameState).signals.questions.find((q) => questionIdentity(q) === ident)?.id as string;
+    expect(fa[ident]).toBe(0.2);
     // 读档（回到答题之前），这次答 0.9
     store.loadState(saved);
     const d2 = (store.state as GameState).events.pending as { id: string };
     expect(store.dispatch({ type: 'answerForecast', decisionId: d2.id, probability: 0.9 }).ok).toBe(true);
-    expect(ms.get().firstAnswers['r-fa'][qid]).toBe(0.2);
+    expect(ms.get().firstAnswers['r-fa'][ident]).toBe(0.2);
     const s = store.state as GameState;
     expect(s.signals.questions.find((q) => q.id === qid)?.p).toBe(0.9);
     expect(answersForCalibration(ms.get(), 'r-fa', s.signals.questions)[qid]).toBe(0.2);

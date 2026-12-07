@@ -73,30 +73,98 @@ export function runKeyOf(s: Pick<GameState, 'seed' | 'run'>): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 记下玩家对一道题的第一次作答（p = null 是“不作答”，也算第一次——读档后再填不改）。已经记过就原样返回同一个对象。
+ * 题目的稳定身份（跨局存档 firstAnswers 的键）。题号 q<n> 是计数器发的，读档回滚后换了玩法，开轮时点、出题顺序一变，
+ * 同一个题号就成了另一道题；身份只由题目内容决定，回滚前后同一道题身份相同、不同的题身份不同：
+ *   年终里程碑题：m|<key>|<deadlineT>（同一个里程碑每年出一道，靠结算时刻区分）；
+ *   复制题：c|<key>|<thresholdDays>（key = cycle:<舰队>:<n>；门槛随已知倍率变，门槛不同就是另一道题）；
+ *   参数题：p|<key>|<thresholdYears>（key = param:<累计轮数>）。
+ * 选身份而不是 panelCache 那样存 {p, key, askedDay, deadlineT} 再校验：校验失败只能“当没记过”，而回滚后玩家改了 askedDay
+ * 重答同一道题，那会让第二次作答变成第一次；身份键直接让同一道题只有一个格子。
+ *
+ * 【门槛后门与标记格】复制题、参数题的门槛随玩法变（已知倍率、公开后验），而回滚后每轮的随机抽样逐位重放，玩家在时间线 A 里
+ * 已经看到这一轮的结果；回到开轮之前改个设置，B 里同一轮的题门槛不同、身份是新的，就能带着后见之明“第一次作答”。
+ * 所以复制题、参数题记作答时另记一个按 key 的标记格（c|<key>、p|<key>，值 = 第一次作答的 p 或 null）：
+ * 标记格已有而这个门槛的身份格没有（别的时间线里答过同一轮的另一个门槛），这道题只当练习——不写身份格、不进作答表（不计分），
+ * 也不退回题目上现在的 p。年终题身份不随玩法变，没有标记格。
  */
-export function withFirstAnswer(meta: MetaSave, runKey: string, qid: string, p: number | null): MetaSave {
-  const cur = meta.firstAnswers[runKey];
-  if (cur !== undefined && qid in cur) return meta;
-  return { ...meta, firstAnswers: { ...meta.firstAnswers, [runKey]: { ...(cur ?? {}), [qid]: p } } };
+export function questionIdentity(q: Readonly<Pick<ForecastQuestion, 'kind' | 'key' | 'deadlineT' | 'meta'>>): string {
+  const kind = q.kind ?? 'milestone';
+  const m = q.meta;
+  if (kind === 'cycle' && m !== undefined && 'thresholdDays' in m) return `c|${q.key}|${m.thresholdDays}`;
+  if (kind === 'param' && m !== undefined && 'thresholdYears' in m) return `p|${q.key}|${m.thresholdYears}`;
+  return `m|${q.key}|${q.deadlineT}`;
+}
+
+/** 旧口径的键（跨局存档里按题号记的：q1、q2……；新键都含“|”，不会混）。 */
+function isLegacyKey(k: string): boolean {
+  return /^q\d+$/.test(k);
+}
+
+/** 复制题、参数题的标记格键（c|<key>、p|<key>）；年终题与其他返回 null。 */
+function markerKeyOf(identity: string): string | null {
+  const parts = identity.split('|');
+  return parts.length === 3 && (parts[0] === 'c' || parts[0] === 'p') ? `${parts[0]}|${parts[1]}` : null;
 }
 
 /**
- * 校准用的作答表（calibrationSummary、revealQuestionTable 的 firstAnswers 参数）：跨局存档里记过的题用记下的第一次作答
- * （null = 第一次选了不作答，按没作答算）；没记过的题（跨局存档之前的存档、别的设备上答的）退回题目上现在的 p。
+ * 记下玩家对一道题的第一次作答（identity = questionIdentity(q)；p = null 是“不作答”，也算第一次——读档后再填不改）。
+ * 已经记过就原样返回同一个对象。复制题、参数题同时记按 key 的标记格；标记格已有而身份格没有（别的门槛的同一道题答过）时
+ * 什么都不记（这道题是练习，见 questionIdentity 的注释）。
+ */
+export function withFirstAnswer(meta: MetaSave, runKey: string, identity: string, p: number | null): MetaSave {
+  const cur = meta.firstAnswers[runKey];
+  if (cur !== undefined && identity in cur) return meta;
+  const marker = markerKeyOf(identity);
+  if (marker !== null && cur !== undefined && marker in cur) return meta;
+  const add: Record<string, number | null> = { [identity]: p };
+  if (marker !== null) add[marker] = p;
+  return { ...meta, firstAnswers: { ...meta.firstAnswers, [runKey]: { ...(cur ?? {}), ...add } } };
+}
+
+/**
+ * 校准用的作答表（calibrationSummary、revealQuestionTable 的 firstAnswers 参数，输出仍按题号）：按题目身份查跨局存档里记下的
+ * 第一次作答（null = 第一次选了不作答，按没作答算）；身份没记过时：
+ *  - 同一 key 的标记格有（别的时间线里答过另一个门槛的同一轮）：练习题，不进作答表、不退回题目上的 p；
+ *  - 有旧口径（按题号 q<n>）的条目就退回它（旧存档，M5 未发布前留下的，不静默丢；这个口径在回滚错位时仍会错，只是不比以前差）；
+ *  - 都没有就退回题目上现在的 p（跨局存档之前的存档、别的设备上答的）。
  */
 export function answersForCalibration(meta: Readonly<MetaSave>, runKey: string, questions: readonly ForecastQuestion[]): Record<string, number> {
   const fa = meta.firstAnswers[runKey] ?? {};
   const out: Record<string, number> = {};
   for (const q of questions) {
-    if (q.id in fa) {
-      const p = fa[q.id];
+    const id = questionIdentity(q);
+    const marker = markerKeyOf(id);
+    if (!(id in fa) && marker !== null && marker in fa) continue;
+    const key = id in fa ? id : (isLegacyKey(q.id) && q.id in fa ? q.id : null);
+    if (key !== null) {
+      const p = fa[key];
       if (p !== null && p !== undefined) out[q.id] = p;
     } else if (q.p !== null) {
       out[q.id] = q.p;
     }
   }
   return out;
+}
+
+/**
+ * 导入跨局存档时 firstAnswers 取并集：本地已有的第一次作答不被导入的覆盖（含 null），导入里有、本地没有的才加进来。
+ * 返回新的 firstAnswers（local 与 imported 都不改）。
+ */
+export function mergeFirstAnswers(
+  local: Readonly<MetaSave['firstAnswers']>, imported: Readonly<MetaSave['firstAnswers']>,
+): MetaSave['firstAnswers'] {
+  const out: MetaSave['firstAnswers'] = {};
+  for (const run of Object.keys(local)) out[run] = { ...local[run] };
+  for (const run of Object.keys(imported)) {
+    const dst = out[run] ?? (out[run] = {});
+    for (const k of Object.keys(imported[run])) if (!(k in dst)) dst[k] = imported[run][k];
+  }
+  return out;
+}
+
+/** 导入确认后要写进去的跨局存档：用导入的整份替换，但 firstAnswers 取并集（insight、unlocks、runs 照旧整体替换）。 */
+export function applyImport(local: Readonly<MetaSave>, imported: MetaSave): MetaSave {
+  return { ...imported, firstAnswers: mergeFirstAnswers(local.firstAnswers, imported.firstAnswers) };
 }
 
 // ---------------------------------------------------------------------------

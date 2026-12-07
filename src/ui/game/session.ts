@@ -17,7 +17,7 @@ import type { GameState } from '../../sim/state';
 import type { RunLoadout } from '../../sim/meta';
 import * as selectors from '../../sim/selectors';
 import { metaSession } from '../meta/metaSession';
-import { makeRunId, nextRunIndex, runKeyOf } from '../meta/runMeta';
+import { makeRunId, nextRunIndex, questionIdentity, runKeyOf } from '../meta/runMeta';
 import { browserPanelCache } from '../meta/panelCache';
 import { startPanelSync } from '../meta/panelSync';
 import { signalPanelClient } from './signalClient';
@@ -30,7 +30,9 @@ export const RENDER_INTERVAL_MS = 250;
  * 读档后重答不改（runMeta.withFirstAnswer）。挂在仓库的派发这一层，答题界面不用管。
  */
 function recordFirstAnswer(s: GameState, qid: string, p: number | null): void {
-  metaSession().recordFirstAnswer(runKeyOf(s), qid, p);
+  const q = s.signals.questions.find((x) => x.id === qid);
+  if (q === undefined) return;
+  metaSession().recordFirstAnswer(runKeyOf(s), questionIdentity(q), p);
 }
 
 /** 开发模式下模块热更新时沿用原来的仓库，不把正在玩的局丢掉（生产构建里 import.meta.hot 不存在）。 */

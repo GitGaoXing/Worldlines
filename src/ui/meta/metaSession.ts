@@ -17,8 +17,8 @@ export interface MetaSession {
   saveError(): string | null;
   /** 整份替换（导入确认之后）。 */
   replace(next: MetaSave): void;
-  /** 记一道题的第一次作答（已记过不改）。 */
-  recordFirstAnswer(runKey: string, qid: string, p: number | null): void;
+  /** 记一道题的第一次作答（identity = runMeta.questionIdentity；已记过不改）。 */
+  recordFirstAnswer(runKey: string, identity: string, p: number | null): void;
   /** 用洞见买一个解锁；买不起或已解锁返回 false。 */
   buy(id: CatalogId): boolean;
   /** 揭晓写进跨局存档（每局只记一次）；返回是不是第一次。 */
@@ -79,7 +79,7 @@ export function createMetaSession(storage: KeyValueStorage): MetaSession {
     loadError: () => loadErr,
     saveError: () => saveErr,
     replace: (next) => commit(next),
-    recordFirstAnswer: (runKey, qid, p) => commit(withFirstAnswer(cur, runKey, qid, p)),
+    recordFirstAnswer: (runKey, identity, p) => commit(withFirstAnswer(cur, runKey, identity, p)),
     buy(id) {
       const next = buyUnlock(cur, id);
       if (next === null) return false;

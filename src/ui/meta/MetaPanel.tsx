@@ -1,4 +1,4 @@
-// MetaPanel.tsx — 局外的跨局存档界面：开局页的预案与仪器选择（含解锁购买）、历次世界线、跨局存档的导出与导入（二次确认后整份替换）。
+// MetaPanel.tsx — 局外的跨局存档界面：开局页的预案与仪器选择（含解锁购买）、历次世界线、跨局存档的导出与导入（二次确认后整份替换，第一次作答取并集）。
 // LoadoutPicker、RunHistory、MetaImportPreview 是无钩子的展示组件（测试里直接展开）；MetaTransfer 是容器。
 
 import { useState } from 'preact/hooks';
@@ -10,7 +10,7 @@ import { formatGameDate } from '../../sim/calendar';
 import { phaseName } from '../../sim/phases';
 import { formatKardashev, formatSigned } from '../format';
 import { CATALOG_GROUP_ORDER, ENDING_NAMES, INSTRUMENT_INFO, PRESET_INFO, localizeLoadoutError } from './catalog';
-import { insightBalance, nextRunIndex, type LoadoutChoice } from './runMeta';
+import { applyImport, insightBalance, nextRunIndex, type LoadoutChoice } from './runMeta';
 import { metaSession } from './metaSession';
 
 // ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ export function MetaImportPreview({ next, cur }: { next: MetaSave; cur: MetaSave
       <p class="confirm__q">
         读到的跨局存档：{next.runs.length} 局揭晓记录，洞见余额 {insightBalance(next)} 点，
         已解锁 {next.unlocks.presets.length} 张预案、{next.unlocks.instruments.length} 个仪器{next.unlocks.speed64 ? '、×64' : ''}。
-        现在的跨局存档（{cur.runs.length} 局、洞见 {insightBalance(cur)} 点）会被整份替换，不能撤销。
+        现在的跨局存档（{cur.runs.length} 局、洞见 {insightBalance(cur)} 点）会被整份替换，不能撤销；只有每道题第一次的作答与本机已有的合并，本机已有的不被覆盖。
       </p>
     </div>
   );
@@ -174,10 +174,10 @@ export function MetaTransfer() {
 
   const confirm = () => {
     if (!parsed) return;
-    ms.replace(parsed);
+    ms.replace(applyImport(ms.get(), parsed));
     setParsed(null);
     setText('');
-    setMsg({ tone: ms.saveError() ? 'bad' : 'ok', text: ms.saveError() ?? '跨局存档已替换。' });
+    setMsg({ tone: ms.saveError() ? 'bad' : 'ok', text: ms.saveError() ?? '跨局存档已替换（每道题第一次的作答与本机已有的合并，本机已有的不被覆盖）。' });
   };
 
   return (

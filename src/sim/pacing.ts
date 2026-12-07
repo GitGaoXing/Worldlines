@@ -8,7 +8,7 @@
 // 和 tools/simulate.ts 的 runPhases（用这里的函数折算各阶段的分钟数）。
 // 【M5 地基：第三个参数 paceScale】（调度方 Q-1、设计 15.4）阶段四至六再乘按公开后验换算的流速倍数（state.replication.paceScale，
 // 1–4，只在一轮复制结束时变）；阶段一至三不乘（恒为 1）。默认 1：不传时与 M4 逐位相同（x × 1 精确）。
-// 离线推进已传（save/offline.ts）；界面 store、tools/simulate 还没传（H5、I5）。
+// 离线推进（save/offline.ts）、界面 store（daysPerMs）、tools/simulate 都已传。
 
 import { BASE_DAYS_PER_MINUTE, PHASE_SPEED_FACTOR } from '../data/balance';
 

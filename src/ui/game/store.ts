@@ -4,7 +4,7 @@
 // - 改状态只有三条路：dispatch（走 sim/actions.applyAction）、advanceByRealMs / advanceDays（走 sim/tick.stepDayInPlace）、
 //   newGame / loadState / clear（换局）。界面、调试入口、测试都用同一套方法。
 // - 流速：把现实毫秒换成游戏日 = 毫秒 / 60,000 × sim/pacing.daysPerMinute(阶段, 倍速)
-//   （= BASE_DAYS_PER_MINUTE × 倍速 × PHASE_SPEED_FACTOR[阶段 − 1]，与离线推进同一个函数）。
+//   （= BASE_DAYS_PER_MINUTE × 倍速 × PHASE_SPEED_FACTOR[阶段 − 1] × paceScale（阶段四起，state.replication.paceScale；阶段一至三恒为 1），与离线推进同一个函数）。
 //   不足一天的部分累进到下一次调用，不丢。
 // - 有待决决策时时间不走：advance 直接返回 0，期间的现实时间不累进（回答后不会一下子补跑一大段）。
 //   流速设置保持不变，决策回答后按原来的流速继续。
