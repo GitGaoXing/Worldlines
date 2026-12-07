@@ -396,6 +396,9 @@ export function migrate(
   return s;
 }
 
+/** 开发版第 5 版存档的读档提示（界面直接显示）。 */
+export const DEV_V5_ERROR = '这个存档来自开发中的旧版本，无法继续，请开新局。';
+
 export function deserializeState(
   text: string, opts: { target?: number; migrations?: Readonly<Record<number, Migration>> } = {},
 ): LoadResult {
@@ -410,6 +413,10 @@ export function deserializeState(
     return { ok: false, error: '不是本游戏的存档' };
   }
   if (env.schema > target) return { ok: false, error: `存档来自更新的版本（第 ${env.schema} 版），请更新游戏` };
+  // 开发中的第 5 版存档（M4-L 之前出的，orbital 里还没有 sps）：形状对不上，迁移补不全，读进去会在第一天推进时抛英文错误。
+  if (env.schema === 5 && (env.state as { orbital?: { sps?: unknown } }).orbital?.sps === undefined) {
+    return { ok: false, error: DEV_V5_ERROR };
+  }
   try {
     const migrated = env.schema < target ? migrate(env.state as Record<string, unknown>, env.schema, target, opts.migrations ?? MIGRATIONS) : env.state;
     return { ok: true, state: migrated as unknown as GameState, migratedFrom: env.schema < target ? env.schema : null };

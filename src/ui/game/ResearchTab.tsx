@@ -228,7 +228,7 @@ function TreeCard({ v }: { v: ResearchTabView }) {
   const done = v.branches.reduce((a, b) => a + b.done, 0);
   const total = v.branches.reduce((a, b) => a + b.total, 0);
   return (
-    <Card title="科技树" subtitle="九个分支。字母是证据等级：效果数值有多可靠。标“锁定”的节点这部分玩法还没做完。" level={3}
+    <Card title="科技树" subtitle="九个分支。字母是证据等级：效果数值有多可靠。标“锁定”的是阶段四以后的节点，现在还不能研究。" level={3}
       actions={<Chip tone="neutral">{done} / {total}</Chip>}>
       {v.branches.map((b) => (
         <Disclosure key={b.branch} summary={`${b.label}　${b.done} / ${b.total}${b.researchable > 0 ? ` · 可研究 ${b.researchable}` : ''}`}>

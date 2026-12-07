@@ -14,7 +14,7 @@ import { useGame } from './session';
 import { formatGrokGap } from './units';
 import { ValueList, ValueRow } from './ValueRow';
 
-/** 体力两类的销售渠道（M4 接上产量后才能卖；界面文字里不写版本号）。 */
+/** 体力两类的销售渠道（阶段二起靠它们的产量去卖；界面文字里不写版本号）。 */
 const CHANNEL_LABELS: Readonly<Record<'optimus' | 'cybercab', string>> = {
   optimus: 'Optimus 机器人',
   cybercab: 'Cybercab 车队',
@@ -51,7 +51,7 @@ function MarketRow({ m }: { m: MarketView }) {
         <ValueRow label="市场上限" text={`${formatUsd(m.capPerYear)}/年`} detail="这一类已经交给 AI 的工作，按你的价位折成的收入" />
         <ValueRow label="你能卖进去" text={`${formatUsd(m.demandPerYear)}/年`}
           detail={m.phys
-            ? `要靠${m.channel !== null ? CHANNEL_LABELS[m.channel] : '实体产品'}出货才能卖：这部分玩法还没做完，上限照常推演`
+            ? `要靠${m.channel !== null ? ` ${CHANNEL_LABELS[m.channel]}` : '实体产品'}出货才能卖：阶段二起开放${m.channel === 'optimus' ? '，还要研究“灵巧手”' : ''}，卖多少看产量和单价`
             : m.saleableShare !== null ? `你的模型能触达 ${formatPct(m.saleableShare)}（落后前沿就卖不上价）` : undefined}
           tone={m.phys ? 'muted' : 'default'} />
         <ValueRow label="你的收入" text={`${formatUsd(m.revenuePerYear)}/年`}
@@ -77,7 +77,7 @@ function MarketsCard({ v }: { v: WorldTabView }) {
       <ul class="mkt-list">
         {v.markets.map((m) => <MarketRow key={m.key} m={m} />)}
       </ul>
-      <p class="fineprint">体力两类（{v.markets.filter((m) => m.phys).map((m) => m.label).join('、')}）的上限照常推演，但要靠 Optimus 与 Cybercab 的产量去卖，这部分玩法还没做完。</p>
+      <p class="fineprint">体力两类（{v.markets.filter((m) => m.phys).map((m) => m.label).join('、')}）的上限照常推演；要靠 Optimus 与 Cybercab 的产量去卖，阶段二起开放（Optimus 还要研究“灵巧手”）。</p>
     </Card>
   );
 }

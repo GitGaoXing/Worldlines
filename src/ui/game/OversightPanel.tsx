@@ -3,7 +3,7 @@
 // 只读 selectOversight / selectResearchThrottle / previewDelegation / previewOversightBudget / previewResearchThrottle；
 // 改动只走 setDelegation / setOversightBudget / setResearchThrottle。
 // 档位的好处：自动研究的档位决定越过研发自动化以后拿到多少提速（按数量级的份额，界面从视图里读，不写死）；其余业务域三档做的事
-// 一样，只差占格和出事的后果——“岗位交给 Grok、人力成本下降”还没做，照实说。
+// 一样，只差占格和出事的后果——“岗位交给 Grok、人力成本下降”不是业务域，在机器人页签单独设置。
 
 import { Card, ProgressBar } from '../components/Basics';
 import { formatGameDate } from '../../sim/calendar';
@@ -35,8 +35,8 @@ const RESEARCH_DETAIL: Readonly<Record<Autonomy, string>> = {
   2: '调度员替你排研究队列。',
   3: '调度员完全放手排研究队列，占格最多；出事时损失更大。',
 };
-/** 自动研究以外的业务域：档位没有额外的好处（委托之后的玩法还没做完）。 */
-const OTHER_DOMAINS_NOTE = '自动研究以外的业务域，三档做的事一样，档位越高只是占格越多；岗位交给 Grok、人力成本下降这部分玩法还没做完。';
+/** 自动研究以外的业务域：档位没有额外的好处（“岗位交给 Grok”在机器人页签另设）。 */
+const OTHER_DOMAINS_NOTE = '自动研究以外的业务域，三档做的事一样，档位越高只是占格越多；“岗位交给 Grok”（省人力成本、少拖期）在机器人页签单独设置。';
 
 /** 自动研究的档位换到多少提速（各档的份额来自视图，与模拟层同一组常数）。 */
 function researchShareText(r: AutoResearchEffectView): string {

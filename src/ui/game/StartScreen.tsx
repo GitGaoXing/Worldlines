@@ -19,10 +19,13 @@ export function StartScreen() {
   const [importErr, setImportErr] = useState<string | null>(null);
 
   // 只看一眼有没有可继续的存档（真正读档在点「继续」时）
-  const saved = useMemo(() => {
+  const savedInfo = useMemo(() => {
     const r = saves.loadCurrent();
-    return r.ok ? { day: r.state.day, savedAt: saves.savedAt() } : null;
+    if (r.ok) return { saved: { day: r.state.day, savedAt: saves.savedAt() }, unusable: null as string | null };
+    // 有存档但读不了（比如开发版的旧存档）：说明原因，不给「继续」。没有存档时错误是“没有存档”，不提示
+    return { saved: null, unusable: r.error === '没有存档' ? null : r.error };
   }, []);
+  const saved = savedInfo.saved;
 
   const start = () => {
     const t = seedText.trim();
@@ -85,6 +88,7 @@ export function StartScreen() {
               <p class="fineprint">离开超过 {Math.round(OFFLINE_MIN_MS / 60_000)} 分钟再回来，会按 ×1 流速补推进（最多 {OFFLINE_MAX_DAYS} 个游戏日），遇到要你拍板的事就停下，并给你一份离线报告。</p>
             </div>
           )}
+          {!saved && savedInfo.unusable && <p class="action-error" role="alert">现有存档读不了：{savedInfo.unusable}</p>}
           <label class="field">
             <span class="field__label">种子（可不填，留空就随机抽一条世界线）</span>
             <input class="field__input num" inputMode="numeric" value={seedText} placeholder="随机"

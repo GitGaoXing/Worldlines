@@ -10,6 +10,7 @@
 // 离线推进（M3）：读档后按墙钟差补算到下一个需要拍板的事件为止，用 tick.advance(…, { policy })；墙钟只在这一层读。
 
 import { yearIndex } from '../sim/calendar';
+import { findJsonHazard } from '../sim/invariants';
 import { T0 } from '../data/priors';
 import type { GameState } from '../sim/state';
 import { deserializeState, exportString, importString, serializeState, type LoadResult } from './codec';
@@ -82,6 +83,12 @@ export function createSaveManager(opts: SaveManagerOptions): SaveManager {
   const saveNow = (): { ok: true } | { ok: false; error: string } => {
     const s = opts.getState();
     if (!s) return { ok: false, error: '没有进行中的游戏' };
+    // 写盘前查非有限数等 JSON 装不下的值：NaN 存读档会变成 null 按 0 算，两局结果分叉。发现了就不存（上一次的存档原样保留）
+    const hazard = findJsonHazard(s);
+    if (hazard !== null) {
+      console.error(`存档中止：${hazard}`);
+      return { ok: false, error: `这一局的数据里出现了无效的数（NaN 或无穷大），为免存坏档这次没有保存；上一次的存档还在。（${hazard}）` };
+    }
     try {
       const text = serializeState(s);
       put(KEY_CURRENT, text);

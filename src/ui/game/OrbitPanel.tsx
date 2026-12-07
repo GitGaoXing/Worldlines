@@ -84,12 +84,12 @@ function DeorbitList({ o }: { o: OrbitView }) {
       <ul class="plain-list">
         {o.cohorts.map((k) => (
           <li class="site">
-            <div class="site__head"><span class="site__name">{k.id} · {k.shellLabel}{k.source === 'moon' ? ' · 月面装配' : ''}</span></div>
-            <ValueList label={`批次 ${k.id}`}>
+            <div class="site__head"><span class="site__name">{formatGameDate(k.launchedDay)} 入轨的批次 · {k.shellLabel}{k.source === 'moon' ? ' · 月面装配' : ''}</span></div>
+            <ValueList label={`${formatGameDate(k.launchedDay)} 入轨的批次`}>
               <ValueRow label="卫星" text={`${formatNumber(k.count)} 颗`} detail={`${formatGameDate(k.launchedDay)} 入轨 · 发电 ${formatPower(k.powerW)}`} />
             </ValueList>
             <ConfirmAction label="主动离轨" variant="danger"
-              question={`确认让批次 ${k.id}（${formatNumber(k.count)} 颗，${k.shellLabel}）主动离轨？卫星和它的算力都没了，不能撤回。`}
+              question={`确认让 ${formatGameDate(k.launchedDay)} 入轨的这一批（${formatNumber(k.count)} 颗，${k.shellLabel}）主动离轨？卫星和它的算力都没了，不能撤回。`}
               confirmLabel="确认离轨" action={{ type: 'deorbitCohort', cohortId: k.id }} />
           </li>
         ))}

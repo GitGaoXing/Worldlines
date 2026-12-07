@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createInitialState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
 import { advance } from '../src/sim/tick';
 import { defaultPolicy } from '../src/sim/policy';
-import { deserializeState, exportString, importString, migrate, serializeState, SAVE_FORMAT, type Migration } from '../src/save/codec';
+import { DEV_V5_ERROR, deserializeState, exportString, importString, migrate, serializeState, SAVE_FORMAT, type Migration } from '../src/save/codec';
 import { createSaveManager, type KeyValueStorage } from '../src/save/storage';
 import { DAYS_PER_YEAR } from '../src/data/balance';
 
@@ -92,6 +92,18 @@ describe('存档编解码', () => {
     expect(r.ok).toBe(false);
     expect(importString('%%%').ok).toBe(false);
   });
+
+  it('开发版第 5 版存档（orbital 里没有 sps）：读档失败并给中文提示；正式第 5 版（有 sps）不受影响', () => {
+    const dev = JSON.stringify({ format: SAVE_FORMAT, schema: 5, state: { orbital: {} } });
+    const r = deserializeState(dev);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe(DEV_V5_ERROR);
+    // 有 sps 的第 5 版不被这一条拦下（后面的迁移可能因为别的原因失败，但不是这条提示）
+    const formal = deserializeState(JSON.stringify({ format: SAVE_FORMAT, schema: 5, state: { orbital: { sps: {} } } }));
+    if (!formal.ok) expect(formal.error).not.toBe(DEV_V5_ERROR);
+    // 当前版本的存档不被拦
+    expect(deserializeState(serializeState(createInitialState(3))).ok).toBe(true);
+  });
 });
 
 describe('浏览器存档适配层（内存 storage）', () => {
@@ -114,5 +126,21 @@ describe('浏览器存档适配层（内存 storage）', () => {
     expect(saves.loadCurrent().ok).toBe(false);
     state = null;
     expect(saves.saveNow().ok).toBe(false);
+  });
+
+  it('存档前发现非有限数：不写盘，保留上一次的存档，给中文提示', () => {
+    const storage = new MemoryStorage();
+    const state: GameState = createInitialState(7);
+    const saves = createSaveManager({ getState: () => state, storage, now: () => 1 });
+    expect(saves.saveNow()).toEqual({ ok: true });
+    const before = storage.getItem('ems.save.current');
+    state.markets.shock[3] = NaN;
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const r = saves.saveNow();
+    expect(r.ok).toBe(false);
+    if (!r.ok) { expect(r.error).toContain('无效的数'); expect(r.error).toContain('markets.shock[3]'); }
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+    expect(storage.getItem('ems.save.current')).toBe(before);
   });
 });
