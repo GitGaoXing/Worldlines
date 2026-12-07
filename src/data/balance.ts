@@ -1923,6 +1923,49 @@ export const TECH_REGOLITH_SHIELD_DEFECT_MUL = 0.5;
 export const TECH_COLLECTION_FILM_W_PER_KG_MUL = 1.3;
 
 // ---- M5-B：水星与戴森群（swarm.ts；包 B5）----
+// 设计第 7 节；拍板 Q-2、W-4、W-6；R5 的 R-7、R-8、R-12。现实数（薄膜面密度与效率、水星可采份额与铁核份额、耀斑的距离指数）在 START.engineering，
+// 物理（水星轨道半径、太阳光度、霍曼转移）在 physics.ts，这里只放设定值。标“I5 定标”的是节奏占位：二波 I5 在真实 step 上调，不为节奏改 START 的现实数。
+// 产品产率借用别的节：薄膜 FILM_YIELD、芯片 CHIP_YIELD（M5-A），计算层 LAYER_YIELD、回收 BRAIN_RECYCLE_YIELD、送电 BRAIN_BEAM_EFF（M5-C）。
+
+/** 水星舰队一轮的散热倍数 M_heat（设计 7.1：水星轨道光强是 1 AU 的 6.7 倍，能量不缺，难在散热）。设计值，I5 定标。 */
+export const MERCURY_HEAT_MULT = 1.3;
+/** 液滴散热（dropletRadiator）给效果键 mercuryHeat 的倍数：M_heat = MERCURY_HEAT_MULT × 它 = 1.0（设计第 20 节）。 */
+export const TECH_DROPLET_RADIATOR_HEAT_MUL = 1 / MERCURY_HEAT_MULT;
+/** 集群装配（swarmAssembly）给效果键 swarmCoordination 的倍数（设计第 20 节：协调档 ×1.25）。 */
+export const TECH_SWARM_ASSEMBLY_COORD_MUL = 1.25;
+/** 深空自主档 0–3 → 戴森群的协调程度（设计 7.3 的占位，自行决定）；乘 techEffect('swarmCoordination') 后夹到 [0, 1]。I5 定标。 */
+export const COORD_BY_AUTONOMY: readonly number[] = [0, 0.3, 0.8, 1];
+/**
+ * 碰撞损失的标定点（R-12 改过的口径）：每个元件的碰撞率按 Lacki 2025（ApJ 985:191，arXiv 2504.21151，R5 已核实）的随机轨道群
+ * t_coll ≈ t_orb / (2πF)，即 2πF / t_orb 次/年（F = 采集面面积 ÷ 水星轨道球面，水星约 26·F 次/年），所以面积的年损失率 ∝ F（不是设计稿的 F²）。
+ * 每次碰撞毁掉多少没有文献标定（R5 没找到），**自行决定**：沿用设计稿的口径——F = SWARM_COLLISION_REF_COVERAGE、协调为 0 时
+ * 年损失 SWARM_COLLISION_REF_LOSS_PER_YEAR（设计 7.3：f = 10%、coord = 0 时约 10%/年），由此反推每次碰撞平均毁掉元件面积的约 3.8%。
+ * 协调只降撞速、不降碰撞次数（Lacki：排队不拉长初始碰撞时间，只降相对速度），损伤按动能 ∝ (1 − 协调)²。I5 定标。
+ */
+export const SWARM_COLLISION_REF_COVERAGE = 0.1;
+export const SWARM_COLLISION_REF_LOSS_PER_YEAR = 0.1;
+/** 年碰撞损失到这条线开 'swarmCollision'（设计 7.3）。 */
+export const SWARM_COLLISION_ALERT = 0.05;
+/** 'swarmCollision' 回答之后，年损失涨到回答时的这么多倍才再提醒；降回警戒线以下重新武装（自行决定，免得每天重复问）。 */
+export const SWARM_COLLISION_REALERT_MULT = 2;
+/** “暂停投放、重排轨道”的天数：这几天水星舰队不开新一轮、没有碰撞损失（设计 7.3：停投 60 天）。 */
+export const SWARM_REORDER_DAYS = 60;
+/** 耀斑“收拢”的天数（设计 7.5）。 */
+export const SWARM_STORM_SAFE_DAYS = 5;
+/** 收拢期间截获功率的折扣（1 = 全停；设计 7.5 “产出停 5 天”）。 */
+export const SWARM_STORM_SAFE_OUTPUT_LOSS = 1;
+/** 耀斑“硬扛”毁掉的采集面份额（设计 7.5：0.5%）。 */
+export const SWARM_STORM_RIDE_LOSS = 0.005;
+/** 两次耀斑决策之间至少隔几个基础分钟（设计 7.5；按当时阶段的流速 × paceScale 折成天）；不足时按常设应对自动处理、只记日志。I5 按决策密度定。 */
+export const FLARE_MIN_GAP_MINUTES = 3;
+/** 内侧（1 AU）现造的水星种子，美元/kg（设计 7.1 “内侧工业”，自行决定：与小行星带种子本体同价；I5 定标）。 */
+export const MERCURY_SEED_USD_PER_KG = 100;
+/** 'mercuryOutcry'：水星已采质量到水星质量的这个份额时开一次（自行决定：千分之一，地球上的望远镜看得出表面在变）。 */
+export const MERCURY_OUTCRY_MINED_SHARE = 1e-3;
+/** 'mercuryOutcry'：让步加的信誉、硬推扣的信誉（信誉 0–100）；让步后水星舰队至少是这个验证档（接受观察员 = 抽检）。设定值。 */
+export const MERCURY_OUTCRY_CONCEDE_CREDIBILITY = 4;
+export const MERCURY_OUTCRY_PUSH_CREDIBILITY = -5;
+export const MERCURY_OUTCRY_MIN_VERIFY = 1;
 
 // ---- M5-C：套娃脑（brain.ts；包 C5）----设计第 8 节；调度方 Q-2。全部设定值（**自行决定**/**待核**，见设计 8.1–8.4）。
 

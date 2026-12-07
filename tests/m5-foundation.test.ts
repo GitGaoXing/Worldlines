@@ -695,6 +695,7 @@ describe('M5 地基：新行动、新决策、阶段四至六的门槛、深空�
   const IMPLEMENTED_M5_ACTIONS = new Set<string>([
     'setLayerPlan', 'recycleFleet', 'endRun',
     'launchBeltSeeds', 'orderVitamins', 'setFleetPlan:belt', 'setBeltSplit', 'setBeamPower',
+    'launchMercurySeeds', 'setFleetPlan:mercury', 'setSwarmSplit', 'setStormPolicy',
   ]);
   const actionKey = (a: Action): string => (a.type === 'setFleetPlan' ? `setFleetPlan:${a.fleet}` : a.type);
   it('还没实现的新行动一律 unsupported，状态与行动计数都不变', () => {
@@ -791,7 +792,7 @@ describe('M5 地基：科技树的挪位与新节点（第 20 节）', () => {
   });
 
   // 一波各包把自己的效果改成设计值之后，调度方合入时把它加进这张表；其余仍是中性值。
-  const M5_DESIGN_EFFECTS: Partial<Record<string, number>> = { landauerEfficiency: 10, replicationDefect: 0.5, filmWPerKg: 1.3 };
+  const M5_DESIGN_EFFECTS: Partial<Record<string, number>> = { landauerEfficiency: 10, replicationDefect: 0.5, filmWPerKg: 1.3, swarmCoordination: 1.25, mercuryHeat: 1 / 1.3 };
   it('阶段四以后的节点全做完：新键是设计值或中性值、chipTempGainK = +100 K、四个新标志为真', () => {
     const late = TECH_NODES.filter((x) => x.phase >= 4).map((x) => x.id);
     const c = techCacheFor(late, {});

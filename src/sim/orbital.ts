@@ -126,6 +126,7 @@ import { techBonus, techEffect } from './tech';
 import { logEvent, openDecision } from './events';
 import { chance } from './random';
 import { formatGameDate, isoToDay, isWorldStepDay } from './calendar';
+import { resolveSwarmFlare, SWARM_FLARE_REF } from './swarm';
 import {
   addSpsBatch, ageSps, applySpsCompletions, buildSpsKits, initSps, setSpsBuildRate, SPS_MODULE_W, SPS_NEED_PER_W, stepSpsPower, type SpsState,
 } from './sps';
@@ -1553,6 +1554,8 @@ export function resolveOrbitalDecision(s: GameState, d: Decision, optionId: stri
     return { ok: true };
   }
   if (d.kind === 'solarStorm') {
+    // M5 B5：阶段五水星轨道的耀斑（同一个决策种类，ref = SWARM_FLARE_REF），交给 swarm.ts 处理
+    if (d.ref === SWARM_FLARE_REF) return resolveSwarmFlare(s, optionId);
     if (optionId === 'safe') {
       o.stormSafeUntilDay = s.day + SOLAR_STORM_SAFE_DAYS;
     } else if (optionId === 'ride') {

@@ -27,7 +27,7 @@ import {
   ALIGN_TECH_K_MUL, DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, LUNAR_DOUBLING_DAYS, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE,
   SAT_BUS_MASS_SHARE, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_GAP_CLOSE, TECH_REPEAT_GAP_CLOSE_LUNAR, TECH_REPEAT_GAP_CLOSE_SOLAR,
   TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
-  TECH_COLLECTION_FILM_W_PER_KG_MUL, TECH_REGOLITH_SHIELD_DEFECT_MUL,
+  TECH_COLLECTION_FILM_W_PER_KG_MUL, TECH_REGOLITH_SHIELD_DEFECT_MUL, TECH_DROPLET_RADIATOR_HEAT_MUL, TECH_SWARM_ASSEMBLY_COORD_MUL,
 } from './balance';
 import { START } from './start2027';
 
@@ -248,7 +248,7 @@ const storageSelfPowerMul = 1 / (1 - E.learningRateLithium.value);              
 const padMultiDailyMul = PAD_TURNAROUND_DAYS_MULTIDAILY / (PAD_REUSE_DAYS * padRapidMul);
 const placeholder = T.lockedPlaceholderMul;
 // M5 地基（设计第 20 节，Q-12）：新效果键先占位 ×1、新加成键先占位 +0（任务书“效果先占位 1”）；设计值写在各节点的注释里，由一波各包定：
-// swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5，replicationDefect ×0.5 归 A5（已改），filmWPerKg ×1.3 归 A5（已改，W-5），
+// swarmCoordination ×1.25、mercuryHeat（MERCURY_HEAT_MULT → 1.0）归 B5（已改，balance M5-B），replicationDefect ×0.5 归 A5（已改），filmWPerKg ×1.3 归 A5（已改，W-5），
 // landauerEfficiency ×10 与 hotChips 的 chipTempGainK +100 K 归 C5，recursiveImprovement 的 grokDiffusion ×1.5 归 I5。
 // 这些节点都在阶段四以后（locked，见文件头），阶段一至三的结果与地基前逐位相同。
 const m5PlaceholderMul = 1;
@@ -334,9 +334,9 @@ const TABLE: readonly TechNodeDef[] = [
   node('millionLine', 'optimus', '百万台产线', `机器人造机器人的产线：单条 Optimus 产线年产上限 ×${G4.optimusLineCapMul}，卫星平台成本也随之降低（设定值）。`, W.L, ['factoryDuty'], 'C', 2,
     [{ key: 'optimusLineCap', mul: G4.optimusLineCapMul }, { key: 'satBusCost', mul: T.millionLineBusCostMul }]),
   node('lunarOps', 'optimus', '月面作业', `机器人在月面施工：月面 Optimus 产出 ×${LUNAR_OPS_GAIN}（设定值）。`, W.XL, ['millionLine'], 'C', 3, [{ key: 'lunarProductivity', mul: LUNAR_OPS_GAIN }]),
-  // M5 地基（第 20 节）：集群装配挪到阶段五，效果换成戴森群协调档的加成 swarmCoordination（设计值 ×1.25，占位 ×1，B5 定）；
+  // M5 地基（第 20 节）：集群装配挪到阶段五，效果换成戴森群协调档的加成 swarmCoordination（设计值 ×1.25，B5 已定：TECH_SWARM_ASSEMBLY_COORD_MUL）；
   // 自复制挪到阶段四、前置改成月面作业，标志 beltSeeds（向小行星带发种子）
-  node('swarmAssembly', 'optimus', '集群装配', '大批机器人协同装配大型在轨设施：戴森群的协调更好。', W.XXL, ['lunarOps'], 'C', 5, [{ key: 'swarmCoordination', mul: m5PlaceholderMul }]),
+  node('swarmAssembly', 'optimus', '集群装配', '大批机器人协同装配大型在轨设施：戴森群的协调更好。', W.XXL, ['lunarOps'], 'C', 5, [{ key: 'swarmCoordination', mul: TECH_SWARM_ASSEMBLY_COORD_MUL }]),
   node('selfReplication', 'optimus', '自复制', '阶段四以后（D 级）：可以向小行星带发自复制种子。', W.XXL, ['lunarOps'], 'D', 4, [], ['beltSeeds']),
 
   // ---- Boring 挖掘 ----
@@ -396,10 +396,10 @@ const TABLE: readonly TechNodeDef[] = [
   // 这里按写明的数 250/218 取（MegaFlex 预测 ÷ ROSA 架构预测，与轻量薄膜阵列同一步长）。
   node('perovskiteTandem', 'energy', '钙钛矿叠层', `裸电池 2–3 万 W/kg，阵列级目标另算：阵列比功率再 ×${E.solarArrayMegaFlexForecast.value}/${E.solarArrayRosaArchitectureForecast.value}（与轻量薄膜阵列同一步长，设定值）。`,
     W.XL, ['thinFilmArray'], 'C', 3, [{ key: 'satPanelWPerKg', mul: megaflexMul }]),
-  // M5 地基（第 20 节）：液滴散热挪到阶段五，效果换成水星舰队的散热倍数 mercuryHeat（设计：MERCURY_HEAT_MULT → 1.0；占位 ×1，B5 定）；
+  // M5 地基（第 20 节）：液滴散热挪到阶段五，效果换成水星舰队的散热倍数 mercuryHeat（设计：MERCURY_HEAT_MULT → 1.0；B5 已定：TECH_DROPLET_RADIATOR_HEAT_MUL）；
   // 采集薄膜的效果换成 filmWPerKg（A5：设计值 ×1.3，TECH_COLLECTION_FILM_W_PER_KG_MUL；W-5，B5 只读）
   node('dropletRadiator', 'energy', '液滴散热', `阶段五以后（D 级）：1987 年分析的比质量估计，没有在轨实测（约 ${E.radiatorDropletEstimate.value} kg/kW）；水星舰队散热更容易。`,
-    W.XXL, ['filmRadiator'], 'D', 5, [{ key: 'mercuryHeat', mul: m5PlaceholderMul }]),
+    W.XXL, ['filmRadiator'], 'D', 5, [{ key: 'mercuryHeat', mul: TECH_DROPLET_RADIATOR_HEAT_MUL }]),
   node('collectionFilm', 'energy', '采集薄膜', '阶段五以后（D 级）：戴森群的采集面，每 kg 发电更多。', W.XXL, ['perovskiteTandem', 'dropletRadiator'], 'D', 5, [{ key: 'filmWPerKg', mul: TECH_COLLECTION_FILM_W_PER_KG_MUL }]),
 ];
 
