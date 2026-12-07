@@ -34,14 +34,14 @@
 //   随机数消耗不变；倍数全为 1 时读数逐位不变。
 // - 题目的 kind（'milestone' 年终里程碑题 / 'cycle' 复制题 / 'param' 参数题；旧存档没有这个字段，按 'milestone' 读）、refP（模拟能算的
 //   参照概率：先验、开题时的公开后验）与 meta（复制题的舰队、轮次、天数门槛；参数题的年数门槛）。年终题的挑选、结算只看 milestone 题。
-// - 复制题与参数题的接口（D5 实现，地基是桩）：askCycleQuestion（replication.startCycle 开轮时调，返回题目 id 或 null）、
+// - 复制题与参数题的接口（D5c 已实现，见下面「M5：复制题与参数题」一节）：askCycleQuestion（replication.startCycle 开轮时调，返回题目 id 或 null）、
 //   settleCycleQuestion（replication.finishCycle 结束时调）、maybeAskParamQuestion（finishCycle 之后调；第 3、8 轮结束开参数题）。
 //   参照概率用 replication 的纯函数（cyclePredictiveP、paramPosteriorP；先验 = priorGrid()）。参数题揭晓时结算（meta.ts 的 D5 段）。
 // 【不许碰】别的切片；SIGNAL_KINDS 的成员和顺序（改要同步 observations.SIGNAL_NOISE、signalPanel.ts，并先和调度方商量）。
 
 import {
-  DAYS_PER_YEAR, FORECAST_HORIZON_YEARS, FORECAST_QUESTION_CAP, NEURALINK_SIGNAL_NOISE_FACTOR, SIGNAL_DOUBLING_DAYS_CAP,
-  SIGNAL_INTERVAL_DAYS, SIGNAL_LOG_CAP,
+  CYCLE_Q_RATIOS, DAYS_PER_YEAR, FORECAST_HORIZON_YEARS, FORECAST_MIN_GAP_MINUTES, FORECAST_QUESTION_CAP, NEURALINK_SIGNAL_NOISE_FACTOR,
+  PARAM_Q_AFTER_CYCLES, PARAM_Q_X_CHOICES_YEARS, PARAM_Q_X_FIRST_YEARS, SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_INTERVAL_DAYS, SIGNAL_LOG_CAP,
 } from '../data/balance';
 import { SIGNAL_NOISE } from '../data/observations';
 import { T0 } from '../data/priors';
@@ -53,6 +53,8 @@ import { neuralinkLevel } from './oversight';
 import { instrumentNoiseFactor } from './meta';
 import { gaussian, type RngStreams } from './random';
 import { techEffect } from './tech';
+import { daysForMinutes } from './pacing';
+import { cyclePredictiveP, cycleQuestionThresholdDays, paramPosteriorP, paramPriorP, priorGrid, replicationGrid } from './replication';
 import type { ActionResult } from './actions';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
@@ -281,6 +283,7 @@ function pickTemplate(s: GameState): (typeof FORECAST_TEMPLATES)[number] | null 
 
 /** 年末出题：开一道 'forecastQuestion' 决策。 */
 function askForecastQuestion(s: GameState): void {
+  if (s.run.mode === 'spectator') return;   // （M5，D5c）旁观模式没有玩家作答：不开年终题（开了决策会挡住时间）
   const tpl = pickTemplate(s);
   if (!tpl) return;
   const sg = s.signals;
@@ -289,12 +292,18 @@ function askForecastQuestion(s: GameState): void {
     id: `q${sg.nextQuestionId++}`, key: tpl.key, text: tpl.text(year), askedDay: s.day, deadlineT: year + 1,
     decisionId: null, p: null, resolved: false, outcome: null, resolvedDay: null,
   };
-  sg.questions.push(q);
-  if (sg.questions.length > FORECAST_QUESTION_CAP) {
-    const i = sg.questions.findIndex((x) => x.resolved);
-    sg.questions.splice(i >= 0 ? i : 0, 1);
-  }
+  pushQuestion(s, q);
   q.decisionId = openDecision(s, makeForecastDecision(s, q));
+}
+
+/** 记一道题（超过 FORECAST_QUESTION_CAP 时丢最旧的已揭晓的题，没有已揭晓的丢最旧的）。 */
+function pushQuestion(s: GameState, q: ForecastQuestion): void {
+  const qs = s.signals.questions;
+  qs.push(q);
+  if (qs.length > FORECAST_QUESTION_CAP) {
+    const i = qs.findIndex((x) => x.resolved);
+    qs.splice(i >= 0 ? i : 0, 1);
+  }
 }
 
 /** 揭晓到期或已发生的年终题（复制题、参数题另有结算，见文件头）。 */
@@ -342,29 +351,112 @@ export function stepSignals(s: GameState): void {
 }
 
 // ============================================================================
-// M5：复制题与参数题（地基：接口定死，实现是桩；D5 实现。见文件头）
+// M5：复制题与参数题（D5c；设计 5.4）
 // ============================================================================
+// 复制题（kind 'cycle'）：某一轮开始时开，“第 n 轮复制会不会在 X 天内完成？”，一轮结束时结算（days ≤ X）。题目配置在开始时锁定，
+//   key = 'cycle:<舰队>:<n>'，meta = { fleet, n, thresholdDays }，deadlineT = 开题时刻 + X 天（只是个公开的“期望完成时刻”；题目由一轮结束结算，不看它）。
+//   refP.prior / refP.panel = 先验 / 开题时公开后验的预测概率（replication 的纯函数，存进题目，确定、可重放）。
+//   不读 cycle.endDay（隐藏）。距上一道预测题（任何种类）不到 FORECAST_MIN_GAP_MINUTES 个基础分钟（按当前阶段的基础流速折成游戏日，不乘 paceScale）不开。
+// 参数题（kind 'param'）：全部舰队累计完成第 3、8 轮后各开一道，“这条世界线的太空工业倍增时间短于 X 年吗？”；揭晓时结算（meta.settleParamQuestions），
+//   局中不给反馈。deadlineT = 开题时刻（没有截止；占位）。不受题间隔限制。
 
-/**
- * 一轮开始时（replication.startCycle 调）：按 D5 的规则决定开不开复制题（距上一道预测题 ≥ FORECAST_MIN_GAP_MINUTES 个基础分钟等），
- * 开了就记题（kind 'cycle'，meta = { fleet, n: cycle.n, thresholdDays }，refP 用 replication.cyclePredictiveP 写先验与公开后验的概率）、
- * 开 'forecastQuestion' 决策，返回题目 id；不开返回 null。不许读 cycle.endDay（隐藏）。地基：桩，返回 null。
- */
-export function askCycleQuestion(_s: GameState, _fleet: FleetId, _cycle: Readonly<CycleRun>): string | null {
-  return null;
+const FLEET_NAMES: Readonly<Record<FleetId, string>> = { belt: '小行星带', mercury: '水星' };
+
+/** 最近一道预测题（任何种类）的开题日；没有为 -Infinity（比较用，不进状态）。 */
+function lastQuestionDay(s: Readonly<GameState>): number {
+  const qs = s.signals.questions;
+  let d = -Infinity;
+  for (let i = qs.length - 1; i >= 0; i--) if (qs[i].askedDay > d) d = qs[i].askedDay;
+  return d;
+}
+
+/** 复制题 / 参数题的决策草稿：说明 + 默认“不作答”；答案用 answerForecast 填概率。 */
+function makeSideQuestionDecision(q: ForecastQuestion, title: string, body: string): DecisionDraft {
+  return {
+    kind: 'forecastQuestion', title, body,
+    options: [{ id: 'skip', label: '不作答', detail: '这道题不计入校准分。' }],
+    defaultOptionId: 'skip', ref: q.id,
+  };
 }
 
 /**
- * 一轮结束时（replication.finishCycle 调；questionId 是这一轮挂的题，没有为 null）：结算复制题（days ≤ thresholdDays 为“发生”），
- * 写 resolved / outcome / resolvedDay / brier（作答过的）。地基：桩，什么都不做。
+ * 一轮开始时（replication.startCycle 调）：距上一道预测题够久就开复制题，返回题目 id；否则返回 null。
+ * 门槛 X = cycleQuestionThresholdDays(knownMult, CYCLE_Q_RATIOS[(n − 1) % 3])；不读 cycle.endDay。
  */
-export function settleCycleQuestion(_s: GameState, _questionId: string | null, _obs: Readonly<CycleObs>): void {
-  // D5
+export function askCycleQuestion(s: GameState, fleet: FleetId, cycle: Readonly<CycleRun>): string | null {
+  if (s.day - lastQuestionDay(s) < daysForMinutes(FORECAST_MIN_GAP_MINUTES, s.phase.current)) return null;
+  const ratio = CYCLE_Q_RATIOS[(cycle.n - 1) % CYCLE_Q_RATIOS.length];
+  const X = cycleQuestionThresholdDays(cycle.knownMult, ratio);
+  const sg = s.signals;
+  const q: ForecastQuestion = {
+    id: `q${sg.nextQuestionId++}`, kind: 'cycle', key: `cycle:${fleet}:${cycle.n}`,
+    text: `${FLEET_NAMES[fleet]}舰队的第 ${cycle.n} 轮复制，会在 ${X} 天内完成吗？`,
+    askedDay: s.day, deadlineT: dayToYear(s.day + X), decisionId: null, p: null, resolved: false, outcome: null, resolvedDay: null,
+    refP: {
+      prior: cyclePredictiveP(priorGrid(), cycle.knownMult, X),
+      panel: cyclePredictiveP(replicationGrid(s.replication.obs), cycle.knownMult, X),
+    },
+    meta: { fleet, n: cycle.n, thresholdDays: X },
+  };
+  pushQuestion(s, q);
+  q.decisionId = openDecision(s, makeSideQuestionDecision(
+    q, '复制题',
+    `${q.text}一轮的用时每次都有约 ±30% 的随机波动，已知的修正（自主程度、验证、送电、新场址等）已经算进门槛。填一个 0–100% 的概率，`
+      + '这一轮结束时揭晓，按 Brier 分数计入校准分。可以参考舰队页的“后验预测区间”。',
+  ));
+  return q.id;
 }
 
-/** 一轮结束、后验更新之后（replication.finishCycle 调）：第 3、8 轮结束时开参数题（kind 'param'，揭晓时结算）。地基：桩。 */
-export function maybeAskParamQuestion(_s: GameState): void {
-  // D5
+/** 一轮结束时（replication.finishCycle 调）：结算这一轮挂的复制题（days ≤ thresholdDays 为“发生”）。 */
+export function settleCycleQuestion(s: GameState, questionId: string | null, obs: Readonly<CycleObs>): void {
+  if (questionId === null) return;
+  const q = s.signals.questions.find((x) => x.id === questionId);
+  if (q === undefined || q.resolved || questionKind(q) !== 'cycle' || q.meta === undefined || !('thresholdDays' in q.meta)) return;
+  const outcome = obs.days <= q.meta.thresholdDays;
+  q.resolved = true;
+  q.outcome = outcome;
+  q.resolvedDay = s.day;
+  const verdict = outcome ? `在 ${q.meta.thresholdDays} 天内完成了（用了 ${obs.days} 天）` : `没有在 ${q.meta.thresholdDays} 天内完成（用了 ${obs.days} 天）`;
+  if (q.p !== null) {
+    const b = (q.p - (outcome ? 1 : 0)) ** 2;
+    q.brier = b;
+    logEvent(s, 'signals', `复制题揭晓：「${q.text}」——${verdict}。你填的是 ${Math.round(q.p * 100)}%，Brier 分数 ${b.toFixed(2)}`, 'info');
+  } else {
+    logEvent(s, 'signals', `复制题揭晓：「${q.text}」——${verdict}（这道题你没有作答，不计分）`, 'info');
+  }
+}
+
+/** 一轮结束、后验更新之后（replication.finishCycle 调）：全部舰队累计完成第 3、8 轮时各开一道参数题（揭晓时才结算）。 */
+export function maybeAskParamQuestion(s: GameState): void {
+  const done = s.belt.fleet.cyclesDone + s.swarm.fleet.cyclesDone;
+  if (!PARAM_Q_AFTER_CYCLES.includes(done)) return;
+  const key = `param:${done}`;
+  const sg = s.signals;
+  if (sg.questions.some((q) => q.key === key)) return;
+  const grid = replicationGrid(s.replication.obs);
+  let X = PARAM_Q_X_FIRST_YEARS;
+  if (done !== PARAM_Q_AFTER_CYCLES[0]) {
+    // 第二道起：在备选门槛里取公开后验概率离 50% 更远的一个（平局取靠前的）
+    let best = PARAM_Q_X_CHOICES_YEARS[0], bestDist = -1;
+    for (const x of PARAM_Q_X_CHOICES_YEARS) {
+      const d = Math.abs(paramPosteriorP(grid, x) - 0.5);
+      if (d > bestDist) { best = x; bestDist = d; }
+    }
+    X = best;
+  }
+  const q: ForecastQuestion = {
+    id: `q${sg.nextQuestionId++}`, kind: 'param', key,
+    text: `这条世界线的太空工业倍增时间，短于 ${X} 年吗？`,
+    askedDay: s.day, deadlineT: dayToYear(s.day), decisionId: null, p: null, resolved: false, outcome: null, resolvedDay: null,
+    refP: { prior: paramPriorP(X), panel: paramPosteriorP(grid, X) },
+    meta: { thresholdYears: X },
+  };
+  pushQuestion(s, q);
+  q.decisionId = openDecision(s, makeSideQuestionDecision(
+    q, '参数题',
+    `${q.text}这是对隐藏的世界线参数的判断：局中不会告诉你对不对，要等这一局揭晓才结算。填一个 0–100% 的概率，按 Brier 分数计入校准分。`
+      + '舰队每完成一轮，公开后验就收窄一点——可以先看看它现在的中位数和区间。',
+  ));
 }
 
 /** 年终预测题的决策草稿：题目 + 说明；答案是概率，用 answerForecast 行动填，默认选项“不作答”。 */

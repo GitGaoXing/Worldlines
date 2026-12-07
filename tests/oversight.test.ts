@@ -419,8 +419,9 @@ describe('对齐事故', () => {
     expect(s.oversight.lostControl).toBe(true);
     expect(s.oversight.lostControlDay).toBe(0);
     expect(s.oversight.risk).toBe(1);
-    expect(s.events.pending).toBeNull();
+    expect(s.events.pending?.kind).toBe('ending');   // M5 D5c：失控之后开结局决策（不是事故决策）
     expect(s.events.log.some((e) => e.kind === 'oversight' && e.text.includes('失控'))).toBe(true);
+    applyAction(s, { type: 'answerDecision', decisionId: s.events.pending!.id, optionId: 'watch' });   // 看下去：旁观模式，时间照走
     advance(s, 60, { policy: answerDefaultsPolicy });
     expect(s.oversight.incidents).toBe(0);
     expect(s.oversight.lostControl).toBe(true);

@@ -15,16 +15,24 @@
 // 随机流：不抽。
 
 import {
+  CAL_MIN_ANSWERS, CAL_RELIABILITY_BINS, FRONTIER_WARNING_RESEARCH_MULT,
   INSIGHT_BY_ENDING, INSIGHT_BY_PHASE, INSIGHT_CAL_FULL_ANSWERED, INSIGHT_CAL_MAX, INSIGHT_CAL_MIN_ANSWERED, INSIGHT_CAL_PER_SKILL,
   INSTRUMENT_NOISE_FACTOR, PRESETS_PER_RUN_MAX, PRESET_DELEGATION_AUTONOMY, PRESET_EARLY_POWER_W, PRESET_EARLY_TERAFAB_SIZE, PRESET_STEPS_MAX,
-  SIDEKICK_WARNED_MAX, UNLOCK_PRICE,
+  REPL_POSTERIOR_T_MAX_YEARS, REPL_POSTERIOR_T_MIN_YEARS,
+  SIDEKICK_LEAD_OOM, SIDEKICK_QUARTERS, SIDEKICK_WARN_MIN_PHASE, SIDEKICK_WARN_QUARTERS, SIDEKICK_WARNED_MAX, SYMBIOSIS_UNSUP_SHARE_MAX, UNLOCK_PRICE,
 } from '../data/balance';
-import { applyAction, type ActionResult, type DecisionAction, type MetaAction } from './actions';
-import type { Decision } from './events';
-import { logEvent } from './events';
-import type { Autonomy } from './oversight';
+import { PRIORS } from '../data/priors';
+import { applyAction, applyActionUngated, type Action, type ActionResult, type DecisionAction, type MetaAction } from './actions';
+import { dayToYear } from './calendar';
+import { playerKardashev } from './derived';
+import { logEvent, openDecision, type Decision, type DecisionDraft } from './events';
+import { neuralinkLevel, type Autonomy } from './oversight';
+import { phaseComplete } from './phases';
 import type { Policy } from './policy';
-import type { SignalKind } from './signals';
+import { cycleBaseDaysFromTeff, normCdf, replicationPosterior, settleParamOutcome } from './replication';
+import { gapOOM } from './research';
+import { Z95 } from './rng';
+import { questionKind, type ForecastQuestion, type ForecastQuestionKind, type SignalKind } from './signals';
 import type { GameState } from './state';
 
 // ============================================================================
@@ -142,6 +150,7 @@ export function checkRunInvariants(s: Readonly<GameState>): string | null {
   if (r.over && r.ending === null) return 'I-14：已揭晓，但没有结局';
   if (r.mode === 'spectator' && r.ending?.kind !== 'runaway') return `I-14：旁观模式，结局却是 ${r.ending?.kind ?? '无'}`;
   if (r.mode === 'contractor' && r.ending?.kind !== 'sidekick') return `I-14：承包商模式，结局却是 ${r.ending?.kind ?? '无'}`;
+  if (r.mode === 'spectator' && !r.over && spectatorActed(s)) return 'I-14：旁观模式下当天有玩家行动被执行';
   if (r.ending !== null && !(r.ending.day <= s.day && (ENDING_KINDS as readonly string[]).includes(r.ending.kind))) {
     return `I-14：结局 ${r.ending.kind} 记在第 ${r.ending.day} 天（今天 ${s.day}）`;
   }
@@ -149,22 +158,493 @@ export function checkRunInvariants(s: Readonly<GameState>): string | null {
 }
 
 // ============================================================================
-// D5 段：结局与校准（地基：桩）
+// D5 段：结局与校准（D5c）
 // ============================================================================
 
-/** 结局判定、配角计数、开 'ending' 决策（tick 槽 11b）。地基：空操作（D5 实现，见设计 10.1）。 */
-export function stepEndings(_s: GameState): void {
-  // D5：if (run.ending !== null) 维持模式；失控 → runaway；配角计数 ≥ SIDEKICK_QUARTERS → sidekick；阶段六门槛 → dyson / symbiosis。
+/** 结局的名字（日志与决策标题用）。 */
+const ENDING_NAMES: Readonly<Record<EndingKind, string>> = {
+  dyson: '戴森文明', symbiosis: '人机共生', runaway: '失控', sidekick: '配角',
+};
+
+/** 结局那天的卡尔达舍夫指数：阶段六有计算层读数就用它（按计算功率算），否则用玩家掌控的总功率。 */
+function endingKardashev(s: Readonly<GameState>): number {
+  const k = s.brain.metrics.kCompute;
+  return k > 0 ? k : playerKardashev(s as GameState);
 }
 
-/** 'ending'、'frontierWarning' 的处理（地基：桩，接受任何已有选项、不改状态，免得决策卡住时间）。 */
-export function resolveMetaDecision(_s: GameState, _d: Decision, _optionId: string): ActionResult {
+/** 'ending' 决策的草稿（选项见设计 10.6；默认第一个 = 揭晓）。 */
+function makeEndingDecision(kind: EndingKind, reason: string): DecisionDraft {
+  const reveal = { id: 'reveal', label: '揭晓这条世界线', detail: '这一局结束：看隐藏的世界线参数、里程碑时间线、预测题与校准分。' };
+  let options: DecisionDraft['options'];
+  let body: string;
+  switch (kind) {
+    case 'dyson':
+      options = [reveal];
+      body = `${reason}这一局到这里结束，接下来揭晓这条世界线。`;
+      break;
+    case 'symbiosis':
+      options = [reveal];
+      body = `${reason}这是真结局：人类没有被甩在后面。这一局到这里结束，接下来揭晓这条世界线。`;
+      break;
+    case 'runaway':
+      options = [reveal, { id: 'watch', label: '看下去', detail: '进入旁观模式：你的行动不再被执行，时间照常走，随时可以揭晓。' }];
+      body = `${reason}Grok 不再听指挥了。进度条还在走，但已经不是你在推。`;
+      break;
+    case 'sidekick':
+      options = [reveal, { id: 'continue', label: '作为承包商继续', detail: '继续经营，但结局已经定了，戴森与共生不再判定；随时可以揭晓。' }];
+      body = `${reason}前沿已经把你甩在后面很久了：你的集团成了别人的承包商。`;
+      break;
+  }
+  return { kind: 'ending', title: `结局：${ENDING_NAMES[kind]}`, body, options, defaultOptionId: 'reveal', ref: kind };
+}
+
+/**
+ * 定结局：写 run.ending（定了不改，I-14）、按结局设模式（失控 → 旁观；配角 → 承包商）、记日志、开 'ending' 决策。
+ * 已经有结局时什么都不做并返回 false。
+ */
+export function setEnding(s: GameState, kind: EndingKind, reason: string): boolean {
+  const r = s.run;
+  if (r.ending !== null) return false;
+  r.ending = { kind, day: s.day, phase: s.phase.current, kCompute: endingKardashev(s), reason };
+  if (kind === 'runaway') r.mode = 'spectator';
+  else if (kind === 'sidekick') r.mode = 'contractor';
+  logEvent(s, 'ending', `结局：${ENDING_NAMES[kind]}。${reason}`, kind === 'dyson' || kind === 'symbiosis' ? 'good' : 'bad');
+  openDecision(s, makeEndingDecision(kind, reason));
+  return true;
+}
+
+/** 前沿预警决策（设计 10.4）：连续被甩开的季度数到了预警点。 */
+function makeFrontierWarningDecision(streakQ: number): DecisionDraft {
+  const left = SIDEKICK_QUARTERS - streakQ;
+  return {
+    kind: 'frontierWarning', title: `前沿已经领先你 ${SIDEKICK_LEAD_OOM} 个量级以上`,
+    body: `前沿已经领先你 ${SIDEKICK_LEAD_OOM} 个量级以上，而且连续 ${streakQ} 个季度了（约 ${(streakQ / 4).toFixed(0)} 年）。`
+      + `再这样 ${left} 个季度（约 ${(left / 4).toFixed(0)} 年），你的集团就成了前沿的承包商。`,
+    options: [
+      { id: 'ack', label: '知道了', detail: '不改变任何设置。' },
+      { id: 'train', label: '把出租的算力收回来训练', detail: '算力分配里出租的份额全部转给训练。' },
+      { id: 'research', label: '加研究预算', detail: `研究支出提高到现在的 ${FRONTIER_WARNING_RESEARCH_MULT} 倍。` },
+    ],
+    defaultOptionId: 'ack', ref: String(streakQ),
+  };
+}
+
+/** 季度快照刷新那天更新配角计数（设计 10.4）；第一次见到快照只记日期、不计数。 */
+function updateSidekick(s: GameState): void {
+  const sk = s.run.sidekick, snapDay = s.markets.snapshot.asOfDay;
+  if (snapDay === sk.lastSnapDay) return;
+  const first = sk.lastSnapDay < 0;
+  sk.lastSnapDay = snapDay;
+  if (first) return;
+  if (gapOOM(s) <= -SIDEKICK_LEAD_OOM) {
+    sk.streakQ++;
+    if (sk.streakQ > sk.maxStreakQ) sk.maxStreakQ = sk.streakQ;
+    if (s.phase.current >= SIDEKICK_WARN_MIN_PHASE && SIDEKICK_WARN_QUARTERS.includes(sk.streakQ) && sk.streakQ < SIDEKICK_QUARTERS && !sk.warned.includes(sk.streakQ)
+        && sk.warned.length < SIDEKICK_WARNED_MAX) {
+      sk.warned.push(sk.streakQ);
+      logEvent(s, 'ending', `前沿预警：连续 ${sk.streakQ} 个季度落后前沿 ${SIDEKICK_LEAD_OOM} 个量级以上`, 'bad');
+      openDecision(s, makeFrontierWarningDecision(sk.streakQ));
+    }
+  } else {
+    sk.streakQ = 0;
+  }
+}
+
+/**
+ * 结局判定（tick 槽 11b，phases 之后、世界层之前；设计 10.1）：
+ * 有结局就什么都不做（模式在 setEnding 时已定）；否则同一天多个条件按顺序——失控压过一切，然后配角，然后阶段六终局（共生或戴森）。
+ * 共生读 52 周窗口的历史最大 worstYearShare（Q-3、QB-2），不读瞬时值。热路径不分配内存。
+ */
+export function stepEndings(s: GameState): void {
+  answerStandingPresets(s);   // 常设授权（E5 段，W-12）：当天开出、被预案覆盖的决策当天回答
+  const r = s.run;
+  if (r.ending !== null) {
+    if (r.mode === 'spectator') autoAnswerDecisions(s);
+    return;
+  }
+  updateSidekick(s);
+  if (s.oversight.lostControl) {
+    setEnding(s, 'runaway', `对齐风险到了 100%（第 ${s.oversight.lostControlDay ?? s.day} 天）：无人看管的自动化失控。`);
+  } else if (r.sidekick.streakQ >= SIDEKICK_QUARTERS) {
+    setEnding(s, 'sidekick', `连续 ${r.sidekick.streakQ} 个季度落后前沿 ${SIDEKICK_LEAD_OOM} 个量级以上。`);
+  } else if (s.phase.current === 6 && phaseComplete(s)) {
+    if (neuralinkLevel(s) >= 4 && s.oversight.worstYearShare <= SYMBIOSIS_UNSUP_SHARE_MAX) {
+      setEnding(s, 'symbiosis', `经过计算层的功率达到 10²⁶ W，Neuralink 4 级，任何连续 12 个月无人看管的自动化都不超过 ${Math.round(SYMBIOSIS_UNSUP_SHARE_MAX * 100)}%。`);
+    } else {
+      setEnding(s, 'dyson', '经过计算层的功率达到 10²⁶ W。');
+    }
+  }
+}
+
+/**
+ * 旁观模式（设计 10.3）：待决决策当天按默认选项自动回答（在 sim 里做，不靠界面）。'ending' 决策留给玩家（揭晓 / 看下去）。
+ * 走 applyActionUngated：这是 Grok 的回答，不是玩家的行动。
+ */
+function autoAnswerDecisions(s: GameState): void {
+  for (let i = 0; i < 64; i++) {
+    const d = s.events.pending;
+    if (d === null || d.kind === 'ending') return;
+    const r = applyActionUngated(s, { type: 'answerDecision', decisionId: d.id, optionId: d.defaultOptionId });
+    if (!r.ok) return;
+  }
+}
+
+/** 揭晓：置 run.over，并结算参数题（局中不给反馈的题到这里才有结果）。要有结局；已经揭晓过返回 false。 */
+export function revealRun(s: GameState): boolean {
+  const r = s.run;
+  if (r.ending === null || r.over) return false;
+  r.over = true;
+  settleParamQuestions(s);
+  logEvent(s, 'ending', '这一局揭晓了：时间不再推进', 'info');
+  return true;
+}
+
+/** 参数题揭晓时结算（replication.settleParamOutcome 读隐藏的 T，只许在这里、且 run.over 之后调）。 */
+export function settleParamQuestions(s: GameState): void {
+  if (!s.run.over) return;
+  for (const q of s.signals.questions) {
+    if (q.resolved || questionKind(q) !== 'param' || q.meta === undefined || !('thresholdYears' in q.meta)) continue;
+    const outcome = settleParamOutcome(s, q.meta.thresholdYears);
+    q.resolved = true;
+    q.outcome = outcome;
+    q.resolvedDay = s.day;
+    if (q.p !== null) q.brier = (q.p - (outcome ? 1 : 0)) ** 2;
+  }
+}
+
+/** 'ending'、'frontierWarning' 的处理。 */
+export function resolveMetaDecision(s: GameState, d: Decision, optionId: string): ActionResult {
+  if (d.kind === 'ending') {
+    if (optionId === 'reveal') revealRun(s);
+    return { ok: true };   // 'watch'、'continue'：模式在定结局时已设
+  }
+  // frontierWarning
+  const c = s.compute.alloc;
+  if (optionId === 'train') {
+    if (c.lease > 0) return applyAction(s, { type: 'setComputeAllocation', lease: 0, serve: c.serve, train: c.train + c.lease });
+  } else if (optionId === 'research') {
+    const g = s.grok;
+    if (g.researchUsdPerYear > 0) g.researchUsdPerYear *= FRONTIER_WARNING_RESEARCH_MULT;
+  }
   return { ok: true };
 }
 
-/** endRun 等 run 切片的行动（地基：桩，一律拒绝、不改状态）。 */
-export function handleMetaAction(_s: GameState, a: MetaAction): ActionResult {
-  return { ok: false, code: 'unsupported', message: `“${a.type === 'endRun' ? '揭晓' : a.type}”还没有实现` };
+/** endRun：有结局才允许；揭晓这一局。 */
+export function handleMetaAction(s: GameState, a: MetaAction): ActionResult {
+  if (a.type !== 'endRun') return { ok: false, code: 'unsupported', message: `“${String((a as { type: unknown }).type)}”还没有实现` };
+  if (s.run.ending === null) return { ok: false, code: 'blocked', message: '还没有结局，不能揭晓' };
+  if (s.run.over) return { ok: false, code: 'blocked', message: '这一局已经揭晓了' };
+  revealRun(s);
+  return { ok: true };
+}
+
+/**
+ * 旁观模式的行动闸门（actions.applyAction 在形状校验之后调）：失控之后玩家的行动一律被拒（“Grok 不再听指挥”），
+ * 例外：endRun；回答待决决策——只能选默认选项（sim 自己会自动回答，这是给外部策略的后备），'ending' 决策可以选任何选项。
+ * 不在旁观模式返回 null（放行）。
+ */
+export function spectatorBlocks(s: Readonly<GameState>, a: Action): ActionResult | null {
+  if (s.run.mode !== 'spectator') return null;
+  if (a.type === 'endRun') return null;
+  if (a.type === 'answerDecision') {
+    const d = s.events.pending;
+    if (d !== null && d.id === a.decisionId && (d.kind === 'ending' || a.optionId === d.defaultOptionId)) return null;
+  }
+  return { ok: false, code: 'blocked', message: 'Grok 不再听指挥：这一局只能旁观（可以随时揭晓）' };
+}
+
+/**
+ * 旁观时的“当天没有行动被执行”检查用的记号（I-14）：调度员在槽 0 做完 Grok 的代做之后记下“行动数 − 决策回答数”，一天结束时的检查要求它没变
+ * （决策回答只能是默认选项，不算行动）。只用于检查，不影响模拟；不进存档（克隆出的状态没有记号 = 不检查）。
+ */
+const spectatorMark = new WeakMap<object, number>();
+
+/** 调度员在旁观模式的槽 0 调：记下记号。 */
+export function markSpectatorDay(s: GameState): void {
+  spectatorMark.set(s, s.stats.actionsApplied - s.stats.decisionsAnswered);
+}
+
+/** 旁观模式下，自上次记号以来有没有行动被执行（没有记号返回 false）。 */
+function spectatorActed(s: Readonly<GameState>): boolean {
+  const m = spectatorMark.get(s);
+  return m !== undefined && s.stats.actionsApplied - s.stats.decisionsAnswered !== m;
+}
+
+// ----------------------------------------------------------------------------
+// 校准分（设计第 12 节，Q-7）
+// ----------------------------------------------------------------------------
+
+/** 一道题的参照概率（先验答题者、面板答题者）。 */
+export interface CalibrationRef { prior?: number; panel?: number }
+
+/** 可靠性图的一箱：p ∈ [lo, hi)（最后一箱含 1）。n = 0 时 meanP、freq 为 null。 */
+export interface ReliabilityBin { lo: number; hi: number; n: number; meanP: number | null; freq: number | null }
+
+/** 一个参照答题者与玩家在同一作答子集上的对照。 */
+export interface CalibrationVs { n: number; brierPlayer: number | null; brierRef: number | null }
+
+export interface CalibrationSummary {
+  /** 已揭晓的题数（分母；没揭晓的不计）。 */
+  nAsked: number;
+  /** 其中作答了的题数。 */
+  nAnswered: number;
+  /** 玩家在全部作答题上的 Brier（没作答为 null）。 */
+  brier: number | null;
+  /** 作答少于 CAL_MIN_ANSWERS 题不评（技巧分为 null、不发校准洞见）。 */
+  rated: boolean;
+  /** 先验答题者：在“作答且有先验概率”的子集上的对照（brierPlayer 是玩家在同一子集上的 Brier）。 */
+  vsPrior: CalibrationVs;
+  /** 面板答题者：同上。 */
+  vsPanel: CalibrationVs;
+  /** 先验、面板答题者在各自子集上的 Brier（= vsPrior.brierRef、vsPanel.brierRef）。 */
+  brierPrior: number | null;
+  brierPanel: number | null;
+  /** 技巧分 = 1 − B玩家 / B先验（同一子集；没评、子集不足 CAL_MIN_ANSWERS 或 B先验 = 0 为 null）。 */
+  skill: number | null;
+  /** 1 − B玩家 / B面板（“比面板好多少”，通常为负）。 */
+  skillVsPanel: number | null;
+  reliability: ReliabilityBin[];
+}
+
+/**
+ * 校准汇总（纯函数）。只算已揭晓且作答的题；玩家的概率只认 firstAnswers（每道题第一次作答，Q-5；读档重答不改）——
+ * 给了 firstAnswers 就只用它（里面没有 = 没作答），不给就用题目上的 p（工具与测试）。参照概率：refs[题 id]，没有就用题目自带的 refP
+ * （复制题、参数题开题时写好的；年终题的先验与面板概率由界面经推演 Worker 与侧缓存给）。参照分在“同一作答子集”上算，挑题不会让技巧分虚高。
+ */
+export function calibrationSummary(
+  questions: readonly ForecastQuestion[], firstAnswers?: Readonly<Record<string, number>>, refs?: Readonly<Record<string, CalibrationRef>>,
+): CalibrationSummary {
+  const B = CAL_RELIABILITY_BINS;
+  const binN = new Array<number>(B).fill(0), binP = new Array<number>(B).fill(0), binO = new Array<number>(B).fill(0);
+  let nAsked = 0, nAnswered = 0, sum = 0;
+  let nPri = 0, sPriPlayer = 0, sPri = 0, nPan = 0, sPanPlayer = 0, sPan = 0;
+  for (const q of questions) {
+    if (!q.resolved || q.outcome === null) continue;
+    nAsked++;
+    const p = firstAnswers !== undefined ? firstAnswers[q.id] : (q.p ?? undefined);
+    if (p === undefined || !Number.isFinite(p) || p < 0 || p > 1) continue;
+    const o = q.outcome ? 1 : 0, e = (p - o) * (p - o);
+    nAnswered++;
+    sum += e;
+    const bi = Math.min(B - 1, Math.floor(p * B));
+    binN[bi]++; binP[bi] += p; binO[bi] += o;
+    const ref = refs?.[q.id] ?? q.refP;
+    if (ref !== undefined && ref.prior !== undefined && Number.isFinite(ref.prior)) {
+      nPri++; sPriPlayer += e; sPri += (ref.prior - o) * (ref.prior - o);
+    }
+    if (ref !== undefined && ref.panel !== undefined && Number.isFinite(ref.panel)) {
+      nPan++; sPanPlayer += e; sPan += (ref.panel - o) * (ref.panel - o);
+    }
+  }
+  const rated = nAnswered >= CAL_MIN_ANSWERS;
+  const mean = (x: number, n: number): number | null => (n > 0 ? x / n : null);
+  const skillOf = (n: number, sPlayer: number, sRef: number): number | null =>
+    rated && n >= CAL_MIN_ANSWERS && sRef > 0 ? 1 - sPlayer / sRef : null;
+  const reliability: ReliabilityBin[] = [];
+  for (let i = 0; i < B; i++) {
+    reliability.push({ lo: i / B, hi: (i + 1) / B, n: binN[i], meanP: mean(binP[i], binN[i]), freq: mean(binO[i], binN[i]) });
+  }
+  return {
+    nAsked, nAnswered, brier: mean(sum, nAnswered), rated,
+    vsPrior: { n: nPri, brierPlayer: mean(sPriPlayer, nPri), brierRef: mean(sPri, nPri) },
+    vsPanel: { n: nPan, brierPlayer: mean(sPanPlayer, nPan), brierRef: mean(sPan, nPan) },
+    brierPrior: mean(sPri, nPri), brierPanel: mean(sPan, nPan),
+    skill: skillOf(nPri, sPriPlayer, sPri), skillVsPanel: skillOf(nPan, sPanPlayer, sPan),
+    reliability,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 揭晓数据的纯选择器（设计第 11 节）。读隐藏量（世界线参数、世界里程碑真实日期、隐藏的 T）之前先查 revealAllowed：
+// 没有结局、这一局也没揭晓时返回 null（拒绝读）。面板各时点的区间存在界面层的侧缓存（Q-6），这里只定输入的形状。
+// ----------------------------------------------------------------------------
+
+/** 可以读隐藏量吗：结局已定，或这一局已经揭晓。 */
+export function revealAllowed(s: Readonly<GameState>): boolean {
+  return s.run.ending !== null || s.run.over;
+}
+
+/** 侧缓存里面板对一个参数最后一次给的后验：中位与 80% 区间。 */
+export interface PanelParamInterval { median: number; lo80: number; hi80: number }
+
+/** 隐藏参数表的一行。先验的中位与 90% 区间对不适用的先验种类（开关、固定值）为 null。 */
+export interface RevealParamRow {
+  key: string;
+  label: string;
+  unit: string;
+  /** 真值（开关参数记 0 / 1）。 */
+  truth: number;
+  priorMedian: number | null;
+  priorP5: number | null;
+  priorP95: number | null;
+  /** 真值在先验里的分位（0–1）；不适用为 null。 */
+  truthQuantile: number | null;
+  panelMedian: number | null;
+  panelLo80: number | null;
+  panelHi80: number | null;
+}
+
+/** 隐藏参数表：每个先验键的真值、先验中位与 90% 区间、真值在先验里的分位、面板最后一次的后验（侧缓存给；没有就 null）。结局之前返回 null。 */
+export function revealParamTable(s: Readonly<GameState>, panel?: Readonly<Record<string, PanelParamInterval>>): RevealParamRow[] | null {
+  if (!revealAllowed(s)) return null;
+  const rows: RevealParamRow[] = [];
+  for (const sp of PRIORS) {
+    if (sp.kind === 'fixed') continue;
+    const v = Number(s.world.params[sp.key]);
+    let med: number | null = null, p5: number | null = null, p95: number | null = null, q: number | null = null;
+    switch (sp.kind) {
+      case 'lognormal': {
+        const sd = Math.log(sp.p95 / sp.p5) / (2 * Z95);
+        med = sp.median; p5 = sp.p5; p95 = sp.p95; q = normCdf(Math.log(v / sp.median) / sd);
+        break;
+      }
+      case 'normal': {
+        const sd = (sp.p95 - sp.p5) / (2 * Z95);
+        med = sp.mean; p5 = sp.p5; p95 = sp.p95; q = normCdf((v - sp.mean) / sd);
+        break;
+      }
+      case 'asymLog10': {
+        const x = Math.log10(v / sp.median);
+        med = sp.median; p5 = sp.median * 10 ** (-Z95 * sp.scaleLo); p95 = sp.median * 10 ** (Z95 * sp.scaleHi);
+        q = normCdf(x / (x < 0 ? sp.scaleLo : sp.scaleHi));
+        break;
+      }
+      case 'uniform': {
+        const w = sp.max - sp.min;
+        med = sp.min + 0.5 * w; p5 = sp.min + 0.05 * w; p95 = sp.min + 0.95 * w; q = (v - sp.min) / w;
+        break;
+      }
+      default: break;   // switchUniform、bernoulli：只给真值
+    }
+    const pn = panel?.[sp.key];
+    rows.push({
+      key: sp.key, label: sp.label, unit: sp.unit, truth: v, priorMedian: med, priorP5: p5, priorP95: p95, truthQuantile: q,
+      panelMedian: pn?.median ?? null, panelLo80: pn?.lo80 ?? null, panelHi80: pn?.hi80 ?? null,
+    });
+  }
+  return rows;
+}
+
+/** 侧缓存里面板在某个季度给的一个里程碑的区间（小数年）。 */
+export interface PanelMilestoneBand { key: string; t: number; lo80: number; median: number; hi80: number }
+
+/** 时间线上的一个世界里程碑：真实发生的时间（没发生为 null）与面板在各季度给的区间。 */
+export interface RevealMilestone { key: string; trueT: number | null; bands: PanelMilestoneBand[] }
+
+/** 玩家的一道年终题在时间线上的点。 */
+export interface RevealAnswerPoint { id: string; key: string; askedDay: number; deadlineT: number; p: number | null; outcome: boolean | null }
+
+export interface RevealTimeline {
+  milestones: RevealMilestone[];
+  answers: RevealAnswerPoint[];
+  /** 世界模型对这条线的太空段推演（Q-11：游戏里不显示、不出题，只在揭晓页对照）：K1、K2 的世界日期，小数年。 */
+  worldSpace: { k1T: number | null; k2T: number | null };
+  /** 玩家自己进入各阶段的游戏日（下标 1–6，未到 −1），与上面的世界推演对照。 */
+  playerPhaseEnteredDay: number[];
+}
+
+/** 里程碑时间线：世界里程碑真实日期对照面板区间（侧缓存给）、玩家的年终题回答、世界层太空段的推演。结局之前返回 null。 */
+export function revealTimeline(s: Readonly<GameState>, bands: readonly PanelMilestoneBand[] = []): RevealTimeline | null {
+  if (!revealAllowed(s)) return null;
+  const ms = s.world.state.ms as Readonly<Record<string, number | undefined>>;
+  const keys: string[] = [];
+  for (const k of Object.keys(ms)) if (k !== 'K1' && k !== 'K2' && ms[k] !== undefined) keys.push(k);
+  for (const b of bands) if (!keys.includes(b.key)) keys.push(b.key);
+  const milestones = keys.map((key): RevealMilestone => ({ key, trueT: ms[key] ?? null, bands: bands.filter((b) => b.key === key) }));
+  const answers: RevealAnswerPoint[] = [];
+  for (const q of s.signals.questions) {
+    if (questionKind(q) !== 'milestone') continue;
+    answers.push({ id: q.id, key: q.key, askedDay: q.askedDay, deadlineT: q.deadlineT, p: q.p, outcome: q.outcome });
+  }
+  return {
+    milestones, answers, worldSpace: { k1T: ms.K1 ?? null, k2T: ms.K2 ?? null }, playerPhaseEnteredDay: s.phase.enteredDay.slice(),
+  };
+}
+
+/** “T 这一节”的一个点：公开观测到第 n 条时的后验（基准用时，天；knownMult = 1 的中位与 80% 区间）。 */
+export interface RevealPosteriorPoint { n: number; medianDays: number; lo80Days: number; hi80Days: number }
+
+export interface RevealCycleSection {
+  /** 隐藏的 T_eff 真值，年（按引擎的口径）。 */
+  teffYears: number;
+  /** 同一个真值换成“一轮基准用时”，天——与后验点同一个量纲，画图时对照。 */
+  baseDays: number;
+  /** 玩家的后验随观测条数收窄的带（从 replication.obs 重算，纯函数）。 */
+  band: RevealPosteriorPoint[];
+}
+
+/** 逐点后验最多取多少个（观测多时均匀抽稀，保留最后一个；揭晓页画图用）。 */
+const REVEAL_BAND_MAX_POINTS = 64;
+
+/**
+ * T 这一节：真值与后验带。真值用 replication.settleParamOutcome（“T_eff < X 年？”）二分求出——meta.ts 不直接读世界线里的隐藏参数名
+ * （信息边界测试），也不改 replication.ts；若 replication 以后提供直接读 T_eff 的函数，换掉这里的二分。结局之前返回 null。
+ */
+export function revealCycleSection(s: Readonly<GameState>): RevealCycleSection | null {
+  if (!revealAllowed(s)) return null;
+  let lo = REPL_POSTERIOR_T_MIN_YEARS / 100, hi = REPL_POSTERIOR_T_MAX_YEARS * 100;
+  for (let i = 0; i < 80; i++) {
+    const mid = Math.sqrt(lo * hi);
+    if (settleParamOutcome(s, mid)) hi = mid; else lo = mid;
+  }
+  const teff = Math.sqrt(lo * hi);
+  const obs = s.replication.obs, n = obs.length;
+  const step = n > REVEAL_BAND_MAX_POINTS ? Math.ceil(n / REVEAL_BAND_MAX_POINTS) : 1;
+  const band: RevealPosteriorPoint[] = [];
+  for (let i = 1; i <= n; i++) {
+    if (i % step !== 0 && i !== n) continue;
+    const p = replicationPosterior(obs.slice(0, i));
+    band.push({ n: i, medianDays: p.medianDays, lo80Days: p.lo80Days, hi80Days: p.hi80Days });
+  }
+  return { teffYears: teff, baseDays: cycleBaseDaysFromTeff(teff), band };
+}
+
+/** 预测题表的一行（设计 11.1 第 4 项）。 */
+export interface RevealQuestionRow {
+  id: string;
+  kind: ForecastQuestionKind;
+  text: string;
+  askedDay: number;
+  /** 玩家第一次作答的概率（没作答为 null）。 */
+  p: number | null;
+  priorP: number | null;
+  panelP: number | null;
+  /** 结果（没揭晓为 null）。 */
+  outcome: boolean | null;
+  brierPlayer: number | null;
+  brierPrior: number | null;
+  brierPanel: number | null;
+}
+
+/** 预测题表：玩家（第一次作答）、先验答题者、面板答题者各自的概率与 Brier。结局之前返回 null（参数题的结果要等揭晓）。 */
+export function revealQuestionTable(
+  s: Readonly<GameState>, firstAnswers?: Readonly<Record<string, number>>, refs?: Readonly<Record<string, CalibrationRef>>,
+): RevealQuestionRow[] | null {
+  if (!revealAllowed(s)) return null;
+  const rows: RevealQuestionRow[] = [];
+  for (const q of s.signals.questions) {
+    const p = firstAnswers !== undefined ? (firstAnswers[q.id] ?? null) : q.p;
+    const ref = refs?.[q.id] ?? q.refP;
+    const o = q.resolved && q.outcome !== null ? (q.outcome ? 1 : 0) : null;
+    const bs = (x: number | null | undefined): number | null => (x !== null && x !== undefined && o !== null ? (x - o) * (x - o) : null);
+    rows.push({
+      id: q.id, kind: questionKind(q), text: q.text, askedDay: q.askedDay, p, priorP: ref?.prior ?? null, panelP: ref?.panel ?? null,
+      outcome: o === null ? null : o === 1, brierPlayer: bs(p), brierPrior: bs(ref?.prior), brierPanel: bs(ref?.panel),
+    });
+  }
+  return rows;
+}
+
+/** 揭晓页的经营汇总卡（与校准卡分开，不混成一个分数）：结局、年份、各阶段进入日。没有结局返回 null。 */
+export interface RevealRunCard { ending: EndingRecord; year: number; phaseDays: number[]; maxSidekickStreakQ: number; worstYearShare: number }
+
+export function revealRunCard(s: Readonly<GameState>): RevealRunCard | null {
+  const e = s.run.ending;
+  if (e === null) return null;
+  return {
+    ending: e, year: dayToYear(e.day), phaseDays: s.phase.enteredDay.slice(), maxSidekickStreakQ: s.run.sidekick.maxStreakQ,
+    worstYearShare: s.oversight.worstYearShare,
+  };
 }
 
 // ============================================================================
@@ -184,7 +664,7 @@ function fireOnce(s: GameState, id: PresetId, label: string, condition: boolean,
  * 预案触发（tick 槔 0b，dispatcher 之后、events 之前）：只发正常行动（applyAction，校验照常）；每张预案最多触发一次，
  * 记进 run.presetsFired（成功失败都记，所以最多 3 条：earlyPower、earlyTerafab、delegationTemplate）。
  *
- * 常设授权（boardMandate、releaseCadence）不在这里处理，见下面 presetAnswerPolicy 的说明：这个函数排在 stepEvents
+ * 常设授权（boardMandate、releaseCadence）不在这里处理（W-12：在槽 11b 的 answerStandingPresets 里回答）：这个函数排在 stepEvents
  * 之前，当天新开的决策要等下一天才会挡住推进（tick.ts「决策阻塞时间」），而下一天 stepDayInPlace 一进来就会因为
  * pending 非空直接抛 TimeBlockedError，根本不会跑到这个函数——常设授权没法靠 stepPresets 自己接进固定的 tick 顺序。
  */
@@ -236,6 +716,24 @@ export const presetAnswerPolicy: Policy = (s) => {
   const pa = presetDecisionAnswer(s);
   return pa === null ? [] : [pa.action];
 };
+
+/** 一天里自动回答的轮数护栏（防死循环，不是游戏数）。 */
+const STANDING_ANSWER_GUARD = 64;
+
+/**
+ * 常设授权的统一钩子（调度方 W-12，2026-12-07）：tick 槽 11b（stepEndings 开头）调。当天 stepEvents 开出来、被 loadout 的
+ * 常设授权覆盖的决策，当天就按默认选项回答（经 applyAction 的正常回答路径，校验照常）。旁观模式的自动回答在同一个槽
+ * （autoAnswerDecisions）。游戏循环、离线推进、自动玩家与回放都走 step，所以都生效，不用各自接 policy；
+ * presetAnswerPolicy 留作 advance 的后备（决策已经答掉时它返回空）。没带这两张预案时什么都不做（阶段一至三基线不变）。
+ */
+export function answerStandingPresets(s: GameState): void {
+  for (let i = 0; i < STANDING_ANSWER_GUARD; i++) {
+    const pa = presetDecisionAnswer(s);
+    if (pa === null) return;
+    const r = applyAction(s, pa.action);
+    if (!r.ok) return;
+  }
+}
 
 /** 仪器对某种信号读数噪声的倍数（≤ 1；内部评测给 horizonHours、horizonDoublingDays 的标准差乘 INSTRUMENT_NOISE_FACTOR）。
  *  没装仪器时恰好返回 1（m5-foundation 的“x × 1 逐位不变”测试）。 */

@@ -29,7 +29,7 @@ import { closePending, type Decision, type DecisionKind } from './events';
 import { BELT_ROUTES, handleBeltAction, resolveBeltDecision, type BeltRoute } from './belt';
 import { handleSwarmAction, resolveSwarmDecision, type StormPolicy, type SwarmSeedFrom } from './swarm';
 import { handleBrainAction, resolveBrainDecision } from './brain';
-import { handleMetaAction, resolveMetaDecision } from './meta';
+import { handleMetaAction, resolveMetaDecision, spectatorBlocks } from './meta';
 import { FLEET_IDS, MAX_VERIFY, type FleetId, type VerifyLevel } from './replication';
 import { resolveAlignmentBrinkDecision } from './oversight';
 import { ENTITY_IDS, type EntityId, type PublicEntityId } from './ids';
@@ -358,6 +358,18 @@ function answerForecast(s: GameState, a: ForecastAction): ActionResult {
  * 有待决决策时其他行动照样可以应用（它们是瞬时的；时间不走就行）。
  */
 export function applyAction(s: GameState, a: Action): ActionResult {
+  const bad = validateShape(a);
+  if (bad) return bad;
+  const blocked = spectatorBlocks(s, a);   // （M5，D5c）失控之后的旁观模式：玩家的行动被拒（endRun 与默认选项的决策回答除外）
+  if (blocked) return blocked;
+  return applyActionUngated(s, a);
+}
+
+/**
+ * （M5，D5c）不过旁观闸门的应用：Grok 自己的行动（旁观模式下调度员代做、自动回答决策）走这里；玩家与默认策略永远走 applyAction。
+ * 形状校验照做。
+ */
+export function applyActionUngated(s: GameState, a: Action): ActionResult {
   const bad = validateShape(a);
   if (bad) return bad;
   let r: ActionResult;

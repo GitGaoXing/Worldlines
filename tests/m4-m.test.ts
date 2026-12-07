@@ -305,6 +305,7 @@ describe('存档', () => {
     expect(r.migratedFrom).toBe(5);
     const m = r.state;
     expect(m.schema).toBe(7);
+    m.run.sidekick.lastSnapDay = s.run.sidekick.lastSnapDay;   // 迁移给初值 −1；D5c 的配角计数从第一个季度快照起维护它
     expect(withoutM4M(m)).toEqual(withoutM4M(s));
     expect(m.markets.snapshot).toEqual(snapshotFromReading(s.world.reading, s.day));
     expect(m.markets.snapshot.nextDay).toBe(2 * MARKET_SNAPSHOT_INTERVAL_DAYS - 1);

@@ -271,7 +271,8 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     const sp = 'orbital.metrics.specificPowerWPerKg';
     // M4-M 的 5 → 6 按设计给季度市场快照取存档时的真值、冲击与其方差全为 0、marketShock 流取派生种子（没存过档的一局是抽出来的），另比
     const snap = ['markets.snapshot', 'markets.shock', 'markets.shockVar', 'rng.marketShock'];
-    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && !snap.includes(p))).toEqual([]);
+    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && p !== 'run' && !snap.includes(p))   // run：D5c 的 sidekick.lastSnapDay 随游戏天数维护，新开局的值不同
+    ).toEqual([]);
     expect(m.markets.snapshot).toEqual(snapshotFromReading(m.world.reading, m.day));
     expect(m.markets.shock.every((z) => z === 0)).toBe(true);
     expect(m.markets.shockVar.every((v) => v === 0)).toBe(true);

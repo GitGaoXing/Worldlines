@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { applyAction } from '../src/sim/actions';
 import {
   buildRunSummary, defaultUnlocks, deserializeMetaSave, emptyMetaSave, exportMetaString, importMetaString, insightFor, instrumentNoiseFactor,
-  marketShockFactor, presetAnswerPolicy, purchaseUnlock, unlockPrice, validateLoadout, type InstrumentId, type MetaSave, type PresetId, type RunSummary,
+  answerStandingPresets, marketShockFactor, presetAnswerPolicy, purchaseUnlock, unlockPrice, validateLoadout, type InstrumentId, type MetaSave, type PresetId, type RunSummary,
 } from '../src/sim/meta';
 import { makeBoardDecision } from '../src/sim/economy';
 import { openDecision } from '../src/sim/events';
@@ -139,6 +139,18 @@ describe('E5：常设授权（boardMandate、releaseCadence）', () => {
     const r = advance(s, 1, { policy: presetAnswerPolicy });
     expect(r.stoppedBy).toBe('days');
     expect(r.daysStepped).toBe(1);
+  });
+
+  it('W-12：不接 policy 也生效——当天开出来的 board 决策在槽 11b 由 answerStandingPresets 按默认选项回答；不带预案时照常挡住', () => {
+    const s = freshRun(12, ['boardMandate']);
+    openDecision(s, makeBoardDecision(s));
+    answerStandingPresets(s);
+    expect(s.events.pending).toBeNull();
+    const without = freshRun(13, []);
+    const id = openDecision(without, makeBoardDecision(without));
+    answerStandingPresets(without);
+    expect(without.events.pending?.id).toBe(id);
+    expect(advance(without, 1).stoppedBy).toBe('decision');
   });
 });
 

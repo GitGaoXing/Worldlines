@@ -1877,6 +1877,35 @@ export const BRAIN_RECYCLE_YIELD = 0.8;
 export const LAYER_YIELD = 1;
 
 // ---- M5-D：结局与校准（meta.ts 的结局与校准段、signals.ts 的复制题与参数题；包 D5）----
+// 设计第 5.4、10、12 节；调度方 Q-3…Q-7。全部设定值；节奏相关的（配角年限、题间隔）I5 在真实 step 上定标。
+
+/** 配角：界面上的季度快照差距 gapOOM ≤ −它（量级）算“被前沿甩开”的一个季度（Q-4）。设定值。 */
+export const SIDEKICK_LEAD_OOM = 3;
+/** 配角：连续这么多个季度被甩开 → 配角结局（Q-4：20 个季度 = 5 年）。I5 定标。 */
+export const SIDEKICK_QUARTERS = 20;
+/** 配角预警：连续季度数到这些值时开一次 'frontierWarning'（每个值至多一次；个数不超过 SIDEKICK_WARNED_MAX）。设定值。 */
+export const SIDEKICK_WARN_QUARTERS: readonly number[] = [4, 12, 16];
+/**
+ * 前沿预警最早在哪个阶段开（默认 1 = 任何阶段）。默认策略在阶段三的快线上会落后前沿 3 个量级以上、连续 4 个季度，
+ * 所以阶段三会多出几个 frontierWarning 决策（只改“决策密度”的统计，别的读数不变）；要让阶段一至三的 simulate 与主干逐字相同就改成 4。设定值。
+ */
+export const SIDEKICK_WARN_MIN_PHASE = 1;
+/** 预警决策“加研究预算”选项：研究支出乘它。设定值。 */
+export const FRONTIER_WARNING_RESEARCH_MULT = 2;
+
+/** 复制题的门槛倍数 r：X = round(T_ref_days × knownMult × r)，按舰队的轮次 (n − 1) % 3 轮流取（设计 5.4）。 */
+export const CYCLE_Q_RATIOS: readonly number[] = [0.7, 1.0, 1.4];
+/** 参数题在“全部舰队累计完成第几轮”之后各开一道（设计 5.4：第 3 轮、第 8 轮结束）。 */
+export const PARAM_Q_AFTER_CYCLES: readonly number[] = [3, 8];
+/** 第一道参数题的门槛，年（T_eff < X 年？）。 */
+export const PARAM_Q_X_FIRST_YEARS = 0.5;
+/** 之后的参数题：在这两个门槛里取公开后验概率离 50% 更远的一个，年（设计 5.4：0.3 或 1.0）。 */
+export const PARAM_Q_X_CHOICES_YEARS: readonly number[] = [0.3, 1.0];
+
+/** 校准分：作答（已揭晓）少于它不评分、不发校准洞见（设计第 12 节）。 */
+export const CAL_MIN_ANSWERS = 5;
+/** 可靠性图的分箱数（把 [0, 1] 等分成这么多箱）。 */
+export const CAL_RELIABILITY_BINS = 5;
 
 // ---- M5-E：跨局与解锁（meta.ts 的洞见、目录、预案段，save/metaStore.ts；包 E5）----
 // 设计 13.1、13.2（M5_DECISIONS.md Q-8）。全部设定值，地基没有读者。

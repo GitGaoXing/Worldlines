@@ -18,16 +18,36 @@
 // 【所有权】不拥有切片。读 oversight.delegations；写只通过 applyAction（各模块的行动处理）和 oversight.markDelegationRun。
 // 决策事件和融资永远归玩家：DOMAIN_ACTION_TYPES 里没有 answerDecision、answerForecast、融资与关联交易，这里会把它们丢掉。
 // 没有任何域被委托时（开局、M2 存档）什么都不做——对每个域只读一次 autonomy，不分配内存。
+// （M5，D5c）旁观模式（run.mode = 'spectator'，失控结局之后）：所有业务域由调度员代做（强制自主档 3 的效果），玩家的行动被拒，时间照走，直到玩家 endRun。
 // 【不许碰】tick.ts 的顺序表。
 
 import { DISPATCHER_INTERVAL_DAYS } from '../data/balance';
-import { applyAction } from './actions';
+import { applyAction, applyActionUngated } from './actions';
+import { markSpectatorDay } from './meta';
 import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, markDelegationRun } from './oversight';
 import { DOMAIN_POLICIES } from './policy';
 import type { GameState } from './state';
 
+/** 旁观模式的第 0 步：每个业务域（不看委托档）到询问日就按域策略代做；行动走 applyActionUngated（玩家的行动在闸门外被拒）。 */
+function stepSpectatorDomains(s: GameState): void {
+  if (s.day % DISPATCHER_INTERVAL_DAYS === 0) {
+    const dl = s.oversight.delegations;
+    for (const d of DELEGATION_DOMAINS) {
+      const allowed = DOMAIN_ACTION_TYPES[d];
+      for (const a of DOMAIN_POLICIES[d](s)) {
+        if (!allowed.includes(a.type)) continue;
+        applyActionUngated(s, a);
+      }
+      if (dl[d].autonomy > 0) markDelegationRun(s, d);
+    }
+  }
+  markSpectatorDay(s);   // I-14 检查的记号：之后当天不应再有行动被执行
+}
+
 /** 第 0 步：替已委托的业务域做日常操作（见文件头）。 */
 export function stepDispatcher(s: GameState): void {
+  // （M5，D5c）旁观模式（失控之后，设计 10.3）：Grok 不再听指挥，所有业务域不论委托档都由调度员按 DOMAIN_POLICIES 代做（等于强制自主档 3）。
+  if (s.run.mode === 'spectator') { stepSpectatorDomains(s); return; }
   const dl = s.oversight.delegations;
   let any = false;
   for (let i = 0; i < DELEGATION_DOMAINS.length; i++) if (dl[DELEGATION_DOMAINS[i]].autonomy > 0) { any = true; break; }

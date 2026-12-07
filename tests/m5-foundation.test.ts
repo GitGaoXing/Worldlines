@@ -192,7 +192,9 @@ describe('M5 地基：阶段四的在线、离线、重放逐位相同（含新�
     const log: ActionLogEntry[] = [];
     expect(advance(s, 200, { policy: defaultPolicy, log }).daysStepped).toBe(200);
     expect(json(replay(base, log, s.day))).toBe(json(s));
-    expect([s.replication, s.belt, s.swarm, s.brain, s.run]).toEqual([base.replication, base.belt, base.swarm, base.brain, base.run]);
+    // run.sidekick.lastSnapDay 由 D5c 的配角计数维护（记最近一次见到的季度快照日），不再停在初值
+    expect([s.replication, s.belt, s.swarm, s.brain, { ...s.run, sidekick: { ...s.run.sidekick, lastSnapDay: base.run.sidekick.lastSnapDay } }])
+      .toEqual([base.replication, base.belt, base.swarm, base.brain, base.run]);
     expect(s.rng.replication).toBe(base.rng.replication);
   });
 });
@@ -688,7 +690,7 @@ describe('M5 地基：新行动、新决策、阶段四至六的门槛、深空�
   });
 
   // 一波各包实现了自己的行动之后，调度方合入时把它加进这张表（行为由各包自己的测试管）。
-  const IMPLEMENTED_M5_ACTIONS = new Set<string>(['setLayerPlan', 'recycleFleet']);
+  const IMPLEMENTED_M5_ACTIONS = new Set<string>(['setLayerPlan', 'recycleFleet', 'endRun']);
   it('还没实现的新行动一律 unsupported，状态与行动计数都不变', () => {
     const s = started(2);
     const before = json(s);

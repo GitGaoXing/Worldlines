@@ -271,7 +271,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   while (s.day < maxDays && s.phase.current < toPhase) {
     const before = s.phase.current;
     const r = advance(s, 1, { policy, ctx });
-    if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError') { stoppedBy = r.stoppedBy; break; }
+    if (r.stoppedBy === 'decision' || r.stoppedBy === 'policyError' || r.stoppedBy === 'ended') { stoppedBy = r.stoppedBy; break; }
     // 门槛：按推进前所在的阶段读（跨阶段的那一天，触发的那一项记在旧阶段）
     const th = accOf(before).th;
     for (const it of thresholdsOf(s, before)) {
@@ -471,7 +471,9 @@ function main(): void {
     const dens = r.phases.map((ph) => (ph.minutesPerDecision === null ? '—' : ph.minutesPerDecision.toFixed(2))).join('/');
     const shares = r.phases.map((ph) => sharesText(ph)).join(' | ');
     const stop = r.stoppedBy === 'decision' || r.stoppedBy === 'policyError' ? `（停在 ${r.stoppedBy}）` : '';
-    console.log(`${String(r.seed).padEnd(7)}${cols}${dens.padEnd(16)}${shares}${stop}`);
+    const e = r.final.run.ending;
+    const endText = e !== null ? `（结局：${e.kind}，第 ${e.day} 天，阶段 ${e.phase}）` : '';
+    console.log(`${String(r.seed).padEnd(7)}${cols}${dens.padEnd(16)}${shares}${stop}${endText}`);
   }
   const ms = (performance.now() - t0) / n;
   console.log('（分钟后的标记：空格 = 落在目标内；~ = 在 ±25% 内；! = 超出 ±25%）');
