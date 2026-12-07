@@ -1056,13 +1056,16 @@ const engineering = {
     note: 'Turyshev，Table 5；打开过，但只读了前一半，预印本',
   },
   solarArrayRosaArchitectureForecast: {
-    value: 218, unit: 'W/kg', label: '太阳翼比功率：ROSA 架构预测值（非实测）', asOf: '2026',
-    source: 'https://arxiv.org/pdf/2608.11113', verified: false,
-    note: '只读到搜索摘要的综述转述；预测值，不是实测。综述称可展开阵列阵列级 > 100 W/kg',
+    value: 218, unit: 'W/kg', label: '太阳翼比功率：ROSA 架构预测值（非实测）', asOf: '2026-08',
+    source: 'https://arxiv.org/pdf/2608.11113', verified: true,
+    note: '打开过原文（Maraqten 等，2026-08-11）：第 2.3.2 节写 ROSA 约 218 W/kg，是预测值，不是实测；'
+      + '原始出处是该节引用的 Mejía Escobar & Algora 综述（Joule 9 (2025) 102194），综述本身没有打开。综述称可展开阵列阵列级 > 100 W/kg',
   },
   solarArrayMegaFlexForecast: {
-    value: 250, unit: 'W/kg', label: '太阳翼比功率：MegaFlex 预测值（非实测）', asOf: '2026',
-    source: 'https://arxiv.org/pdf/2608.11113', verified: false, note: '同上，搜索摘要转述的预测值',
+    value: 250, unit: 'W/kg', label: '太阳翼比功率：MegaFlex 预测值（非实测）', asOf: '2026-08',
+    source: 'https://arxiv.org/pdf/2608.11113', verified: true,
+    note: '打开过原文：同一节写 MegaFlex 约 250 W/kg，预测值，引自同一篇 Joule 2025 综述；同节另引 NASA TechPort 9879：MegaFlex 翼级目标 200 W/kg。'
+      + 'MegaFlex 的原始论文 AIAA 2016-1947 没有读到（页面 403）',
   },
   solarArrayDoe2035Target: {
     value: 200, unit: 'W/kg', label: '太阳翼比功率：DOE 空间光伏研讨会 2035 年阵列级目标（下限）', asOf: '2026',
@@ -1124,7 +1127,7 @@ const engineering = {
     source: 'https://soma.larc.nasa.gov/stp/tdmo/pdf_files/LISA-T_NASA_MSFC_0522p.pdf', verified: true,
     note: '打开过原文（NASA STMD 2018 技术演示产业日幻灯片）：“已演示”一栏质量 378.5 W/kg，对照现有水平约 130 W/kg；功率 230.9 W（6U 级，现有约 80 W），'
       + '收拢 461.8 kW/m³。幻灯片没写是哪件硬件、哪次试验。G8 太阳翼迭代用它作阶段一至三的阵列级上限：节点表已有的三个节点把 AI1 太阳翼'
-      + '（约 169 W/kg）乘到约 294 W/kg，已越过 solarArrayMegaFlexForecast 的 250（MegaFlex 的原始论文 AIAA 2016-1947 写的是“最高约 200 W/kg”）'
+      + '（约 169 W/kg）乘到约 294 W/kg，已越过 solarArrayMegaFlexForecast 的 250（预测值；NASA TechPort 9879 给 MegaFlex 的翼级目标是 200 W/kg）'
       + '与 DOE 2035 目标 200，查到的阵列级数字里只有它比树走得更远。是演示值，不是物理极限；薄膜的物理极限（效率 × 太阳常数 ÷ 面密度）留给阶段五',
   },
   radiatorArealDensityCarbonCarbon: {

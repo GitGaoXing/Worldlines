@@ -27,13 +27,13 @@
 | --- | --- | --- | --- |
 | 上市与市值 | 2026-06-11 以每股 135 美元定价，募资 750 亿美元；市值 1.79 万亿美元（2026-12-04） | 同现实值 | [The Star](https://www.thestar.com.my/tech/tech-news/2026/06/12/musk039s-spacex-raises-75-billion-in-largest-ipo-ever)、[Stock Analysis](https://stockanalysis.com/stocks/spcx/) |
 | 营收与投入 | 2026 年 Q1–Q3 营收 46.9、78、146 亿美元；Q3 里 AI 板块营收 75.6 亿，资本开支 164 亿 | 年化营收 600 亿，AI 资本开支每月 55 亿 | [10-Q](https://www.sec.gov/Archives/edgar/data/1181412/000162828026066880/spcx-20260930.htm) |
-| Starlink | 用户 1,360 万，每户月均 69 美元（2026-09-30）；在轨 11,179 颗，其中 9,278 颗在运行；全网下行容量约 800 Tbit/s（2026-06-30，SpaceX 口径；只读到搜索摘要，没打开原文） | 同现实值；用户数的上限随全网容量走 | [Q3 电话会](https://s21.q4cdn.com/184289198/files/content_files/SpaceX-Third-Quarter-2026-Webcast-Transcript.pdf)、[McDowell](https://planet4589.org/space/con/star/stats.html)、[ISPreview](https://www.ispreview.co.uk/index.php/2026/08/spacex-updates-on-starlinks-v3-broadband-and-v2-mobile-satellite-plans.html)（容量，未打开） |
+| Starlink | 用户 1,360 万，每户月均 69 美元（2026-09-30）；在轨 11,179 颗，其中 9,278 颗在运行；全网下行容量约 800 Tbit/s（2026-06-30，SpaceX 口径；只读到搜索摘要，没打开原文） | 同现实值；用户数的上限 = min(全网容量 × 每单位容量能带的用户数, 需求上限 10 亿户)，需求上限见「M4 补充」 | [Q3 电话会](https://s21.q4cdn.com/184289198/files/content_files/SpaceX-Third-Quarter-2026-Webcast-Transcript.pdf)、[McDowell](https://planet4589.org/space/con/star/stats.html)、[ISPreview](https://www.ispreview.co.uk/index.php/2026/08/spacex-updates-on-starlinks-v3-broadband-and-v2-mobile-satellite-plans.html)（容量，未打开） |
 | Starlink V3 | 满载的 Starship 一次最多带 60 颗 V3（首次入轨部署那次带了 26 颗，不是满载）；V3 单颗下行约 1 Tbit/s，约为 V2 的 10 倍（2026-09-28；媒体转述 SpaceX 的说法，没打开 SpaceX 原文） | 满载 60 颗，一颗约 1.7 吨（100 吨 ÷ 60，推算值）；每颗 V3 给全网加 1 Tbit/s 下行容量 | [Light Reading](https://www.lightreading.com/satellite/starship-reaches-orbit-releases-26-high-capacity-v3-starlink-satellites) |
 | Falcon | 2025 年发射 165 次，2026 年到 12 月 4 日 129 次；Falcon 9 报价 7,400 万美元 | 年 150 次，内部成本约 1,500 美元/kg | [Wikipedia](https://en.wikipedia.org/wiki/Falcon_9) |
 | Starship | 累计 15 次综合飞行，2026 年 4 次，全部是 V3；2026-09-28 首次入轨并部署 26 颗 Starlink V3；2026-11-14 首次用塔臂接住飞船；还没有飞船复飞，也没有做过在轨加注；实际节奏是 7–9 周一飞 | 1 个发射台，年 6 次，每次约 1 亿美元（约 1,000 美元/kg），复用和加注待解锁 | [Wikipedia](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[Spaceflight Now](https://spaceflightnow.com/2026/09/28/starship-returns-to-earth-rocket-splashes-down-north-of-hawaii-after-three-hour-flight/)、[Al Jazeera](https://www.aljazeera.com/news/2026/11/15/almost-magic-as-spacex-craft-caught-mid-air-why-it-matters) |
 | 算力 | 铭牌 1.7 GW（2026-09-30），一年前是 0.6 GW；Colossus 2 约 148 万 H100 当量 | 1.7 GW | 10-Q、[Epoch](https://epoch.ai/data/ai-data-centers/directory/colossus-2) |
 | 算力出租 | Anthropic 每月付 12.5 亿美元，到 2029 年 5 月；Google 每月付 9.2 亿美元，2026-10 到 2029-06 | 年租金 260 亿美元，占用约三成算力 | [S-1/A](https://www.sec.gov/Archives/edgar/data/1181412/000162828026040364/spaceexplorationtechnologib.htm)、[TechCrunch](https://techcrunch.com/2026/06/05/google-will-pay-spacex-920m-per-month-for-compute/) |
-| Grok | 最新版本是 Grok 4.7（2026-09-21）；Artificial Analysis 智能指数 35，领先的三家是 62–65；Epoch 能力指数（ECI）：Grok 4.7 是 156.2，上一版 Grok 4.6（2026-08-12）是 157.6，前沿纪录是 172.9（Claude Fable 5.2，2026-11-09）；METR 的时间跨度榜上没有 Grok | 落后前沿 1.3 个量级有效算力。推算值：ECI 差 15–17 分，约 3 次时间跨度翻倍，再除以 κ = 0.75；合理范围 1.1–1.5，xAI 发新模型后重估 | [SpaceXSI](https://spacexsi.com/news)、[Artificial Analysis](https://artificialanalysis.ai/leaderboards/models)、[Epoch ECI](https://epoch.ai/eci) |
+| Grok | 最新版本是 Grok 4.7（2026-09-21）；Artificial Analysis 智能指数 35，领先的三家是 62–65；Epoch 能力指数（ECI）：Grok 4.7 是 156.2，上一版 Grok 4.6（2026-08-12）是 157.6，前沿纪录是 172.9（Claude Fable 5.2，2026-11-09）；METR 的时间跨度榜上没有 Grok | 落后前沿 1.3 个量级有效算力。推算值：ECI 差 15–17 分，约 3 次时间跨度翻倍，再除以 κ = 0.75；合理范围 1.1–1.5，xAI 发新模型后重估。κ 是逐世界线抽样的先验（0.55–0.95），这里按中位 0.75 换算：同一个 1.0 个量级的时间跨度差，在 κ = 0.55 的世界线上是 1.8 个量级，κ = 0.95 上是 1.05。游戏在所有世界线上按观测固定开局差距，只影响平衡，不影响推演 | [SpaceXSI](https://spacexsi.com/news)、[Artificial Analysis](https://artificialanalysis.ai/leaderboards/models)、[Epoch ECI](https://epoch.ai/eci) |
 | 轨道数据中心 | FCC 在 2026-11-25 批准“Starmind”星座：首星须在 2033-11-25 前入轨，2035 年前部署 10%，2038 年前 50%，2040 年前全部；AI1 卫星的设计值是平均算力 175 kW、太阳翼 210 kW、散热板 160 m²；还没有发射，首飞目标是 2027 年 Q4 | 在轨算力 0，AI1 已定型 | [FCC DA 26-1273](https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt)、[Wikipedia](<https://en.wikipedia.org/wiki/Starmind_(satellite)>) |
 | 与 Tesla 合并 | 双方的委员会在评估换股合并，到 2026-12-03 还没有协议 | 开局的第一个决策事件 | [Electrek](https://electrek.co/2026/11/30/tesla-tsla-stock-spacex-merger-january-rush/) |
 
@@ -80,10 +80,10 @@
 | 太阳翼比功率 | ISS 约 28 W/kg，ROSA 是 71–124 W/kg | 卫星质量配比 | [Wikipedia](https://en.wikipedia.org/wiki/Electrical_system_of_the_International_Space_Station)、[Redwire](https://rdw.com/product-archive/power/rosa/) |
 | 整星比功率 | 分歧很大：批评方算出 17–29 W/kg，AI1 的设计值折算约 55–90 W/kg，Starcloud 的白皮书隐含 250 W/kg 以上 | 游戏初值取 60 W/kg | [Turyshev 2026](https://arxiv.org/abs/2604.27197)、[Starcloud](https://starcloudinc.github.io/wp.pdf) |
 | Landauer 极限 | 300 K 下每擦除 1 bit 至少耗能 2.87×10⁻²¹ J | 算力能效的终极上限 | [Wikipedia](https://en.wikipedia.org/wiki/Landauer%27s_principle) |
-| 芯片能效 | H100 约 1.4×10¹² FLOP/J（FP16）；CMOS 的上限约为它的 200 倍 | η 和 η\_max | [arXiv 2312.08595](https://arxiv.org/abs/2312.08595) |
+| 芯片能效 | H100 约 1.4×10¹² FLOP/J（FP16）；CMOS 的上限约为它的 200 倍 | η 和 η\_max；阶段一至三芯片能效迭代节点的上限 | [arXiv 2312.08595](https://arxiv.org/abs/2312.08595) |
 | 学习率 | 累计产量每翻一倍，成本下降：光伏组件 20–27%，锂电约 20%，发射约 21%（同一火箭家族内只有约 6%） | Wright 定律 | [Our World in Data](https://ourworldindata.org/learning-curve)、[MIT](https://dspace.mit.edu/handle/1721.1/132660)、[PNAS Nexus](https://doi.org/10.1093/pnasnexus/pgag217) |
 | 入轨成本的地板 | Google 论文按运力 200 吨估算：不复用约 460 美元/kg，复用 10 次不高于约 60 美元/kg，复用 100 次低于约 15 美元/kg，其中推进剂约 8 美元/kg。Starship 现在的约 1,000 美元/kg 是另一个口径（每次约 1 亿美元、运力 100 吨、不复用），见上面的集团家底 | 发射成本公式 | [Google](https://arxiv.org/abs/2511.19468) |
-| 自复制 | NASA 1980 年的方案：100 吨的种子工厂 1 年复制一次；光伏的能量回收期约 1 年 | T\_ind 和 T\_sp 的锚点 | [NASA 1980](https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5.3)、[Fraunhofer](https://www.ise.fraunhofer.de/content/dam/ise/de/documents/publications/studies/Photovoltaics-Report.pdf) |
+| 自复制 | NASA 1980 年的方案：100 吨的种子工厂 1 年复制一次；光伏的能量回收期约 1 年 | T\_ind 和 T\_sp 的锚点；月面产线倍增的物理下界（游戏取 420 天，月面迭代节点收敛到一年） | [NASA 1980](https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5.3)、[Fraunhofer](https://www.ise.fraunhofer.de/content/dam/ise/de/documents/publications/studies/Photovoltaics-Report.pdf) |
 | 月面质量投射器 | O'Neill 1975 年的方案：出口速度 2.4 km/s，每年 110 万吨，耗电 192 MW | 地月阶段 | [NSS](https://settlement.nss.org/75SummerStudy/Chapt5.html) |
 | 水星 | 质量 3.30×10²³ kg，逃逸速度 4.25 km/s（9.0 MJ/kg），引力结合能约 1.8×10³⁰ J，日照 9,083 W/m² | 戴森群阶段 | [NASA](https://nssdc.gsfc.nasa.gov/planetary/factsheet/mercuryfact.html)，结合能自行计算 |
 | “Elon 时间” | 实际用时与公开承诺之比：硬件 2–4 倍（Falcon Heavy 3 倍，Model 3 周产 5,000 辆 2 倍，Cybertruck 2 倍，Semi 2.5–4 倍）；Starship 入轨 7–14 倍；自动驾驶 8 倍以上 | 承诺与信誉机制 | 由维基百科的公开日期计算：[Falcon Heavy](https://en.wikipedia.org/wiki/Falcon_Heavy)、[Starship](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[FSD](https://en.wikipedia.org/wiki/List_of_predictions_for_autonomous_Tesla_vehicles_by_Elon_Musk) |
@@ -114,9 +114,9 @@
 
 | 项目 | 现实值 | 游戏初值 | 来源 |
 | --- | --- | --- | --- |
-| 造价与运力 | V3 运力的公开说法在 100–200 吨之间，没有官方数字；Google 论文按 200 吨算，不复用约 460 美元/kg，折合每次约 9,200 万美元；Payload Research 估计整箭约 9,000 万美元（二手转述） | 运力 100 吨（设定：每次约 1 亿美元 ÷ 约 1,000 美元/kg）；整箭造价 9,000 万美元（未核实） | [Wikipedia](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[Google 论文](https://arxiv.org/html/2511.19468v2)、[Payload Research](https://payloadspace.com/payload-research-starships-progress-and-exploring-expendable-configuration/) |
+| 造价与运力 | V3 运力的公开说法在 100–200 吨之间，没有官方数字；Google 论文按 200 吨算，不复用约 460 美元/kg，折合每次约 9,200 万美元；Payload Research 估计整箭约 9,000 万美元（二手转述） | 运力 100 吨（设定：每次约 1 亿美元 ÷ 约 1,000 美元/kg）；整箭造价 9,000 万美元（未核实）。阶段二的 Starship V3 项目把运力升到 200 吨，按 Google 论文的取值（设定，没有一手目标） | [Wikipedia](https://en.wikipedia.org/wiki/List_of_Starship_launches)、[Google 论文](https://arxiv.org/html/2511.19468v2)、[Payload Research](https://payloadspace.com/payload-research-starships-progress-and-exploring-expendable-configuration/) |
 | 可靠性 | 15 次综合飞行里 10 次成功（其中 3 次损失了助推器或飞船），5 次失败；最近 6 次都成功（2026-11-13） | 同现实值 | Wikipedia |
-| FAA 年发射上限 | Starbase 每年最多 25 次发射、25 次着陆（2025-05，已核对 Federal Register 原文）；LC-39A 每年 44 次（2026-01，二手转述，未核实） | 第 1 个发射台按 Starbase，以后新增的按 LC-39A | [Federal Register](https://www.govinfo.gov/content/pkg/FR-2025-05-12/html/2025-08232.htm)、Wikipedia |
+| FAA 年发射上限 | Starbase 每年最多 25 次发射、25 次着陆（2025-05，已核对 Federal Register 原文）；LC-39A 每年 44 次（2026-01，二手转述，未核实） | 第 1 个发射台按 Starbase，以后新增的按 LC-39A；环评扩容项目把每台上限乘 1.5，“一天多次发射”节点之后每台 200 次/年（这两个是游戏性常数） | [Federal Register](https://www.govinfo.gov/content/pkg/FR-2025-05-12/html/2025-08232.htm)、Wikipedia |
 | Starmind 批文 | 批准 100 万颗，轨道高度 500–1,002 km；批文没有给卫星质量、散热板温度和单次发射颗数 | 同现实值 | [FCC DA 26-1273](https://docs.fcc.gov/public/attachments/DA-26-1273A1.txt) |
 
 **世界基线**
@@ -137,3 +137,71 @@
 | AI1 的质量拆分 | 没有公开数据 | 由别的数推出：整星 = 175 kW ÷ 60 W/kg ≈ 2,917 kg；平台占 15%（设定），约 438 kg；散热板 160 m² × 5 kg/m² = 800 kg；计算载荷 175 kW ÷ 400 W/kg ≈ 438 kg；剩下的太阳翼约 1,242 kg，对应 210 kW，约 169 W/kg，高于 ROSA 实测的 71–124 W/kg。发电里能供给计算载荷的比例是 175 ÷ 210 ≈ 0.83 | 推算 |
 | 入轨成本的构成 | Google 论文（运力 200 吨）：每次翻修约为整箭造价的 1%；敏感性分析取 15% 时，复用 100 次的成本升到 38 美元/kg。论文里的“现价”用的是 Falcon 9 的 3,600 美元/kg，没有给 Starship 的现价 | 每次成本 = 整箭造价 ÷ 复用次数 + 翻修 + 推进剂 + 发射场固定成本的分摊。发射场固定成本由起点（每次约 1 亿美元、一年 6 飞）反推，约每个发射台每年 4,500 万美元。按这条公式，运力 200 吨、频次很高时，复用 1、10、100 次约为 462、58、17 美元/kg | Google 论文 |
 | 卫星平台成本 | SemiAnalysis 估计太空算力成本约为地面的 4 倍 | 第一颗的平台成本由这个 4 倍反推：4 × 38 − 21.3 − 1,000 ÷ 60 ≈ 114 美元/W，一颗 AI1 约 2,000 万美元；之后按 Wright 定律下降，学习率取锂电的 20%（设定） | SemiAnalysis |
+
+## M3 补充：科技树的现实锚点
+
+做科技树和在轨模块时补查的数（2026-12-05、06），都已写进 `src/data/start2027.ts`。标法同上：标“未核实”的是二手转述，或者没有打开原文。括号里是代码里的键名。
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 研发人均年成本（researcherCostPerYear） | OpenAI 人均股权薪酬约 150 万美元/年（2025）。只是股权薪酬，不含现金薪酬、算力、办公和管理摊销，也不限于研究员；Yahoo 转载 Fortune 对 WSJ 分析的转述，WSJ 原文没有打开，未核实 | 150 万美元/年，只用来把研究线的钱折算成研发人年（之前是 100 万的设定值） | [Yahoo Finance](https://finance.yahoo.com/news/openai-paying-workers-1-5-154647420.html) |
+| 太阳翼阵列比功率：文献上限（solarArrayLiteratureMax） | 航天器太阳翼阵列（含结构）30–165 W/kg（2026，Turyshev 的 Table 5；预印本，打开过，只读了前一半） | “柔性卷展太阳翼”节点的倍数分母：比功率 × 218 / 165 | [arXiv 2604.27197](https://arxiv.org/abs/2604.27197) |
+| 太阳翼：ROSA 架构预测（solarArrayRosaArchitectureForecast） | 218 W/kg，预测值，不是实测（2026-08；arXiv 2608.11113 第 2.3.2 节，打开过原文。原始出处是该节引用的 Mejía Escobar & Algora 综述，Joule 9 (2025) 102194，综述本身没有打开） | “柔性卷展太阳翼”节点的目标；“轻量薄膜阵列”“钙钛矿叠层”倍数的分母 | [arXiv 2608.11113](https://arxiv.org/pdf/2608.11113) |
+| 太阳翼：MegaFlex 预测（solarArrayMegaFlexForecast） | 250 W/kg，预测值（2026-08；同一节，引自同一篇综述，打开过原文）。同节另引 NASA TechPort 9879：MegaFlex 翼级目标 200 W/kg。MegaFlex 的原始论文 AIAA 2016-1947 没有读到 | “轻量薄膜阵列”“钙钛矿叠层”两个节点各 × 250 / 218 | [arXiv 2608.11113](https://arxiv.org/pdf/2608.11113) |
+| 太阳翼：DOE 2035 阵列级目标（solarArrayDoe2035Target） | 不低于 200 W/kg（2026 年空间光伏研讨会）；二手摘要，PDF 无法解析，未核实。同一来源的钙钛矿超薄裸电池 2–3 万 W/kg 是裸电池，不能和阵列比 | 只作对照，写在节点说明里 | [energy.gov](https://www.energy.gov/documents/2026-ieso-space-photovoltaics-workshop) |
+| 散热板：Airbus HiPeR（radiatorArealDensityHiPeR） | 柔性薄膜热管板小于 3.5 kg/m²（不含支撑结构），+50 °C 蒸汽温度下单面 370 W/m²（2021 数据表）；只读到搜索摘要，未核实 | “薄膜热管散热板”节点把 5 kg/m² 压到 3.5；“超轻散热膜”再从 3.5 压到 2 | [Airbus](https://www.airbus.com/sites/default/files/2021-09/datasheet-hiper.pdf) |
+| 散热板：UNM 热管板（radiatorArealDensityUnm） | 3.08–3.3 kg/m²，取中点 3.19；板温 500–600 K，核电用途（2020）；只读到搜索摘要，未核实 | 没用，只作量级对照 | [UNM ISNPS](https://isnps.unm.edu/reports/ISNPS_Tech_Report_99.pdf) |
+| 液滴散热器比质量（radiatorDropletEstimate） | 0.1–10 kg/kW，1987 年分析的估计，没有在轨实测；只读到搜索摘要，未核实 | “液滴散热”节点（D 级，阶段四以后）取 10 kg/kW | [NASA NTRS](https://ntrs.nasa.gov/api/citations/19870010920/downloads/19870010920.pdf) |
+| 缩小散热板所需的芯片温度（chipJunctionNeededForSmallRadiator） | 约 175 °C（2026-03 的评论文章；辐射面积正比于 1/T⁴）；H100 最高运行温度 85 °C（二手博客）；只读到搜索摘要，未核实 | 没进公式，只作对照 | [SatNews](https://satnews.com/2026/03/17/the-physics-wall-orbiting-data-centers-face-a-massive-cooling-challenge/) |
+| Trillium TPU 剂量试验（trilliumTidTolerance） | 67 MeV 质子束，15 krad(Si) 无硬失效；HBM 在 2 krad 起出现异常；5 年任务约需 750 rad(Si)（2025-11） | 在轨芯片的剂量预算：“抗辐射”节点和在轨批次的辐射老化 | [Google Research](https://research.google/blog/exploring-a-space-based-scalable-ai-infrastructure-system-design/) |
+| 太阳同步轨道年剂量（leoDosePerYearSso） | 约 150 rad(Si)/年，约 10 mm 铝等效屏蔽（2025-11），与“5 年 750 rad”一致 | 在轨批次的年剂量基准；SPS 在地球同步轨道再乘一个倍数 | [Google 论文](https://arxiv.org/html/2511.19468v2) |
+| Falcon 9 同台最短间隔（falcon9PadTurnaroundSlc40） | SLC-40 45 小时（2026-01，打开过原文）；同年 11 月 SLC-4E 的纪录是 32 小时 | 没用，只作对照 | [Spaceflight Now](https://spaceflightnow.com/2026/01/14/live-coverage-spacex-to-launch-midweek-starlink-mission-on-falcon-9-rocket-from-cape-canaveral/) |
+| Falcon 9 助推器最短周转（falcon9BoosterTurnaround） | 9 天（2025-03）；只读到搜索摘要，未核实 | 没用，只作对照 | [Yahoo](https://www.yahoo.com/news/spacex-sets-rocket-record-friday-125613104.html) |
+| Starship 发射台所需周转（starshipPadTurnaroundTarget） | 12–24 天，取中点 18 天（NASA 监察报告 2026-03 的引用，二手转述，未核实）；已实现的最短间隔没有官方数字 | “发射台快速周转”节点：台期按区间下沿 12 天相对复用基准 21 天缩短 | [Ecoticias](https://www.ecoticias.com/en/starship-flew-for-the-13th-time-with-a-clean-splashdown-but-the-mars-test-that-matters-most-still-has-not-happened/36794/) |
+| 学习率：光伏组件 ITRPV 2026（learningRatePvItrpv2026） | 累计产量每翻一倍降 26%（1976–2025；上一版 24.9%；打开过原文），在上面“学习率”一行的 20–27% 之内 | “光伏产线放量”节点：卫星平台成本 × (1 − 0.26) | [PV Tech](https://www.pv-tech.org/itrpv-2026-solar-industry-maintains-historic-learning-curve-despite-market-turbulence/) |
+
+## M4 补充：需求上限、物理极限与太阳能发电卫星
+
+做阶段二、三时补查的数（2026-12-06），都已写进 `src/data/start2027.ts`。标法同上。
+
+**需求上限与物理极限**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| Starlink 需求上限（starlinkDemandCap） | 约 10 亿户（区间 5–20 亿，截至 2025-12-31），推算值，未核实。算法：ITU 全球固定宽带 20 份/百人 × 82 亿人 ≈ 16.4 亿条，减中国 6.91 亿、俄罗斯约 0.39 亿（俄罗斯是数据聚合站转述，未核实），约 9.1 亿；新接入的家庭和企业、车船机终端往上加，光纤在城市的成本优势往下减，两头大致抵消，取 10 亿。只算宽带终端订阅，手机直连不算；不随人口和住户增长。区间上端约等于不含中俄的全部住户（SpaceX S-1 的口径，二手）加企业终端 | 用户上限 = min(全网容量 × 每单位容量能带的用户数, 10 亿)，回测同样调用（2019–2026 的结果不变）。对照：10 亿户时游戏的每户月均约 25.7 美元，订阅加其他通信约 5,700 亿美元/年；S-1 的宽带 TAM 是 8,700 亿美元（不含中俄，二手） | [ITU](https://www.itu.int/itu-d/reports/statistics/2025/10/15/ff25-subscriptions)、[中新网（工信部 2025 年通信业统计公报）](https://www.chinanews.com.cn/gn/2026/01-28/10560597.shtml)、[UN WPP 2024](https://www.un.org/development/desa/pd/world-population-prospects-2024) |
+| 太阳翼：LISA-T 演示值（solarArrayLisaTDemonstrated） | 378.5 W/kg（2018，NASA STMD 技术演示产业日幻灯片“已演示”一栏，含结构的小卫星阵列；打开过原文）；对照现有水平约 130 W/kg；功率 230.9 W，收拢后 461.8 kW/m³。幻灯片没写是哪件硬件、哪次试验。是演示值，不是物理极限 | 阶段一至三太阳翼迭代节点的上限。树上已有的三个节点把 AI1 太阳翼（约 169 W/kg）乘到约 294 W/kg，已经越过 MegaFlex 和 DOE 目标，查到的阵列级数字里只有它更高。薄膜的物理极限留给阶段五 | [NASA](https://soma.larc.nasa.gov/stp/tdmo/pdf_files/LISA-T_NASA_MSFC_0522p.pdf) |
+| 散热板：碳-碳推算值（radiatorArealDensityCarbonCarbon） | 1.45 kg/m²（区间 1.45–2；NASA/TP-1998-207427，1998-10，打开过摘要页）。由碳-碳热管原型的几何与传热性能推算，不是整板实测；NASA Glenn 2008 年的目标是 2，优化设计估计 2.2 kg/m²（摘要） | 散热板迭代节点的下限。树上已有的两个节点把 5 kg/m² 压到 2 kg/m²（NASA 1987 的潜力值），再往下只有它有出处 | [NASA NTRS](https://ntrs.nasa.gov/citations/19980236936) |
+| Optimus 材料与制造下限（optimusMaterialFloorUsd） | 约 1,000 美元/台（780–1,260），推算值，未核实。整机 56–63 kg × 高产量复杂机械每 kg 14–20 美元；每 kg 成本按 Tesla 2024 年每车成本约 3.5 万美元 ÷ 整备质量约 1.8–2 吨、再去掉电池估算。质量和成本都是二手。人形机器人的精密执行器更多，现实成本多半更高：这是渐近下限，不是预测 | Optimus 成本迭代节点收敛到的下限 | [Electrek](https://electrek.co/2023/12/13/tesla-unveils-optimus-gen-2-next-generation-humanoid-robot/)、[Tesla 10-K](https://ir.tesla.com/_flysystem/s3/sec/000162828025002993/tsla-20250129-gen.pdf) |
+
+**太阳能发电卫星参考系统（DOE/NASA，1978）**
+
+阶段三的 SPS 按 1978 年 10 月 DOE 与 NASA 的《卫星发电系统参考系统报告》建模。数值从 NSS 镜像的 OCR 文本读出，按报告里的图表核对过，有两处 OCR 错误已改正（下表注明）。金额是 1977 年美元。代码只用其中一部分，其余只作核对。
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 单星送到电网的功率（spsGridPowerPerSatellite） | 5 GW（直流，到电网接口）；整星 5.3 km × 10.4 km，在地球同步轨道上建造，约 6 个月；规划每年建 2 颗，共 300 GW | 整流天线的默认规格，每座 5 GW | [NTRS 19790013367](https://ntrs.nasa.gov/citations/19790013367)、[NSS 镜像](https://nss.org/wp-content/uploads/2017/07/SSP-DOE-1978-space-solar-power-Reference-System-Report.pdf) |
+| 单星太阳阵输出（spsArrayOutputPerSatellite） | 9.08 GW（硅电池） | 游戏里一颗 SPS 的规模；套件和结构的每瓦质量都按它折算 | DOE 1978 |
+| 单星截获的太阳功率（spsSolarInterceptedPerSatellite） | 70.81 GW（硅）；太阳到电网的总效率：硅 7.06%，砷化镓铝 6.97% | 只作核对 | DOE 1978 |
+| 效率链：太阳阵配电（spsArrayDistributionEfficiency） | 0.9368（9.08 GW → 8.50 GW） | 效率链逐环连乘，从太阳阵输出算到电网 | DOE 1978 |
+| 效率链：滑环（spsSlipRingEfficiency） | 0.9995（太阳阵与天线之间的旋转接头） | 同上 | DOE 1978 |
+| 效率链：天线配电（spsAntennaDistributionEfficiency） | 0.963（OCR 读成“O.SG3”；按连乘核对：9.08 × 0.9368 × 0.9995 × 0.963 × 0.85 × 0.9653 = 6.72 GW，与图上的辐射功率一致） | 同上 | DOE 1978 |
+| 效率链：直流转微波（spsDcToRfEfficiency） | 0.85（速调管；效率链图的 OCR 读成“0.05”，按微波传输效率图 Figure 25 改正） | 同上 | DOE 1978 |
+| 效率链：发射天线（spsTransmitAntennaEfficiency） | 0.9653（电阻损耗 0.985 × 指向与子阵、波导公差 0.98） | 同上 | DOE 1978 |
+| 效率链：大气（spsAtmosphereEfficiency） | 0.98（平均） | 同上 | DOE 1978 |
+| 效率链：整流天线收集（spsRectennaCollectionEfficiency） | 0.89（10 km 口径） | 同上 | DOE 1978 |
+| 效率链：整流天线微波转直流（spsRectennaRfToDcEfficiency） | 0.88 | 同上 | DOE 1978 |
+| 效率链：并网接口（spsGridInterfaceEfficiency） | 0.97 | 同上 | DOE 1978 |
+| 微波传输总效率（spsMptsEfficiency） | 0.63（发射机直流输入到整流天线直流输出；= 0.85 × 0.9653 × 0.98 × 0.89 × 0.88；效率链图的 OCR 读成“83.0%”，按参数图 Figure 14 核对） | 只作核对，代码用逐环的值 | DOE 1978 |
+| 发射天线辐射的微波功率（spsRadiatedPowerPerSatellite） | 6.72 GW | 只作核对 | DOE 1978 |
+| 整星质量（spsMassPerSatelliteSi） | 50,984 吨（硅，含 25% 余量）：太阳阵 27,258 吨、发射天线 13,382 吨、两者接口 147 吨，小计 40,787 吨，余量 10,197 吨；砷化镓铝方案 34,159 吨 | 只作核对 | DOE 1978 |
+| 太阳阵质量（spsSolarArrayMassSi） | 27,258 吨（不含余量）：电池毯 22,051、主结构 3,388、次结构 436、配电 1,134、信息管理 50、姿控 200 吨 | 只作核对 | DOE 1978 |
+| 发射天线质量（spsAntennaMass） | 13,382 吨（不含余量）：发射子阵 7,178、热控 2,222、配电 2,189、次结构 786、信息管理 630、主结构 250、姿控 128 吨 | 只作核对 | DOE 1978 |
+| 结构质量（spsStructureMassSi） | 4,860 吨（推算：太阳阵与天线的主、次结构 3,388 + 436 + 250 + 786） | 和配电质量合计 ÷ 太阳阵输出，再乘月面结构系数，就是月面造的 SPS 结构每瓦质量 | DOE 1978 |
+| 配电质量（spsPowerDistributionMassSi） | 3,323 吨（推算：1,134 + 2,189） | 同上 | DOE 1978 |
+| 发射子阵质量（spsTransmitterSubarrayMass） | 7,178 吨（1 km 口径相控阵，7,220 个约 10 m × 10 m 的子阵，速调管功放加开槽波导） | 地球造的发射机电子件每瓦质量 = 它 ÷ 太阳阵输出（约 0.79 g/W）× 0.1（固态功放比速调管轻，游戏性常数，待核），也就是 SPS 套件约 0.079 g/W | DOE 1978 |
+| 质量余量（spsMassContingency） | 25% | 只作核对 | DOE 1978 |
+| 微波频率（spsFrequency） | 2.45 GHz | 只作核对 | DOE 1978 |
+| 发射天线口径（spsTransmitAntennaDiameter） | 1 km | 只作核对 | DOE 1978 |
+| 整流天线面积（spsRectennaAreaPerSatellite） | 78.54 km²（10 km × 13 km，对应单星 5 GW，约 15.7 km²/GW）；纬度高时地面面积最多再加约 35 km² | 整流天线的占地按功率比例折算 | DOE 1978 |
+| 波束中心功率密度上限（spsBeamCenterPowerDensity） | 230 W/m²（23 mW/cm²）；整流天线边缘 1 mW/cm²，第一旁瓣约 0.08 mW/cm²（距中心约 9 km） | 只作核对 | DOE 1978 |
+| 设计寿命（spsDesignLife） | 30 年，没有残值，也不计处置成本 | 只作核对；游戏按每年退化 2%、碰撞 0.1% 计损耗 | DOE 1978 |
