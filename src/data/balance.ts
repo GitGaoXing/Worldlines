@@ -733,16 +733,21 @@ export const SIGNAL_PANEL_ESS_FRACTION = 0.4;
  * M4 包 S：12 → 36（与 RHOS、ESS_FRACTION 一起定）。check:signals 在 ESS_FRACTION = 0.5 下第 4 年末真参数似然秩的均值 / KS
  * 与计算量：8 轮 0.595 / 0.161、0.45 倍，12 轮 0.566 / 0.140、0.67 倍，24 轮 0.550 / 0.121、1.29 倍，36 轮 0.542 / 0.111、1.83 倍
  * （修复前的版本 0.800 / 0.487；KS 的 5% 临界值 0.111）。轮数再多收益很小，按轮数外推到无穷多轮，秩均值约 0.525。
+ * M4 包 P 之后调度方定：36 → 72（与下面的 SIGNAL_PANEL_TEMPER_MOVES_MAX 一起改，计算量几乎全在回火中间步，只改这个不起作用）。包 J（32 条 × 4 年）与包 P
+ * （12 条 × 6 年）分别量过，72 轮是唯一让覆盖、似然秩、区间宽窄三项一起变好的改法：第 4–6 年覆盖 +1.7 / +2.6 / +3.0 点、
+ * 似然秩 −0.006 至 −0.014。代价是计算量约 1.8 倍（第 6–16 年每季度约 2–3 秒 → 4–9 秒，Worker 里算、不卡游戏，状态行写落后几季）。
+ * 按“推演以准为先，多几秒也没关系”的原则取 72。
  */
 export const SIGNAL_PANEL_MOVES_MIN = 2;
-export const SIGNAL_PANEL_MOVES_MAX = 36;
+export const SIGNAL_PANEL_MOVES_MAX = 72;
 export const SIGNAL_PANEL_MOVED_TARGET = 0.9;
 /**
  * 回火的中间步（β < 1，这组读数还没全加进来）每步最多几轮 MH，不超过 MOVES_MAX；等于 MOVES_MAX 即不另设上限。
  * 计算量几乎全在中间步：每组的最后一步（β = 1）只在有效样本量没跌破门槛时才走到，不重采样也不移动，MOVES_MAX 只在回火步数到
  * MAX_TEMPER_STEPS、被迫一步加完时才用到。M3 实测改成 4 轮，耗时降到约 40%，但合计覆盖率 76.7% → 74.7% 且逐年下滑，所以默认不限。
+ * M4 包 P 之后与 MOVES_MAX 一起 36 → 72（包 J、包 P 量 72 轮时两个都设 72，见上）。
  */
-export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 36;
+export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 72;
 /** 独立提议：以粒子云的均值和协方差为中心的正态混合，协方差放大倍数（标准差的倍数）；以 WIDE_PROB 的概率用宽的那一支。 */
 export const SIGNAL_PANEL_PROPOSAL_SCALE = 1.2;
 export const SIGNAL_PANEL_WIDE_SCALE = 2.5;
@@ -777,7 +782,7 @@ export const SIGNAL_PANEL_HORIZON_T = 2060;
  * 包 P 实测（12 条世界线 × 6 年配对，再加一次全量）：两种都只是在“区间宽窄”与“似然秩”之间换，不是混得更好。
  * δ = 0.4：λ 走到约 2.3（多半成了独立提议），区间宽 1–2%、第 4–6 年覆盖 +2 点，但似然秩 +0.05，全量第 4 年末 0.592（包 S 0.536），
  * 判据不过。目标 0.3：区间窄 2–3%、覆盖 −1 点、似然秩 −0.04（低于包 S 按轮数外推到无穷多轮的 0.525）。所以默认不开；
- * 三项一起往对的方向走的只有加轮数（包 J：72 轮覆盖 +1.5–2.4 点、似然秩 −0.007 至 −0.022、计算量 1.6 倍），留给调度方定。
+ * 三项一起往对的方向走的只有加轮数（包 J：72 轮覆盖 +1.5–2.4 点、似然秩 −0.007 至 −0.022、计算量 1.6 倍），调度方已定为 72 轮（见 SIGNAL_PANEL_MOVES_MAX）。
  */
 export const SIGNAL_PANEL_STEP_SPREAD = 0;
 export const SIGNAL_PANEL_TARGET_ACCEPT = 0;

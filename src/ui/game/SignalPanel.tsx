@@ -120,7 +120,7 @@ function ReadingGrid({ r }: { r: SignalReadingView }) {
 
 /** 显示的结果截至哪天：“截至 2029 年 4 月 1 日的结果”；先验写“先验区间（还没用任何读数）”。 */
 function asOfText(lag: SignalPanelLag): string {
-  return lag.asOfDay === null ? '先验区间（还没用任何读数）' : `截至 ${formatGameDate(lag.asOfDay)} 的结果`;
+  return lag.asOfDay === null ? '先验区间（还没用任何读数）' : `截至 ${formatGameDate(lag.asOfDay)}的结果`;
 }
 
 /** 落后几季：落后 0 季时说明还在补什么。 */
