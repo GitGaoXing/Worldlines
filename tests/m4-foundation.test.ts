@@ -267,7 +267,10 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     //    两条历史累加的顺序不同，末位会差，比到 1e-9）。形状与当前代码相同。
     const fresh = freshAt800();
     expect(shapeDiff(m, fresh)).toEqual([]);
-    expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual(['companies.optimus', 'companies.targets.optimusPerYear', 'schema']);
+    // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch，6 → 7 按当前节点表重算科技缓存，这两个键跟着变
+    expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual([
+      'companies.optimus', 'companies.targets.optimusPerYear', 'schema', 'tech.effects.alignmentRiskRate', 'tech.effects.safetyResearch',
+    ]);
     const sp = 'orbital.metrics.specificPowerWPerKg';
     // M4-M 的 5 → 6 按设计给季度市场快照取存档时的真值、冲击与其方差全为 0、marketShock 流取派生种子（没存过档的一局是抽出来的），另比
     const snap = ['markets.snapshot', 'markets.shock', 'markets.shockVar', 'rng.marketShock'];

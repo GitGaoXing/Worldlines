@@ -56,11 +56,14 @@
 //   · 自动研究的委托（autoResearchPlan）：解锁“调度员”和“自动研究”、而且越过研发自动化（oversight.pastResearchAutomation）
 //     以后才委托——之前委托拿不到提速，只占格。档位从完全自主往下找，取第一个“占用 × (1 + POLICY_AUTORESEARCH_HEADROOM) 放得进
 //     容量”的档；容量不够时给治理团队补预算（最多到受管资金池平滑年营收的 POLICY_GOVERNANCE_MAX_REVENUE_SHARE），现金少而钱紧时
-//     不补、只在现有容量里选，补不起就降档，一档都放不下就收回。对齐风险已到事故线时不新委托。其余业务域一概不委托、也不收回；
-//     越过研发自动化之前也不碰自动研究的现状。读的都是监督面板上显示的数（各档占几格、是否越过研发自动化、容量构成）。
-//   · 预算：有业务域委托出去（含这次要委托的自动研究）或风险不为 0 时，治理团队与安全研究的年预算补到 POLICY_GOVERNANCE_USD_PER_YEAR /
-//     POLICY_SAFETY_USD_PER_YEAR，治理团队再补到自动研究要的数（只往上补）。没有委托、风险为 0 时不花这笔钱：没有委托，风险不会涨。
-//     安全研究让出过事留下的风险慢慢回到 0。
+//     不补、只在现有容量里选，补不起就降档。M5-D5a（D5b 3.8）另加一条：这一档下的风险均衡值 oversight.riskEquilibriumIf 超过
+//     POLICY_AR_RISK_EQ_MAX 也降档（比现在的档高时要再低 POLICY_AR_RISK_EQ_RAISE_MARGIN），一档都不行就收回。对齐风险已到事故线时不新委托。
+//     其余业务域一概不委托、也不收回；越过研发自动化之前也不碰自动研究的现状。读的都是监督面板上显示的数（各档占几格、是否越过研发自动化、
+//     容量构成、能力与对齐、风险均衡值）。
+//   · 预算：有业务域委托出去（含这次要委托的自动研究）或风险不为 0 时，治理团队补到 POLICY_GOVERNANCE_USD_PER_YEAR、再补到自动研究要的数；
+//     安全研究（D5a，D5b 3.8）= max(POLICY_SAFETY_USD_PER_YEAR, 受管营收 × POLICY_SAFETY_REVENUE_SHARE × POLICY_SAFETY_RAISE_ON_INCIDENT^事故数，
+//     占比到 POLICY_SAFETY_REVENUE_SHARE_MAX 为止)，高出现行预算 POLICY_SAFETY_HYSTERESIS 以上才改。都只往上补。没有委托、风险为 0 时不花这笔钱。
+//     安全研究买的是对齐跟上能力的速度（对数收益）。
 // - 新决策：年终预测题用 answerForecast 填概率（forecastProbability：参考世界线的里程碑日期，按时间跨度读数的超前量平移，
 //   只读公开读数和先验中位数，不读世界线参数，不跑信号面板）；监管裁决、世界里程碑、对齐事故的理由写在 answerFor 的各分支里。
 //
@@ -129,6 +132,8 @@ import {
   ALIGNMENT_INCIDENT_RISK, GROK_RESEARCH_USD_PER_YEAR_START, POLICY_AUTORESEARCH_HEADROOM, POLICY_FORECAST_LOG_SCALE, POLICY_FORECAST_MIN_YEARS,
   POLICY_FORECAST_P_RANGE, POLICY_FORECAST_READINGS, POLICY_FORECAST_REF_YEARS, POLICY_GOVERNANCE_MAX_REVENUE_SHARE, POLICY_GOVERNANCE_USD_PER_YEAR,
   POLICY_RESEARCH_IDLE_SHARE, POLICY_RESEARCH_SPEND_HYSTERESIS, POLICY_RESEARCH_TIGHT_SHARE, POLICY_SAFETY_USD_PER_YEAR,
+  POLICY_AR_RISK_EQ_MAX, POLICY_AR_RISK_EQ_RAISE_MARGIN, POLICY_SAFETY_HYSTERESIS, POLICY_SAFETY_RAISE_ON_INCIDENT, POLICY_SAFETY_REVENUE_SHARE,
+  POLICY_SAFETY_REVENUE_SHARE_MAX,
   TECH_QUEUE_MAX, WM_AR_SURGE_MULT,
   POLICY_COMPUTE_ALLOC_HYSTERESIS, POLICY_COMPUTE_ALLOC_SWITCH_MARGIN, POLICY_COMPUTE_SERVE_MIN_SHARE,
   KESSLER_WARN_UTILIZATION, LAUNCH_SITE_EXPANSION_MUL, OPTIMUS_CAPACITY_PER_YEAR, PAD_ANNUAL_CAP_MULTIDAILY,
@@ -184,7 +189,7 @@ import { techEffect, techNode, techNodeBaseWork, techNodeWork, techPreResearchab
 import { horizonHours, initWorld, stepWorldInPlace, type MilestoneKey, type MilestoneRecord } from './world';
 import {
   DELEGATION_DOMAINS, MAX_AUTONOMY, auditCostUsd, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt, governanceBudgetForCapacity,
-  governedRevenuePerYear, isDelegated, jobsToGrokAllowed, jobsToGrokSlots, oversightUsage, pastResearchAutomation, type Autonomy,
+  governedRevenuePerYear, isDelegated, jobsToGrokAllowed, jobsToGrokSlots, oversightUsage, pastResearchAutomation, riskEquilibriumIf, type Autonomy,
   type DelegationDomain,
 } from './oversight';
 
@@ -346,11 +351,15 @@ function answerFor(v: View, d: Decision): string {
       }
     }
     case 'alignmentIncident':
-      // 对齐事故：出事的域收回人工（风险 −10%，不花钱；默认策略自己只委托自动研究，被收回后等风险回到事故线以下再按容量重新选档）。
-      // 没有可收回的域时，现金够付审计费而且钱不紧就紧急审计（风险 −10%，无人看管的格数由治理团队补上），否则照旧（审计费是一周的营收）。
-      if (has('revoke')) return 'revoke';
+      // 对齐事故（D5a，D5b 3.8）：现金够付审计费而且钱不紧就紧急审计——风险 −10%，对齐一次追上 0.3 个量级，无人看管的格数由治理团队补上
+      // （审计费是一周的营收）；委托不收回（研究提速留着，选档规则按新的 r* 再判断要不要降档）。付不起审计时收回出事的域（风险 −10%，
+      // 不花钱），没有可收回的就照旧。
       if (has('expand') && !(v.cashTight && v.cashLow) && v.cash >= auditCostUsd(s)) return 'expand';
+      if (has('revoke')) return 'revoke';
       return pick('continue');
+    case 'alignmentBrink':
+      // 对齐临界（D5a，D5b 3.8）：全面收回。失控不可挽回，研究提速与人力成本的节省等风险回落以后选档规则会再拿回来。
+      return pick('recallAll');
     case 'forecastQuestion':
       // 预测题用 answerForecast 回答（answerAction）；找不到题目时才走到这里，选“不作答”。
       return d.defaultOptionId;
@@ -1429,13 +1438,16 @@ interface AutoResearchPlan {
  * 自动研究的委托（自动玩家自己的决定，不是业务域；见文件头「监督」）。不该管时返回 null（不碰现状）：没解锁“调度员”或“自动研究”、
  * 还没越过研发自动化（之前委托拿不到提速，只占格），或者对齐风险已到事故线而现在没委托（有委托就可能出事，不新委托）。
  * 档位从完全自主往下找：其余委托的占用 + 这一档的占用，乘 (1 + POLICY_AUTORESEARCH_HEADROOM)，放得进现有治理预算（至少补到下限）
- * 的容量就选它；放不下就算要补多少治理预算（governanceBudgetForCapacity），不超过上限就补，超过就试低一档。上限：现金少而钱紧时
- * 是现有预算（不补），否则是受管资金池平滑年营收的 POLICY_GOVERNANCE_MAX_REVENUE_SHARE（不低于现有预算）。一档都放不下就收回。
+ * 的容量就算放得下；放不下就算要补多少治理预算（governanceBudgetForCapacity），不超过上限就补，超过就试低一档。上限：现金少而钱紧时
+ * 是现有预算（不补），否则是受管资金池平滑年营收的 POLICY_GOVERNANCE_MAX_REVENUE_SHARE（不低于现有预算）。
+ * D5a（D5b 3.8）：放得下之外，这一档下（按这一档要的治理预算算容量、岗位照现在的份额）的风险均衡值 r* 还要不超过 POLICY_AR_RISK_EQ_MAX；
+ * 比现在的档高时上限再乘 (1 − POLICY_AR_RISK_EQ_RAISE_MARGIN)，免得在线上来回改档。一档都不行就收回。
  */
 function autoResearchPlan(v: View): AutoResearchPlan | null {
   const s = v.s, o = s.oversight;
   if (!techUnlocked(s, 'dispatcher') || !techUnlocked(s, 'autoResearch') || !pastResearchAutomation(s)) return null;
-  if (o.delegations.autoResearch.autonomy === 0 && o.risk >= ALIGNMENT_INCIDENT_RISK) return null;
+  const cur = o.delegations.autoResearch.autonomy;
+  if (cur === 0 && o.risk >= ALIGNMENT_INCIDENT_RISK) return null;
   // “其余”不含岗位交给 Grok 占的格：自动研究先选档，岗位交给 Grok 只用剩下的余格（jobsToGrokPlan；阶段一份额为 0，与 M3 相同）
   const others = oversightUsage(s) - domainSlots(s, 'autoResearch') - jobsToGrokSlots(s);
   const govBase = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
@@ -1443,9 +1455,15 @@ function autoResearchPlan(v: View): AutoResearchPlan | null {
   const govMax = v.cashTight && v.cashLow ? govBase : Math.max(govBase, POLICY_GOVERNANCE_MAX_REVENUE_SHARE * governedRevenuePerYear(s));
   for (let a = MAX_AUTONOMY; a >= 1; a--) {
     const need = (others + autoResearchSlots(s, a)) * (1 + POLICY_AUTORESEARCH_HEADROOM);
-    if (need <= capBase) return { autonomy: a as Autonomy, governanceUsdPerYear: govBase };
-    const gov = governanceBudgetForCapacity(s, need);
-    if (gov <= govMax) return { autonomy: a as Autonomy, governanceUsdPerYear: gov > govBase ? gov : govBase };
+    let gov = govBase;
+    if (need > capBase) {
+      const g = governanceBudgetForCapacity(s, need);
+      if (g > govMax) continue;
+      if (g > govBase) gov = g;
+    }
+    const lim = POLICY_AR_RISK_EQ_MAX * (a > cur ? 1 - POLICY_AR_RISK_EQ_RAISE_MARGIN : 1);
+    if (riskEquilibriumIf(s, a, o.jobsToGrok.share, capacityWithGovernance(s, gov)) > lim) continue;
+    return { autonomy: a as Autonomy, governanceUsdPerYear: gov };
   }
   return { autonomy: 0, governanceUsdPerYear: govBase };
 }
@@ -1467,7 +1485,7 @@ function oversight(v: View, out: Action[]): void {
   if (delegated || o.risk > 0) {
     let gov = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
     if (plan !== null && plan.governanceUsdPerYear > gov) gov = plan.governanceUsdPerYear;
-    const safety = Math.max(o.safetyUsdPerYear, POLICY_SAFETY_USD_PER_YEAR);
+    const safety = safetyBudgetTarget(s);
     if (gov !== o.governanceUsdPerYear || safety !== o.safetyUsdPerYear) {
       out.push({ type: 'setOversightBudget', governanceUsdPerYear: gov, safetyUsdPerYear: safety });
     }
@@ -1479,10 +1497,24 @@ function oversight(v: View, out: Action[]): void {
 }
 
 /**
+ * 安全研究的年预算（D5a，D5b 3.8）：max(POLICY_SAFETY_USD_PER_YEAR, 受管营收 × min(POLICY_SAFETY_REVENUE_SHARE_MAX,
+ * POLICY_SAFETY_REVENUE_SHARE × POLICY_SAFETY_RAISE_ON_INCIDENT^已出的事故数))。只往上补；目标高出现行预算 POLICY_SAFETY_HYSTERESIS 以上才改
+ * （营收每周都在涨，不每周发一次预算）。
+ */
+function safetyBudgetTarget(s: Readonly<GameState>): number {
+  const o = s.oversight, cur = o.safetyUsdPerYear;
+  const share = Math.min(POLICY_SAFETY_REVENUE_SHARE_MAX, POLICY_SAFETY_REVENUE_SHARE * Math.pow(POLICY_SAFETY_RAISE_ON_INCIDENT, o.incidents));
+  const want = Math.max(POLICY_SAFETY_USD_PER_YEAR, share * governedRevenuePerYear(s));
+  if (want > cur * (1 + POLICY_SAFETY_HYSTERESIS)) return want;
+  return cur > POLICY_SAFETY_USD_PER_YEAR ? cur : POLICY_SAFETY_USD_PER_YEAR;
+}
+
+/**
  * 岗位交给 Grok 的份额（M4-I；设计 10.1：认知类可做份额 > 0.5 且监督有余格时先交一半，再交全部）。阶段一不碰（返回现值）。
  * 余格 = 治理预算（自动研究要补的照算）下的容量 −（其余委托 + 自动研究按这次计划的一档）的占用，同样留 POLICY_AUTORESEARCH_HEADROOM
  * 的余量（自动研究先选档，见 autoResearchPlan）。每次最多升一档（POLICY_JOBS_TO_GROK_STEP）：升档要门槛够（oversight.jobsToGrokAllowed）、
- * 对齐风险没到事故线；现在的份额放不下就一档档降到放得下。只用现有容量，不为它另补治理预算。
+ * 对齐风险没到事故线，D5a 起还要升档后的风险均衡值（自动研究按这次计划的档）不超过 POLICY_AR_RISK_EQ_MAX × (1 − POLICY_AR_RISK_EQ_RAISE_MARGIN)
+ * （岗位不挤掉自动研究：同一条上限，自动研究先选档）；现在的份额放不下就一档档降到放得下。只用现有容量，不为它另补治理预算。
  */
 function jobsToGrokPlan(v: View, plan: AutoResearchPlan | null): number {
   const s = v.s, o = s.oversight, cur = o.jobsToGrok.share;
@@ -1492,9 +1524,12 @@ function jobsToGrokPlan(v: View, plan: AutoResearchPlan | null): number {
   const gov = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR, plan !== null ? plan.governanceUsdPerYear : 0);
   const cap = capacityWithGovernance(s, gov);
   const fits = (sh: number): boolean => (base + jobsToGrokSlots(s, sh)) * (1 + POLICY_AUTORESEARCH_HEADROOM) <= cap;
+  const arTier = plan !== null ? plan.autonomy : o.delegations.autoResearch.autonomy;
+  const riskOk = (sh: number): boolean =>
+    riskEquilibriumIf(s, arTier, sh, cap) <= POLICY_AR_RISK_EQ_MAX * (1 - POLICY_AR_RISK_EQ_RAISE_MARGIN);
   let want = cur;
   const up = Math.min(1, cur + POLICY_JOBS_TO_GROK_STEP);
-  if (up > cur && o.risk < ALIGNMENT_INCIDENT_RISK && jobsToGrokAllowed(s) && fits(up)) want = up;
+  if (up > cur && o.risk < ALIGNMENT_INCIDENT_RISK && jobsToGrokAllowed(s) && fits(up) && riskOk(up)) want = up;
   while (want > 0 && !fits(want)) want = Math.max(0, want - POLICY_JOBS_TO_GROK_STEP);
   return want;
 }

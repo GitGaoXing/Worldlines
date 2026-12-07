@@ -1,7 +1,7 @@
 // 监督容量、对齐风险与对齐事故（src/sim/oversight.ts，M3 实现包 D）。
 import { describe, expect, it } from 'vitest';
 import {
-  ALIGNMENT_INCIDENT_RISK, ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK, ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, AUTORESEARCH_LOAD_EXP,
+  ALIGN_RISK_CAP_FLOOR, ALIGN_RISK_GAIN, ALIGN_RISK_RELAX_PER_WEEK, ALIGNMENT_BRINK_RISK, ALIGNMENT_INCIDENT_RISK, AUTORESEARCH_LOAD_EXP,
   AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY, GOVERNANCE_SLOTS_PER_BUSD_YEAR, INCIDENT_AUDIT_RISK_DROP,
   INCIDENT_CREDIBILITY_LOSS, INCIDENT_REVOKE_RISK_DROP, INCIDENT_SEVERITY_BY_AUTONOMY, INCIDENT_THROTTLE_RISK_DROP, INCIDENT_THROTTLE_TO,
   NEURALINK_OVERSIGHT_MULT, NEURALINK_OVERSIGHT_SLOTS_ADD, NEURALINK_START_LEVEL, OVERSIGHT_BUDGET_STEP_USD, OVERSIGHT_FOUNDER_SLOTS,
@@ -11,11 +11,12 @@ import { TECH_NODES, type TechFlag } from '../src/data/tech';
 import { applyAction, type Action } from '../src/sim/actions';
 import { stepDispatcher } from '../src/sim/dispatcher';
 import { cashOf } from '../src/sim/economy';
+import { stepEndings } from '../src/sim/meta';
 import { checkInvariants } from '../src/sim/invariants';
 import {
-  DELEGATION_DOMAINS, autoResearchLoadFactor, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt,
+  DELEGATION_DOMAINS, autoResearchLoadFactor, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt, domainStalled,
   domainUnavailableReason, governanceBudgetForCapacity, initOversight, makeAlignmentIncidentDecision, neuralinkLevel, oversightCapacity,
-  oversightUsage, pastResearchAutomation, researchAmplification, stepOversight, type Autonomy, type DelegationDomain,
+  oversightUsage, pastResearchAutomation, researchAmplification, riskEquilibrium, stepOversight, type Autonomy, type DelegationDomain,
 } from '../src/sim/oversight';
 import { autoResearchMultiplier, publicResearchParams } from '../src/sim/research';
 import { answerDefaultsPolicy, defaultPolicy, type Policy } from '../src/sim/policy';
@@ -248,25 +249,33 @@ describe('监督占用', () => {
 });
 
 describe('对齐风险', () => {
-  it('无人看管的格数按周速率累积（每天 1/7），安全研究按预算回落，夹在 0 以上', () => {
+  // M5 D5a 改写（D5b 3.2.4）：风险不再按无人看管的格数线性累积、按安全研究预算线性回落，而是每天向平衡点 r* 指数松弛；
+  // 研发自动化之前能力系数只有 0.3，r* = 2.5 × 0.3 × 看不住占比。安全研究改为加快对齐追赶（研发自动化之前 Δ = 0，不起作用）。
+  it('风险每天向平衡点 r* 滚动（r* + (r − r*)·e^(−0.04/7)）；研发自动化之前 r* = 0.75 × 看不住占比；收回委托后按同一速率回落，不跳到 0', () => {
     const s = overDelegated();
     advance(s, 7, { policy: answerDefaultsPolicy, ctx: { checkInvariants: true } });
     const o = s.oversight;
     expect(o.usedSlots).toBe(OPEN_ROUTINE_DOMAINS.length * DELEGATION_SLOTS_BY_AUTONOMY[3]);
     expect(o.capacitySlots).toBe(oversightCapacity(s));
     expect(o.unsupervisedSlots).toBeCloseTo(o.usedSlots - o.capacitySlots, 12);
-    expect(o.risk).toBeCloseTo(o.unsupervisedSlots * ALIGNMENT_RISK_PER_UNSUPERVISED_SLOT_WEEK, 12);
+    expect(o.capabilityOOM).toBe(0);
+    const rs = riskEquilibrium(s);
+    expect(rs).toBeCloseTo(ALIGN_RISK_GAIN * ALIGN_RISK_CAP_FLOOR * o.exposureShare, 12);
+    expect(rs).toBeGreaterThan(0);
+    expect(o.risk).toBeCloseTo(rs * (1 - Math.exp(-ALIGN_RISK_RELAX_PER_WEEK)), 12);
     expect(o.peakRisk).toBe(o.risk);
     expect(o.maxUnsupervisedShare).toBeCloseTo(o.unsupervisedSlots / o.usedSlots, 12);
 
-    // 收回委托、加安全研究预算：一周降 预算/10 亿 × 速率；降到 0 为止
+    // 收回委托：看不住占比 0、r* = 0，风险一周回落 e^(−0.04)；加安全研究预算不直接扣风险
     delegate(s, 0, ...OPEN_ROUTINE_DOMAINS);
     const before = o.risk;
     expect(applyAction(s, { type: 'setOversightBudget', governanceUsdPerYear: 0, safetyUsdPerYear: 2e9 }).ok).toBe(true);
     advance(s, 7, { policy: answerDefaultsPolicy });
-    expect(s.oversight.risk).toBeCloseTo(before - 2 * ALIGNMENT_RISK_DECAY_PER_BUSD_WEEK, 9);
+    expect(s.oversight.exposureShare).toBe(0);
+    expect(s.oversight.risk).toBeCloseTo(before * Math.exp(-ALIGN_RISK_RELAX_PER_WEEK), 12);
     advance(s, 70, { policy: answerDefaultsPolicy });
-    expect(s.oversight.risk).toBe(0);
+    expect(s.oversight.risk).toBeCloseTo(before * Math.exp(-11 * ALIGN_RISK_RELAX_PER_WEEK), 12);
+    expect(s.oversight.risk).toBeGreaterThan(0);
     expect(s.oversight.peakRisk).toBe(before);
     expect(s.oversight.unsupervisedSlots).toBe(0);
   });
@@ -290,10 +299,13 @@ describe('对齐风险', () => {
 });
 
 describe('对齐事故', () => {
-  /** 风险差一点到阈值、无人看管 4 格的状态，推进一天后事故待决。 */
+  /**
+   * 风险略过阈值（武装着）、无人看管 2 格的状态，推进一天后事故待决。M5 D5a：研发自动化之前 r* ≤ 0.75 × 占比，风险从阈值下方
+   * 只会往 r* 回落、到不了阈值，所以直接放在阈值上方（一天回落不到千分之五）。
+   */
   function withIncident(seed = 3): { s: GameState; control: GameState } {
     const s = overDelegated(seed);
-    s.oversight.risk = ALIGNMENT_INCIDENT_RISK - 1e-4;
+    s.oversight.risk = ALIGNMENT_INCIDENT_RISK + 0.01;
     const control = cloneState(s);
     control.oversight.risk = 0.2; // 对照：同样的状态，风险离阈值很远
     stepDayInPlace(s);
@@ -340,7 +352,11 @@ describe('对齐事故', () => {
     answer(expand, 'expand');
     expect(cashOf(expand, 'spacex')).toBeLessThan(cash);
     expect(expand.oversight.risk).toBeCloseTo(risk - INCIDENT_AUDIT_RISK_DROP, 12);
-    expect(expand.oversight.governanceUsdPerYear).toBeGreaterThan(0);
+    // M5 D5a：错发指令让出事的域停工（不占格），剩下的占用可能已在容量以内，这时不用补治理预算；否则补到盖住占用
+    const stalled = domainStalled(s, d.ref as DelegationDomain);
+    if (stalled) expect(expand.oversight.governanceUsdPerYear).toBeGreaterThanOrEqual(0);
+    else expect(expand.oversight.governanceUsdPerYear).toBeGreaterThan(0);
+    expect(capacityWithGovernance(expand, expand.oversight.governanceUsdPerYear)).toBeGreaterThanOrEqual(oversightUsage(expand) - 1e-9);
     stepDayInPlace(expand); // 预算花到之后，容量盖住占用
     expect(expand.oversight.unsupervisedSlots).toBe(0);
 
@@ -381,23 +397,24 @@ describe('对齐事故', () => {
     stepDayInPlace(s);
     expect(s.oversight.incidentArmed).toBe(true);
     delegate(s, 3, culprit); // 再委托回去：又有 2 格无人看管
-    s.oversight.risk = ALIGNMENT_INCIDENT_RISK - 1e-6;
+    s.oversight.risk = ALIGNMENT_INCIDENT_RISK + 0.01;   // M5 D5a：研发自动化之前风险只往 r* 回落，直接放到阈值上方
     stepDayInPlace(s);
     expect(s.events.pending?.kind).toBe('alignmentIncident');
     expect(s.oversight.incidents).toBe(2);
   });
 
+  // M5 D5a：研发自动化之前风险往 r*（很小）回落，每天把风险钉回 0.79（临界 0.8 以下）；三个域都委托，错发指令停工一个域时照样有看不住的部分
   it('风险在阈值以上、已经出过事：每周按概率复发，确定性（同一状态同样的日子）', () => {
     const s = started(5);
     unlock(s, 'dispatcher');
-    delegate(s, 1, 'launchOps'); // 占 0.5 格，有人看管：风险不再涨
-    s.oversight.risk = 0.8;
+    delegate(s, 1, ...OPEN_ROUTINE_DOMAINS); // 占 1.5 格，有人看管
     s.oversight.incidentArmed = false;
     const t = cloneState(s);
     const days = (x: GameState): number[] => {
       const out: number[] = [];
       let seen = 0;
       while (x.day < 2 * DAYS_PER_YEAR) {
+        x.oversight.risk = 0.79;
         advance(x, 1, { policy: answerIncidentWith('continue') });
         if (x.oversight.incidents > seen) { seen = x.oversight.incidents; out.push(x.day); }
       }
@@ -405,17 +422,21 @@ describe('对齐事故', () => {
     };
     const a = days(s), b = days(t);
     expect(a).toEqual(b);
-    // 每周概率 = 1/13 × 0.8 / 0.5 ≈ 0.12，两年约 13 次
+    // 每周概率 = 1/13 × 0.79 / 0.5 ≈ 0.12，两年约 12 次（停工期间那个域不算，别的域照样能出事）
     expect(a.length).toBeGreaterThanOrEqual(5);
     expect(a.length).toBeLessThanOrEqual(25);
-    expect(s.oversight.risk).toBe(0.8);
+    expect(s.oversight.risk).toBeGreaterThan(ALIGNMENT_INCIDENT_RISK);
+    expect(s.oversight.risk).toBeLessThan(ALIGNMENT_BRINK_RISK);
   });
 
+  // M5 D5a：研发自动化之前 r* ≤ 0.75，风险到不了 100%；推到研发自动化之后 3 个量级（Δ = c，三个域全看不住，r* ≈ 1.25），直接调 stepOversight
   it('风险到 100%：置失控标志、记日志，之后不再开事故决策', () => {
     const s = overDelegated();
+    pastAR(s, 3);
     s.oversight.risk = 1 - 1e-5;
     s.oversight.incidentArmed = true;
-    stepDayInPlace(s);
+    stepOversight(s);
+    stepEndings(s);   // 槽 11b：失控之后开结局决策（M5 D5c；这里直接调槽位，不走 advance）
     expect(s.oversight.lostControl).toBe(true);
     expect(s.oversight.lostControlDay).toBe(0);
     expect(s.oversight.risk).toBe(1);
@@ -429,7 +450,9 @@ describe('对齐事故', () => {
 });
 
 describe('整合', () => {
-  it('阶段一开放的四个域全部完全自主地委托给自动玩家：风险涨到阈值，出事，默认策略收回出事的域，全程不变量成立、可复现', () => {
+  // M5 D5a 改写：研发自动化之前能力系数 0.3，r* ≤ 0.75 × 看不住占比，过度委托也到不了事故线（研发自动化之后的整合测试在
+  // tests/m5-oversight-risk.test.ts：事故、审计、临界与全面收回）。
+  it('阶段一开放的四个域全部完全自主地委托给自动玩家：研发自动化之前风险停在 r* 附近、到不了事故线，不出事；全程不变量成立、可复现', () => {
     const open = DELEGATION_DOMAINS.filter((d) => domainUnavailableReason(started(6), d) === null);
     expect(open).toEqual(['launchOps', 'production', 'buildout', 'autoResearch']);
     const run = (): GameState => {
@@ -441,9 +464,10 @@ describe('整合', () => {
       return s;
     };
     const s = run();
-    expect(s.oversight.incidents).toBeGreaterThanOrEqual(1);
-    expect(s.oversight.peakRisk).toBeGreaterThanOrEqual(ALIGNMENT_INCIDENT_RISK);
-    expect(open.some((d) => s.oversight.delegations[d].autonomy === 0)).toBe(true);
+    expect(pastResearchAutomation(s)).toBe(false);
+    expect(s.oversight.incidents).toBe(0);
+    expect(s.oversight.peakRisk).toBeGreaterThan(0);
+    expect(s.oversight.peakRisk).toBeLessThan(ALIGNMENT_INCIDENT_RISK);
     // 8 格占用、约 4.1 格容量（创始人 3 + Neuralink 1 + 默认策略补的治理预算）：一半左右无人看管
     expect(s.oversight.maxUnsupervisedShare).toBeGreaterThan(0.45);
     expect(json(run())).toBe(json(s));
@@ -456,7 +480,7 @@ describe('整合', () => {
       { type: 'setResearchThrottle', throttle: 0.7 },
     ];
     for (const x of extra) expect(applyAction(a, x).ok).toBe(true);
-    a.oversight.risk = 0.45;
+    a.oversight.risk = 0.55;   // M5 D5a：研发自动化之前风险只往 r* 回落，放到阈值上方（武装着，第一天就出事）
     const b = cloneState(a);
     advance(a, 300, { policy: answerIncidentWith('expand') });
     advance(b, 300, { policy: answerIncidentWith('expand') });

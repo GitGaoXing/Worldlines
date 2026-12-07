@@ -24,7 +24,7 @@
 
 import type { EvidenceTier } from './priors';
 import {
-  DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, LUNAR_DOUBLING_DAYS, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE,
+  ALIGN_TECH_K_MUL, DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, LUNAR_DOUBLING_DAYS, LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, PAD_TURNAROUND_DAYS_MULTIDAILY, PAD_TURNAROUND_DAYS_REUSE,
   SAT_BUS_MASS_SHARE, STARSHIP_MAX_FLIGHTS, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_GAP_CLOSE, TECH_REPEAT_GAP_CLOSE_LUNAR, TECH_REPEAT_GAP_CLOSE_SOLAR,
   TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY, type ProjectTemplateId,
   TECH_COLLECTION_FILM_W_PER_KG_MUL, TECH_REGOLITH_SHIELD_DEFECT_MUL,
@@ -56,8 +56,8 @@ export const TECH_BRANCH_LABELS: Readonly<Record<TechBranch, string>> = {
  * - starlinkCapacity   Starlink 网络容量的倍数（激光链路）。companies.stepCompanies
  * - grokDiffusion      落后时扩散追赶速度 λ 的倍数。research.stepResearch
  * - signalNoise        信号面板读数噪声的倍数（越小越好）。signals（实现包 B 读）
- * - alignmentRiskRate  无人看管时对齐风险累积速度的倍数（越小越好）。oversight（实现包 D 读）
- * - safetyResearch     安全研究每周降低风险的速度的倍数。oversight（实现包 D 读）
+ * - alignmentRiskRate  对齐风险均衡值 r* 的倍数（越小越好；M5-D5a 起安全节点不再用它，键留给以后）。oversight
+ * - safetyResearch     对齐跟进速度 k 的倍数（M5-D5a，D5b 3.2.5：安全节点乘 k）。oversight
  *
  * M4 地基新增（节点效果由 M4 实现包 G 填；括号里是读点所在的包和设计第 5、6、8 节的出处。satRadHardening 没有节点给效果，
  * 见 radHard 的说明；physSaleableShare 和下面调度方补的四个键在 C 包合入之前没有读点）：
@@ -366,15 +366,17 @@ const TABLE: readonly TechNodeDef[] = [
   // ---- 安全与监督 ----
   node('evals', 'safety', '评测', '内部评测让读数噪声更小、监督多一格（设定值）。', W.S, [], 'A', 1,
     [{ key: 'signalNoise', mul: T.evalsSignalNoiseMul }, { key: 'oversightSlots', add: T.evalsSlots }]),
-  node('redTeam', 'safety', '红队演练', '安全研究降低风险的速度更快（设定值）。', W.S, ['evals'], 'B', 1, [{ key: 'safetyResearch', mul: T.redTeamSafetyMul }]),
-  node('interpretability', 'safety', '可解释性', '看得懂模型在做什么：监督多一格，无人看管时风险累积更慢（设定值）。', W.M, ['evals'], 'B', 1,
-    [{ key: 'oversightSlots', add: T.interpretabilitySlots }, { key: 'alignmentRiskRate', mul: T.interpretabilityRiskMul }]),
-  node('autoResearchAudit', 'safety', '自动研究审计', '审计自动研究的产出：监督多两格，安全研究更快（设定值）。', W.L, ['interpretability', 'autoResearch'], 'C', 2,
-    [{ key: 'oversightSlots', add: T.auditSlots }, { key: 'safetyResearch', mul: T.auditSafetyMul }]),
+  // M5-D5a：安全节点改乘对齐跟进速度 k（D5b 3.2.5；倍数在 balance 的 M5-D5b 节 ALIGN_TECH_K_MUL，取代 TECH_SET 里给 M4 线性衰减用的那几个）
+  node('redTeam', 'safety', '红队演练', `对齐跟上能力的速度 ×${ALIGN_TECH_K_MUL.redTeam}（设定值）。`, W.S, ['evals'], 'B', 1,
+    [{ key: 'safetyResearch', mul: ALIGN_TECH_K_MUL.redTeam }]),
+  node('interpretability', 'safety', '可解释性', `看得懂模型在做什么：监督多一格，对齐跟上能力的速度 ×${ALIGN_TECH_K_MUL.interpretability}（设定值）。`, W.M, ['evals'], 'B', 1,
+    [{ key: 'oversightSlots', add: T.interpretabilitySlots }, { key: 'safetyResearch', mul: ALIGN_TECH_K_MUL.interpretability }]),
+  node('autoResearchAudit', 'safety', '自动研究审计', `审计自动研究的产出：监督多两格，对齐跟上能力的速度 ×${ALIGN_TECH_K_MUL.autoResearchAudit}（设定值）。`, W.L, ['interpretability', 'autoResearch'], 'C', 2,
+    [{ key: 'oversightSlots', add: T.auditSlots }, { key: 'safetyResearch', mul: ALIGN_TECH_K_MUL.autoResearchAudit }]),
   node('neuralinkL2', 'safety', 'Neuralink 2 级（感知写入）', '官方 2026-01 页面：21 名参与者；信息传输纪录约 11 bit/s（2026-10）。2 级：监督 +2 格、噪声减半（由监督模块读标志）。',
     W.L, ['evals'], 'C', 2, [], ['neuralinkL2']),
-  node('scalableOversight', 'safety', '可扩展监督', `用 AI 协助人监督更强的 AI：无人看管时风险累积更慢，监督容量 +${G4.scalableOversightSlots} 格（设定值）。`, W.XL, ['autoResearchAudit'], 'C', 3,
-    [{ key: 'alignmentRiskRate', mul: placeholder }, { key: 'oversightSlots', add: G4.scalableOversightSlots }]),
+  node('scalableOversight', 'safety', '可扩展监督', `用 AI 协助人监督更强的 AI：对齐跟上能力的速度 ×${ALIGN_TECH_K_MUL.scalableOversight}，监督容量 +${G4.scalableOversightSlots} 格（设定值）。`, W.XL, ['autoResearchAudit'], 'C', 3,
+    [{ key: 'safetyResearch', mul: ALIGN_TECH_K_MUL.scalableOversight }, { key: 'oversightSlots', add: G4.scalableOversightSlots }]),
   node('neuralinkL3', 'safety', 'Neuralink 3 级（高带宽双向接口）', '阶段四以后（D 级）：监督容量 ×10。', W.XXL, ['neuralinkL2'], 'D', 4, [], ['neuralinkL3']),
   node('neuralinkL4', 'safety', 'Neuralink 4 级（全脑接口）', '阶段五以后（D 级）：人机共生结局的前提。', W.XXL, ['neuralinkL3'], 'D', 5, [], ['neuralinkL4']),
 

@@ -1847,6 +1847,22 @@ export const POLICY_SAFETY_RAISE_ON_INCIDENT = 2;
 export const SYMBIOSIS_UNSUP_SHARE_MAX = 0.2;
 /** 共生窗口的周数（oversight.exposureWeeks 的长度；地基读）。 */
 export const SYMBIOSIS_WINDOW_WEEKS = 52;
+// D5a 追加（设计补充 3.2.5、3.3.3、3.8 里没给数、由 D5a 定的；全部设定值）：
+/**
+ * 安全节点对对齐跟进速度 k 的倍数（效果键 safetyResearch，data/tech.ts 读；D5b 3.2.5：安全节点乘 k）。取代 TECH_SET 里给 M4 线性衰减用的
+ * redTeamSafetyMul / auditSafetyMul / interpretabilityRiskMul 与可扩展监督的占位：可解释性、可扩展监督原来给 alignmentRiskRate（乘 r*），
+ * 改给 k，免得 r* 不再是“2.5 × 看不住占比”、事故线与共生线脱钩（QB-3）。这几个节点的研究量在阶段二、三几乎不要钱，相当于白送的 k，
+ * 所以取小：阶段二入口（红队、可解释性、自动研究审计）合计约 ×1.3，阶段三再加可扩展监督约 ×1.4——比“安全研究 0.25% → 4% 营收”的 ×2 小。D5a 在真实 step 上定。
+ */
+export const ALIGN_TECH_K_MUL = { redTeam: 1.1, interpretability: 1.1, autoResearchAudit: 1.1, scalableOversight: 1.1 } as const;
+/** “全面收回”时深空作业降到的自主档（D5b 3.3.3：深空下一轮按 1 档，这一轮已锁定；光延迟让深空作业不可能全由人做）。 */
+export const ALIGNMENT_BRINK_RECALL_DEEPSPACE_AUTONOMY = 1;
+/** 默认策略：自动研究某一档下的风险均衡值 r* 超过它就降一档（D5b 3.8，只读公开量）。 */
+export const POLICY_AR_RISK_EQ_MAX = 0.45;
+/** 默认策略：升档（比现在的档高）要 r* ≤ POLICY_AR_RISK_EQ_MAX × (1 − 它)，免得在线上每周来回改档。设定值。 */
+export const POLICY_AR_RISK_EQ_RAISE_MARGIN = 0.1;
+/** 默认策略：安全研究的目标比现行预算高出这个比例才改（营收每周都在涨，不每周发一次预算）。设定值。 */
+export const POLICY_SAFETY_HYSTERESIS = 0.1;
 
 // ---- M5-A：小行星带（belt.ts；包 A5）----
 // 设计第 6 节；拍板 W-1、W-3、W-5、W-6。现实数（薄膜面密度与效率、送电效率、配套占比、每 kg 能耗）在 START.engineering，这里只放设定值。

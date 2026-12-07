@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, GROK_RESEARCH_USD_PER_YEAR_START, LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
+  ALIGN_TECH_K_MUL, BASE_DAYS_PER_MINUTE, DAYS_PER_YEAR, FLEET_PHYS_SHARE_GAIN, GROK_RESEARCH_USD_PER_YEAR_START, LUNAR_CARGO_FLIGHTS_PER_DELIVERY,
   LUNAR_OPS_GAIN, LUNAR_RELAY_GAIN, OFFLINE_MAX_DAYS, OFFLINE_SPEED_MULTIPLIER, PAD_ANNUAL_CAP_MULTIDAILY, PAD_TURNAROUND_DAYS_MULTIDAILY,
   PAD_TURNAROUND_DAYS_REUSE, PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, PHASE_SPEED_FACTOR, PROJECT_TEMPLATES,
   SHELL_DEFS, STARSHIP_MAX_FLIGHTS, TECH_QUEUE_MAX, TECH_REPEAT_FLIGHT_COST_MUL, TECH_REPEAT_WORK_GROWTH, TECH_SET, TECH_SET_M4, TECH_WORK_PY,
@@ -171,7 +171,8 @@ describe('节点效果数值（设计 8.2、8.3 与调度方补的）', () => {
     lunarShelter: { effects: [], unlocksProject: ['lunarShelterTunnel'] },
     researchAgentFleet: { effects: [{ key: 'researcherCost', mul: G4.researcherCostMul }] },
     swarmCoordination: { effects: [{ key: 'shellCapacity', mul: G4.swarmShellCapacityMul }, { key: 'kesslerRisk', mul: G4.swarmKesslerMul }] },
-    scalableOversight: { effects: [{ key: 'alignmentRiskRate', mul: T.lockedPlaceholderMul }, { key: 'oversightSlots', add: G4.scalableOversightSlots }] },
+    // M5 D5a（D5b 3.2.2、QB-3）：安全节点从“风险速率 ×0.8”改成“对齐追赶速度 k ×1.1”
+    scalableOversight: { effects: [{ key: 'safetyResearch', mul: ALIGN_TECH_K_MUL.scalableOversight }, { key: 'oversightSlots', add: G4.scalableOversightSlots }] },
     perovskiteTandem: { effects: [{ key: 'satPanelWPerKg', mul: E.solarArrayMegaFlexForecast.value / E.solarArrayRosaArchitectureForecast.value }] },
   };
 
@@ -616,7 +617,9 @@ describe('存档', () => {
     expect(t.levels).toEqual({});
     expect(t.effects.optimusLabor).toBe(TECH_SET_M4.optimusLaborMul);
     expect(t.flags.physUnstructuredMarket).toBe(true);
-    for (const k of Object.keys(oldEffects)) expect(t.effects[k as TechEffectKey], k).toBe(oldEffects[k]);
+    // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch（对齐追赶速度 k），这两个键按当前节点表重算，与旧缓存不同
+    const movedByD5a = ['alignmentRiskRate', 'safetyResearch'];
+    for (const k of Object.keys(oldEffects)) if (!movedByD5a.includes(k)) expect(t.effects[k as TechEffectKey], k).toBe(oldEffects[k]);
     for (const k of Object.keys(oldBonuses)) expect(t.bonuses[k as TechBonusKey], k).toBe(oldBonuses[k]);
     for (const k of Object.keys(oldFlags)) expect(t.flags[k as TechFlag], k).toBe(oldFlags[k]);
     expect(Object.keys(t.effects).sort()).toEqual([...TECH_EFFECT_KEYS].sort());

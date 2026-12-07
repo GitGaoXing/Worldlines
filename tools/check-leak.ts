@@ -35,6 +35,7 @@
 // 小行星带一轮之内的隐藏 T（M5 A5，进退出码）：同一个刚进阶段四的状态（tests/fixtures/save-v6-phase4.json，参考线种子 1）换世界线的 Tsp
 // （都 ≥ Tfloor），小行星带走一遍等配套 → 开轮 → 送电 → 进行中（中途改送电与配比），逐日比全部界面视图（selectAllViews）、小行星带公开视图
 // 与事件（日志、待决与排队的决策）：任何一个变体的第一轮结束之前必须逐字相同（结束那天起有了观测、后验更新，视图本来就该不同）。
+// 监督与对齐风险（M5 D5a，进退出码）：换掉隐藏参数、打乱世界层读数，监督读数、决策草稿、默认策略的监督行动、一周推进逐位相同（见文末）。
 // 全过退出码 0，否则 1。
 // 用法：npx tsx tools/check-leak.ts [局数 8] [起始种子 1] [--after 天数] [--json 文件]
 //
@@ -54,6 +55,11 @@ import { applyAction, type Action } from '../src/sim/actions';
 import { BELT_POWER_W_PER_KG, beltPublicView, filmWPerKgBelt } from '../src/sim/belt';
 import { marketCalibration } from '../src/sim/markets';
 import { recallMarketCapFactor } from '../src/sim/optimus';
+import {
+  DELEGATION_DOMAINS, alignmentCatchupPerYear, alignmentGapOOM, capabilityLeadOOM, domainUnavailableReason, exposureContributions, exposureShare,
+  makeAlignmentBrinkDecision, makeAlignmentIncidentDecision, oversightCapacity, oversightUsage, researchAmplification, riskAfterWeeks,
+  riskEquilibrium, riskEquilibriumIf, safetyShareOfRevenue, stepOversight, weeksUntilRisk,
+} from '../src/sim/oversight';
 import { defaultPolicy } from '../src/sim/policy';
 import { addPendingSeeds } from '../src/sim/replication';
 import { createRng } from '../src/sim/rng';
@@ -745,6 +751,77 @@ let beltPass = true;
 }
 console.log(beltPass ? '通过：小行星带一轮之内，公开的东西不随隐藏的 T 变。' : '没通过：小行星带一轮之内有公开的东西随隐藏的 T 变（或用例没走到开轮）。');
 pass = pass && beltPass;
+
+// ---- 监督与对齐风险（M5 D5a，进退出码）：能力领先 c、对齐 A、看不住占比、风险、事故与临界只读公开量。
+// 抽样线种子 1–3，默认策略每 182 天一个检查点（到第 6 年或阶段三为止：研发自动化前后与阶段二开头都在内）。每个检查点三份状态：
+// 照常、过度委托（开放的域全部完全自主、岗位全交 Grok），各自再分风险照旧 / 放到事故线上方 / 放到临界线上方（武装着）。每份再做一个克隆：世界层隐藏参数换成另一组抽样
+// （sampleParams(createRng(1000 + …))），世界层读数（world.reading）的数全部打乱。两份的监督读数、决策草稿、默认策略的监督行动、
+// 推进 7 天 stepOversight 后的整状态（world 切片除外）必须逐位相同；不同就说明监督这一侧读了隐藏量。
+console.log('\n==== 监督与对齐风险（M5 D5a）：换掉隐藏参数与世界层读数，监督读数、决策草稿、默认策略的监督行动、一周推进逐位相同');
+const scrambleNumbers = (x: unknown, k: number): unknown => {
+  if (typeof x === 'number') return Number.isFinite(x) ? x * (1.37 + 0.01 * k) + 0.11 : x;
+  if (Array.isArray(x)) return x.map((v) => scrambleNumbers(v, k));
+  if (x !== null && typeof x === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(x as Record<string, unknown>)) out[key] = scrambleNumbers((x as Record<string, unknown>)[key], k);
+    return out;
+  }
+  return x;
+};
+const ovReadings = (s: GameState): unknown => ({
+  c: capabilityLeadOOM(s), m: researchAmplification(s), k: alignmentCatchupPerYear(s), e: safetyShareOfRevenue(s), gap: alignmentGapOOM(s),
+  cap: oversightCapacity(s), used: oversightUsage(s), x: exposureShare(s), rs: riskEquilibrium(s), r26: riskAfterWeeks(s, 26),
+  wBrink: weeksUntilRisk(s, 0.8), parts: exposureContributions(s),
+  rsIf: [0, 1, 2, 3].map((a) => [0, 0.5, 1].map((j) => riskEquilibriumIf(s, a, j, oversightCapacity(s)))),
+  brink: makeAlignmentBrinkDecision(s),
+  incident: makeAlignmentIncidentDecision(s, { kind: 'misdirect', domain: 'launchOps', lossUsd: 1e8, credibilityLoss: 1 }),
+  policy: defaultPolicy(s).filter((a) => a.type === 'setDelegation' || a.type === 'setOversightBudget' || a.type === 'setResearchThrottle' || a.type === 'setJobsToGrok'),
+});
+const withoutWorld = (s: GameState): string => { const { world: _w, ...rest } = s; return JSON.stringify(rest); };
+const ovWeek = (s: GameState): string => {
+  for (let i = 0; i < 7; i++) { stepOversight(s); s.day++; }
+  return withoutWorld(s);
+};
+let ovPass = true;
+let ovChecks = 0;
+for (let seed = 1; seed <= 3; seed++) {
+  const s = createInitialState(seed, { worldLine: 'sampled' });
+  let k = 0;
+  while (s.day < 6 * YEAR && s.phase.current < 3) {
+    const r = advance(s, 182, { policy: defaultPolicy });
+    if (r.stoppedBy !== 'days') break;
+    k++;
+    const over = cloneState(s);
+    for (const f of ['dispatcher', 'autoResearch'] as const) over.tech.flags[f] = true;
+    for (const d of DELEGATION_DOMAINS) {
+      if (domainUnavailableReason(over, d) === null) over.oversight.delegations[d] = { autonomy: 3, sinceDay: over.day, lastRunDay: null };
+    }
+    over.oversight.jobsToGrok.share = 1;
+    const variants: [string, GameState][] = [['照常', cloneState(s)], ['过度委托', over]];
+    for (const [name, a] of variants) {
+      for (const risk of [null, 0.6, 0.85]) {
+        const x = cloneState(a);
+        if (risk !== null) { x.oversight.risk = risk; x.oversight.incidentArmed = true; x.oversight.brinkArmed = true; }
+        const y = cloneState(x);
+        y.world.params = sampleParams(createRng(1000 + 10 * seed + k));
+        y.world.reading = scrambleNumbers(y.world.reading, k) as GameState['world']['reading'];
+        const ra = JSON.stringify(ovReadings(x)), rb = JSON.stringify(ovReadings(y));
+        const wa = ovWeek(x), wb = ovWeek(y);
+        ovChecks++;
+        if (ra !== rb || wa !== wb) {
+          ovPass = false;
+          const what = [ra !== rb ? '读数或草稿' : '', wa !== wb ? '一周推进' : ''].filter((w) => w !== '').join('与');
+          console.log(`  ✗ 种子 ${seed} 第 ${s.day} 天 ${name}${risk === null ? '' : `、风险 ${risk}`}：${what}不同`);
+        }
+      }
+    }
+  }
+  console.log(`  种子 ${seed}：${k} 个检查点，到第 ${s.day} 天（阶段 ${s.phase.current}）；c ${fmt(s.oversight.capabilityOOM)}、A ${fmt(s.oversight.alignmentOOM)}、风险 ${fmt(s.oversight.risk, 3)}`);
+}
+console.log(ovPass
+  ? `通过：${ovChecks} 组比较，监督与对齐风险不读隐藏参数与世界层读数。`
+  : '没通过：监督与对齐风险读到了隐藏参数或世界层读数（见上面的 ✗）。');
+pass = pass && ovPass;
 console.log(pass ? '\n全部通过。' : '\n没有全部通过。');
 if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary }, null, 1));
 process.exit(pass ? 0 : 1);

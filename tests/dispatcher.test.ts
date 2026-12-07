@@ -1,6 +1,6 @@
 // 调度员（src/sim/dispatcher.ts）与默认策略的按业务域拆分（src/sim/policy.ts），M3 实现包 D。
 import { describe, expect, it } from 'vitest';
-import { DAYS_PER_YEAR, DISPATCHER_INTERVAL_DAYS } from '../src/data/balance';
+import { ALIGNMENT_INCIDENT_RISK, DAYS_PER_YEAR, DISPATCHER_INTERVAL_DAYS } from '../src/data/balance';
 import { TECH_NODES, type TechFlag } from '../src/data/tech';
 import { applyAction, type Action, type ActionLogEntry, type ActionType } from '../src/sim/actions';
 import { DELEGATION_DOMAINS, DOMAIN_ACTION_TYPES, domainUnavailableReason, type DelegationDomain } from '../src/sim/oversight';
@@ -206,7 +206,8 @@ describe('调度员：每日步进的第 0 步', () => {
     expect(s.phase.current).toBe(2);
     expect(base).not.toBeNull();
     expect(Math.abs(s.day - base!) / base!).toBeLessThan(0.2);
-    expect(s.oversight.risk).toBe(0);
+    // M5 D5a：有人看管的委托也有一点看不住（miss(Δ) > 0；越过研发自动化后 Δ > 0），风险不再恰好是 0，但远在事故线以下
+    expect(s.oversight.risk).toBeLessThan(ALIGNMENT_INCIDENT_RISK);
     expect(s.oversight.incidents).toBe(0);
     expect(json(run())).toBe(json(s));
   });

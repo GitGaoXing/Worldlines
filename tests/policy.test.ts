@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALIGNMENT_INCIDENT_RISK, DAYS_PER_YEAR, DELEGATION_SLOTS_BY_AUTONOMY, GROK_RESEARCH_USD_PER_YEAR_START, POLICY_AUTORESEARCH_HEADROOM,
-  POLICY_FORECAST_P_RANGE, POLICY_GOVERNANCE_MAX_REVENUE_SHARE, POLICY_GOVERNANCE_USD_PER_YEAR, POLICY_INTERVAL_DAYS,
+  POLICY_AR_RISK_EQ_MAX, POLICY_FORECAST_P_RANGE, POLICY_GOVERNANCE_MAX_REVENUE_SHARE, POLICY_GOVERNANCE_USD_PER_YEAR, POLICY_INTERVAL_DAYS,
   POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS, POLICY_P2_SIZE_CLASS, POLICY_RESEARCH_IDLE_SHARE, POLICY_RESEARCH_TIGHT_SHARE, POLICY_SAFETY_USD_PER_YEAR,
   TECH_QUEUE_MAX, WM_AR_SURGE_MULT,
 } from '../src/data/balance';
@@ -19,7 +19,7 @@ import { starshipFlightsPerYearCap } from '../src/sim/launch';
 import { currentSatTech, satSpec, specEffectiveW } from '../src/sim/orbital';
 import {
   autoResearchSlots, capacityWithGovernance, governedRevenuePerYear, makeAlignmentIncidentDecision, oversightUsage, pastResearchAutomation,
-  researchAmplification, type IncidentInfo,
+  researchAmplification, riskEquilibrium, type IncidentInfo,
 } from '../src/sim/oversight';
 import { answerDefaultsPolicy, defaultPolicy, DOMAIN_POLICIES, forecastProbability, idlePolicy, type Policy } from '../src/sim/policy';
 import { makeForecastDecision, type ForecastQuestion } from '../src/sim/signals';
@@ -285,11 +285,15 @@ describe('M3 第二波：新决策', () => {
     expect(ask(s, other)).toBe(other.defaultOptionId);
   });
 
-  it('对齐事故：出事的域收回人工；没有可收回的域时，现金够付审计费而且不缺钱就紧急审计，否则照旧', () => {
+  // M5 D5a（D5b 3.8）：改成审计优先——审计让对齐一次追上 0.3 个量级、补齐治理，委托留着（选档规则按新的 r* 再判断）；
+  // 付不起审计才收回出事的域，没有可收回的就照旧。
+  it('对齐事故：现金够付审计费而且不缺钱就紧急审计（有出事的域也审计）；付不起时收回出事的域；没有可收回的域时照旧', () => {
     const s = afterMerger();
     const deleg = cloneState(s);
     deleg.oversight.delegations.launchOps = { autonomy: 2, sinceDay: 0, lastRunDay: null };
-    expect(ask(deleg, makeAlignmentIncidentDecision(deleg, incident('launchOps')))).toBe('revoke');
+    expect(ask(deleg, makeAlignmentIncidentDecision(deleg, incident('launchOps')))).toBe('expand');
+    const poorDeleg = squeezed(deleg);
+    expect(ask(poorDeleg, makeAlignmentIncidentDecision(poorDeleg, incident('launchOps')))).toBe('revoke');
     expect(ask(s, makeAlignmentIncidentDecision(s, incident(null)))).toBe('expand');
     const poor = squeezed(s);
     expect(ask(poor, makeAlignmentIncidentDecision(poor, incident(null)))).toBe('continue');
@@ -594,7 +598,9 @@ describe('M3 第二波：默认策略委托自动研究', () => {
       stepDayInPlace(t);
       expect(t.oversight.unsupervisedSlots).toBe(0);
       expect(t.oversight.usedSlots).toBeLessThanOrEqual(t.oversight.capacitySlots);
-      expect(t.oversight.risk).toBe(0);
+      // M5 D5a：研发自动化之后对齐从 0 起追（Δ > 0），全有人看管时也有一点看不住（miss(Δ) > 0），风险不再恰好是 0；选中的档 r* 在线内
+      expect(riskEquilibrium(t)).toBeLessThanOrEqual(POLICY_AR_RISK_EQ_MAX);
+      expect(t.oversight.risk).toBeLessThan(0.01);
     }
     // 营收大、治理预算补得起时档位更高
     expect(delegationOf(defaultPolicy(rich(pastAR(1))))!).toBeGreaterThanOrEqual(delegationOf(defaultPolicy(pastAR(1)))!);

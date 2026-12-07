@@ -92,7 +92,8 @@ describe('M5 地基：存档 6 → 7（fixture：参考线种子 1，刚进入�
     expect(m.schema).toBe(7);
     expect(findJsonHazard(m)).toBeNull();
     // ① 存档里有的字段原样（版本号除外）
-    expect(carriedOverDiff(v6.state, JSON.parse(json(m)))).toEqual(['schema']);
+    // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch（对齐追赶速度 k），迁移按当前节点表重算科技缓存，这两个键跟着变
+    expect(carriedOverDiff(v6.state, JSON.parse(json(m)))).toEqual(['schema', 'tech.effects.alignmentRiskRate', 'tech.effects.safetyResearch']);
     // ② 新切片 = 当前代码的初值（initX 不读参数；run 是空 loadout 的第 1 局）
     expect(m.replication).toEqual(initReplication());
     expect(m.replication.post).toBeNull();
@@ -712,6 +713,7 @@ describe('M5 地基：新行动、新决策、阶段四至六的门槛、深空�
     const s = started(2);
     for (const kind of M5_DECISION_KINDS) {
       expect(DECISION_HANDLERS[kind], kind).toBeTypeOf('function');
+      if (kind === 'alignmentBrink') continue;   // M5 D5a 已实装（选项 recallAll / recallTop2 / continue，tests/m5-oversight-risk.test.ts 测）
       const id = openDecision(s, stubDecisionDraft(kind));
       const before = json({ ...s, events: null, stats: null });
       const r = applyAction(s, { type: 'answerDecision', decisionId: id, optionId: 'ok' });
