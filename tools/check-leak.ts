@@ -49,17 +49,44 @@
 //   盯跳变（W-22 之后）：公开值只在出读数的第二天变，跳变的日子不带信息（报告读数日之外的跳变数，应为 0，进退出码），跳变给出的就是舍入后的季度值。
 // 与同一局面板的 G_AGI、tauDep 80% 区间宽度比，同一判据（≤ 4 倍）；gEff0 不是面板参数，只报告。
 // 监督与对齐风险（M5 D5a，进退出码）：换掉隐藏参数、打乱世界层读数，监督读数、决策草稿、默认策略的监督行动、一周推进逐位相同（见文末）。
+// 推进速度（M5 J5，W-22；复核 J 2.3 与 M4-M 遗留第 2 条点名的“前沿推进速度”快照冲击，进退出码）：状态栏的“差距折合月数” = 差距 ÷ 快照的推进速度 × 12
+// （research.gapMonths），差距也在界面上，所以快照的推进速度（对数冲击 0.2）逐季精确可得；前沿 G（前沿卡）、前沿的算力进步与软件效率进步（研究页的
+// 算力差距、软件差距，加玩家自己的训练算力倍数与软件效率；各 0.07 个量级的冲击）同样可得（记录时与快照逐项核对，反解式子写错就抛错）。再加上公开的
+// 季度读数里的时间跨度 H 与翻倍天数（面板似然用的同一组），攻击 H = H0·10^(κG)：
+//   水平：log10 H_i 对读数当天的前沿 G（同一天的快照 G + 推进速度 × 一周：快照在第 91q − 1 天、世界层那天走步之前取，读数在第 91q 天）最小二乘，
+//         斜率 κ，截距 log10 H0；
+//   比值：κ_i = log10 2 × 365 ÷ (翻倍天数_i × 推进速度)，推进速度取窗口两端快照的几何平均，κ 取中位，H0 = 10^中位(log10 H_i − κ·G_i)；
+//   差分：同比值，推进速度换成窗口两端快照 G 之差 ÷ 0.25 年。
+//   gS0：世界层起点的软件进步 = gS0·m_L0^α_L（起点研究速度 = 历史速度 × 起点的 AI 助力，m_L0 = 1/(1 − a_R0)）。软件效率进步对时间过原点回归
+//         （“一年斜率”：第一年的点；“二次”：全部点的二次式取一次项），除以先验中位的 m_L0^α_L 得 gS0。乘积本身（gS0eff）另与面板后验里
+//         同一个派生量的 80% 区间比，只报告。
+// 用电冲击（M5 J5，W-22，进退出码）：全球 AI 用电（快照，对数冲击 0.15）= 建造页现货算力上限 ÷ 3%（compute.spotCapW；SPS 售电上限也读它）；电力封顶
+// （快照里不加冲击的布尔量）从现货单价在季度交界处的 ×1.3 跳变读出（compute.spotBaseUsdPerWYear；建地面站时并网排队的日志也写），这里直接取快照的值；
+// 前沿算力进步 − 公开每瓦算力的 eff = log10(AI 用电 ÷ 35 GW)（世界层 lnC = LN10·eff + lnP），是第二条用电读数（0.07 个量级的冲击）。按世界层的式子
+// 逐周推 lnP、lnB（ψ 饱和、寒冬、认知自动化抬高投资、晶圆厂上限、电力建设封顶；gEff = LN10·gEff0·(1 + aCog)，gEff0 由公开每瓦算力过原点回归，aCog 用
+// 快照反推的认知四类已交给 AI 的份额，gKinf 取先验中位，寒冬取日志里的公开事件，监管减速公开之后的季度不用），损失 = 用电读数的对数残差平方 ÷ 冲击方差
+// + 封顶与否每错一季罚 10，(gK0, ψmax, b0, gB) 四维对数网格加四轮细化求最小。三种：合并两条读数、只用快照用电、只用算力进步 − 每瓦算力。
+// 两节的判据同上：第 1–3 年末，κ、H0、gS0、gK0、ψmax、b0、gB 各取误差中位最小的那种攻击（精确视图；κ 按绝对值，其余按 log10 之比），误差中位 ≥ 面板
+// 80% 区间宽度中位的 1/4。另报“先验中位”这个零信息的估计作对照。
+// 阶段四至六的流速倍数（M5 J5，任务书对 W-22“推进速度”的另一种读法，进退出码）：同一个阶段四状态换隐藏的 Tsp，默认策略逐日推进，每天核对
+// paceScale = paceScaleFromPosterior(replicationPosterior(已完成轮次的观测))、缓存的公开后验 = 同一个函数的值（轮次观测只有起止日与已知倍数）。
+// 现实时间的流速、董事会与发布决策的间隔都只读 paceScale（pacing.ts、events.ts），这一条过了，节奏就不带公开后验以外的东西。
 // 全过退出码 0，否则 1。
 // 用法：npx tsx tools/check-leak.ts [局数 8] [起始种子 1] [--after 天数] [--json 文件]
 //
 // 推演结果是情景分布，不是预测；这里只量信息边界，不涉及任何投资判断。
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { GROK_RESEARCH_USD_PER_YEAR_START, MARKET_SALEABLE_FLOOR, SIGNAL_PANEL_INTERVAL } from '../src/data/balance';
+import { pathToFileURL } from 'node:url';
 import {
-  AHAT_MAX, AR_SHARE_AT_AR, CATS, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, G_THRESHOLD_FLOOR, GWP_BASE_GROWTH, LOGIT95, MEDIAN, PRIORS,
-  sampleParams, Y0_USD, type WorldParams,
+  GROK_RESEARCH_USD_PER_YEAR_START, MARKET_SALEABLE_FLOOR, MARKET_SHOCK_FRONTIER_SD_OOM, MARKET_SHOCK_POWER_SD, SIGNAL_DOUBLING_DAYS_CAP,
+  SIGNAL_PANEL_INTERVAL, SPOT_MARKET_SHARE_OF_WORLD_AI_POWER, SPOT_SCARCITY_BASE, SPOT_SCARCITY_POWERCAP_FACTOR, SPOT_WINTER_FACTOR,
+} from '../src/data/balance';
+import {
+  AHAT_MAX, AR_SHARE_AT_AR, CATS, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, FAB_CAP_OOM, G_THRESHOLD_FLOOR, GWP_BASE_GROWTH,
+  LOGIT95, MEDIAN, P0_GW, PRIORS, PSI0, sampleParams, W_PER_GW, WINTER_COMPUTE_FACTOR, Y0_USD, type WorldParams,
 } from '../src/data/priors';
+import { DAYS_PER_YEAR as DD_DAYS_PER_YEAR } from '../src/forecast/montecarlo';
 import { START } from '../src/data/start2027';
 import { deserializeState } from '../src/save/codec';
 import { signalPosteriorSamples, type PublicWorldEvent } from '../src/forecast/signalPanel';
@@ -76,9 +103,12 @@ import {
   riskEquilibrium, riskEquilibriumIf, safetyShareOfRevenue, stepOversight, weeksUntilRisk,
 } from '../src/sim/oversight';
 import { defaultPolicy } from '../src/sim/policy';
-import { addPendingSeeds } from '../src/sim/replication';
+import { addPendingSeeds, currentPosterior, paceScaleFromPosterior, priorGrid, replicationPosterior } from '../src/sim/replication';
+import { lnSpAbs, startGapParts } from '../src/sim/research';
 import { createRng } from '../src/sim/rng';
-import { previewResearchSpend, selectAllViews, selectResearchTab, selectWorldTab, signalPanelInput } from '../src/sim/selectors';
+import {
+  previewResearchSpend, selectAllViews, selectBuildTab, selectResearchTab, selectStatusBar, selectWorldTab, signalPanelInput,
+} from '../src/sim/selectors';
 import type { SignalReading } from '../src/sim/signals';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects, techEffect } from '../src/sim/tech';
@@ -112,13 +142,20 @@ const W_COG = CATS.reduce((a, c) => a + (c.phys ? 0 : c.w), 0), W_PHYS = CATS.re
 type PanelQ = Record<string, [number, number, number]>;
 type PanelFn = (seed: number, readings: readonly SignalReading[], events: readonly PublicWorldEvent[] | null, keys: readonly string[]) => PanelQ;
 
-/** 面板后验里 keys 各参数的 [10%, 中位, 90%]（布尔参数按 0 / 1）。 */
+/**
+ * （J5）派生量：起点的软件进步 gS0·m_L0^α_L（OOM/年；推进速度一节的攻击直接量的是它）。面板不显示它，这里按同一组粒子与权重取分位数，只作对照。
+ */
+const SW_FACTOR = (p: Pick<WorldParams, 'aR0' | 'aL'>): number => Math.pow(1 / (1 - p.aR0), p.aL);
+const DERIVED: Readonly<Record<string, (p: WorldParams) => number>> = { gS0eff: (p) => p.gS0 * SW_FACTOR(p) };
+
+/** 面板后验里 keys 各参数的 [10%, 中位, 90%]（布尔参数按 0 / 1；DERIVED 里的键按派生式）。 */
 const panelPosterior: PanelFn = (seed, readings, events, keys) => {
   const { params, weights } = signalPosteriorSamples(seed, readings, events);
   const qs = [SIGNAL_PANEL_INTERVAL[0], 0.5, SIGNAL_PANEL_INTERVAL[1]];
   const out: PanelQ = {};
   for (const k of keys) {
-    const vals = params.map((p) => { const v = p[k as keyof WorldParams]; return typeof v === 'boolean' ? (v ? 1 : 0) : (v as number); });
+    const d = DERIVED[k];
+    const vals = params.map((p) => { if (d) return d(p); const v = p[k as keyof WorldParams]; return typeof v === 'boolean' ? (v ? 1 : 0) : (v as number); });
     const q = weightedQuantiles(vals, weights, qs);
     out[k] = [q[0], q[1], q[2]];
   }
@@ -184,16 +221,44 @@ interface Row {
   fpwTrue: number;
   fpwRead: number | null;
   govPublic: boolean;
+  /**
+   * （J5）界面上反解出的快照量：前沿推进速度 OOM/年（12 × 差距 ÷ 状态栏的差距折合月数；折不出时 null）、前沿算力进步与软件效率进步 OOM
+   * （研究页的算力差距、软件差距加玩家自己的量）、全球 AI 用电 GW（建造页现货上限 ÷ 3%）、电力封顶（建造页的现货单价 ÷ 机群能效折价 ÷ 数据中心
+   * 全成本 ÷ 1.75 ÷ 寒冬系数 = 1.3 或 1；训练算力为 0、折价算不出时 null）。寒冬：日志里公开在进行中。
+   */
+  snapRate: number | null;
+  snapHw: number;
+  snapSw: number;
+  snapPowGW: number;
+  snapBinds: boolean | null;
+  winterPublic: boolean;
   truth: { capTarget: number[]; aHat: number[]; G: number; gwp: number };
 }
 interface Run {
   seed: number;
   truth: { G_AGI: number; tauDep: number; aL: number; G_AR: number; aR0: number; aX: number; gEff0: number };
+  /** （J5）推进速度与用电两节要的隐藏参数真值（gS0eff 是派生量）。 */
+  params: Record<string, number>;
   phase2Day: number | null;
   days: number;
   rows: Row[];
+  /** （J5）季度读数里的时间跨度与翻倍天数（公开读数，面板似然用的同一组）。 */
+  reads: HRead[];
   panel: { year: number; q: PanelQ }[];
   secs: number;
+}
+
+/** 记录时核对：界面反解的快照量与快照本身一致（只查反解式子写没写错；攻击只用界面数）。 */
+function checkSnap(s: GameState, rate: number | null, hw: number, sw: number, powGW: number, binds: boolean | null): void {
+  const snap = s.markets.snapshot;
+  const near = (a: number, b: number): boolean => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+  const bad: string[] = [];
+  if (rate !== null && !near(rate, snap.dGdtPerYear)) bad.push(`推进速度 ${rate} ≠ ${snap.dGdtPerYear}`);
+  if (!near(hw, snap.hardwareOOM)) bad.push(`算力进步 ${hw} ≠ ${snap.hardwareOOM}`);
+  if (!near(sw, snap.softwareOOM)) bad.push(`软件进步 ${sw} ≠ ${snap.softwareOOM}`);
+  if (!near(powGW, snap.aiPowerGW)) bad.push(`AI 用电 ${powGW} ≠ ${snap.aiPowerGW}`);
+  if (binds !== null && binds !== snap.powerCapBinds) bad.push(`电力封顶 ${binds} ≠ ${snap.powerCapBinds}`);
+  if (bad.length > 0) throw new Error(`第 ${s.day} 天界面反解与快照不符：${bad.join('；')}`);
 }
 
 function record(s: GameState): Row {
@@ -209,13 +274,29 @@ function record(s: GameState): Row {
   const res: Row['res'] = rt.speedPerYear > 0
     ? { S: rt.speedPerYear, L: rt.laborPersonYearsPerYear, reg: rt.regulatoryFactor, x: rt.grok.trainComputeMultiple, G: s.grok.G, arPublic: s.events.announced.includes('ms:AR') }
     : null;
+  // （J5）快照量的反解：差距与折合月数（状态栏）、算力差距与软件差距（研究页前沿卡）、现货上限（建造页）
+  const sb = selectStatusBar(s), fr = v.frontier;
+  const snapRate = sb.grokGapMonths !== null && sb.grokGapMonths !== 0 ? (12 * sb.grokGapOOM) / sb.grokGapMonths : null;
+  const snapHw = Math.log10(fr.trainComputeMultiple) - fr.computeGapOOM - startGapParts().compute;
+  const snapSw = lnSpAbs(s.grok) / Math.LN10 - fr.softwareGapOOM;
+  const bt = selectBuildTab(s), cv = bt.compute;
+  const snapPowGW = cv.spotCapW / (SPOT_MARKET_SHARE_OF_WORLD_AI_POWER * W_PER_GW);
+  const ann = s.events.announced;
+  const winterPublic = ann.includes('winter') && !ann.includes('winterEnd');
+  // 现货单价 = 全成本 × 1.75 × (封顶 1.3) × (寒冬 0.6) × min(1, 机群平均能效 ÷ 当代芯片能效)；机群平均能效 = 训练算力 ÷ 训练功率（compute.ts）
+  const rel = cv.trainW > 0 && bt.chips.flopsPerJ > 0 ? cv.trainFlops / cv.trainW / bt.chips.flopsPerJ : NaN;
+  const kSpot = cv.spotUsdPerWYear / (rel < 1 ? rel : 1)
+    / (START.world.dataCenterTcoPerWattYear.value * SPOT_SCARCITY_BASE * (winterPublic ? SPOT_WINTER_FACTOR : 1));
+  const snapBinds = Number.isFinite(kSpot) && kSpot > 0 ? Math.abs(kSpot - SPOT_SCARCITY_POWERCAP_FACTOR) < Math.abs(kSpot - 1) : null;
+  checkSnap(s, snapRate, snapHw, snapSw, snapPowGW, snapBinds);
   return {
     day: s.day, asOf: v.marketData.asOfDay, phase: s.phase.current,
     techPhys: techEffect(s, 'physSaleableShare'), recall: recallMarketCapFactor(s), pf: v.frontier.servePriceFactor,
     markets: v.markets.map((m) => ({ cap: m.capPerYear, demand: m.demandPerYear, share: m.saleableShare })),
     frontierG: s.grok.G - v.frontier.gapOOM, rs, res,
     fpw: worldChipFlopsPerJ(s), fpwTrue: frontierFlopsPerWattFromEff(s.world.state.eff),
-    fpwRead: s.signals.readings.at(-1)?.values.frontierFlopsPerWatt ?? null, govPublic: s.events.announced.includes('gov'),
+    fpwRead: s.signals.readings.at(-1)?.values.frontierFlopsPerWatt ?? null, govPublic: ann.includes('gov'),
+    snapRate, snapHw, snapSw, snapPowGW, snapBinds, winterPublic,
     truth: { capTarget: rd.capTarget.slice(), aHat: rd.aHat.slice(), G: rd.G, gwp: rd.gwpUsdPerYear },
   };
 }
@@ -233,14 +314,19 @@ function playGame(seed: number, after: number, maxDays: number, panel: PanelFn):
     if (s.day % 7 === 1) rows.push(record(s));
     if (s.day % YEAR === 1 && s.day > 1 && s.day <= 3 * YEAR + 1 && s.signals.readings.length > 0) {
       const inp = signalPanelInput(s);   // 季度读数 + 日志里公开的世界线事件（游戏里的面板用的同一份输入）
-      pq.push({ year: (s.day - 1) / YEAR, q: panel(inp.seed, inp.readings, inp.events, ['G_AGI', 'tauDep', ...R_KEYS]) });
+      pq.push({ year: (s.day - 1) / YEAR, q: panel(inp.seed, inp.readings, inp.events, PANEL_KEYS) });
     }
     if (phase2Day !== null && s.day > phase2Day + after) break;
   }
   const wp = s.world.params;
+  const reads: HRead[] = s.signals.readings
+    .filter((r) => r.day <= 3 * YEAR + 1)
+    .map((r) => ({ day: r.day, H: r.values.horizonHours, DD: r.values.horizonDoublingDays }));
+  const params: Record<string, number> = {};
+  for (const k of [...PACE_KEYS, ...POWER_KEYS]) params[k] = DERIVED[k] ? DERIVED[k](wp) : (wp[k as keyof WorldParams] as number);
   return {
-    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX, gEff0: wp.gEff0 }, phase2Day, days: s.day, rows, panel: pq,
-    secs: (performance.now() - t0) / 1000,
+    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX, gEff0: wp.gEff0 }, params, phase2Day, days: s.day, rows,
+    reads, panel: pq, secs: (performance.now() - t0) / 1000,
   };
 }
 
@@ -771,9 +857,305 @@ function fpwLevelFit(run: Run, src: FpwSource, year: number): (FpwFit & { offTic
 }
 
 // ---------------------------------------------------------------------------
-// 主程序
+// 推进速度与用电冲击（M5 J5，W-22；复核 J 2.3、M4-M 遗留第 2 条）
 // ---------------------------------------------------------------------------
 
+const LN10 = Math.LN10;
+/** 推进速度一节判的参数（gS0eff 是派生量，只报告）、用电一节判的参数。 */
+const PACE_KEYS = ['kappa', 'H0', 'gS0', 'gS0eff'] as const;
+const POWER_KEYS = ['gK0', 'psiMax', 'b0', 'gB'] as const;
+type PowerKey = (typeof POWER_KEYS)[number];
+/** 信号面板要取分位数的全部键。 */
+const PANEL_KEYS: readonly string[] = ['G_AGI', 'tauDep', ...R_KEYS, ...PACE_KEYS, ...POWER_KEYS];
+/** 攻击者对 m_L0^α_L 的最好猜测：先验中位那条世界线的值。 */
+const SW_FACTOR_REF = SW_FACTOR(REF);
+/** 零信息的对照：先验中位那条世界线的值。 */
+const PRIOR_MEDIAN_ALL: Record<string, number> = {
+  kappa: REF.kappa, H0: REF.H0, gS0: REF.gS0, gS0eff: REF.gS0 * SW_FACTOR_REF, gK0: REF.gK0, psiMax: REF.psiMax, b0: REF.b0, gB: REF.gB,
+};
+
+/** 一季的快照读数（攻击者从界面反解；record 里与快照逐项核对过）。 */
+export interface QSnap {
+  /** 市场数据的日期（第 91q 天）；k = 快照对应的世界步数（快照在第 91q − 1 天 tick 8、世界层那天走步之前取：k = 13q − 1，开局 0）。 */
+  asOf: number;
+  k: number;
+  /** 前沿 G、推进速度（OOM/年；折不出时 null）、前沿算力进步与软件效率进步（OOM）。 */
+  G: number;
+  rate: number | null;
+  hw: number;
+  sw: number;
+  /** 全球 AI 用电，GW；电力封顶。 */
+  powGW: number;
+  /** 这一季的电力封顶（组内任一观测日算得出就有；都算不出时 null，不进损失）。 */
+  binds: boolean | null;
+  /** 公开每瓦算力的 eff = log10(值 ÷ H100)：第 91q + 1 天的值 = 第 91q 天那组读数，对应世界步数 k + 1。 */
+  eff: number;
+  /** 快照反推的认知四类已交给 AI 的份额（按权重平均；反推不出的类取 done0）。 */
+  aCog: number;
+  /** 日志里寒冬公开在进行中；监管减速已公开。 */
+  winter: boolean;
+  gov: boolean;
+}
+/** 一组季度读数里的时间跨度（小时）与翻倍天数（读数日 = 第 91q 天，世界步数 13q）。 */
+export interface HRead { day: number; H: number; DD: number }
+
+/** 到第 end 天为止每季一个快照读数（每组取市场数据日期之后的第一个观测日）。 */
+function quarterSnaps(run: Run, end: number): QSnap[] {
+  const first = new Map<number, Row>(), binds = new Map<number, boolean>();
+  for (const r of run.rows) {
+    if (r.day > end) break;
+    if (!first.has(r.asOf)) first.set(r.asOf, r);
+    if (r.snapBinds !== null && !binds.has(r.asOf)) binds.set(r.asOf, r.snapBinds);
+  }
+  return [...first.entries()].sort((a, b) => a[0] - b[0]).map(([asOf, r]) => {
+    if (asOf % QUARTER !== 0) throw new Error(`市场数据日期 ${asOf} 不在季度边界上（check-leak 假定快照第 91q − 1 天取、记作第 91q 天）`);
+    const o = observe(r, 'exact');
+    let ac = 0;
+    for (let j = 0; j < N_COG; j++) ac += W_COG_SHARE[j] * (o.aAbs[j] ?? CATS[j].done0);
+    return {
+      asOf, k: asOf === 0 ? 0 : (13 * asOf) / QUARTER - 1, G: r.frontierG, rate: r.snapRate, hw: r.snapHw, sw: r.snapSw, powGW: r.snapPowGW, binds: binds.get(asOf) ?? null,
+      eff: effOf(r.fpw), aCog: ac, winter: r.winterPublic, gov: r.govPublic,
+    };
+  });
+}
+
+export type PaceMethod = '水平' | '比值' | '差分';
+export const PACE_METHODS: readonly PaceMethod[] = ['水平', '比值', '差分'];
+
+/** κ、H0：H = H0·10^(κG)，G 用快照（见文件头）。点不够时 null。 */
+export function paceFit(snaps: readonly QSnap[], reads: readonly HRead[], method: PaceMethod): { kappa: number; H0: number } | null {
+  const byAsOf = new Map(snaps.map((q) => [q.asOf, q] as const));
+  const lh: number[] = [], gs: number[] = [], ks: number[] = [];
+  const yrs = QUARTER / YEAR;
+  for (const r of reads) {
+    const q = byAsOf.get(r.day);
+    if (!q || !(r.H > 0)) continue;
+    const p = byAsOf.get(r.day - QUARTER);
+    lh.push(Math.log10(r.H)); gs.push(q.G + (q.rate ?? 0) * DT);
+    if (method === '水平' || !(r.DD > 0 && r.DD < SIGNAL_DOUBLING_DAYS_CAP)) continue;
+    let rate = NaN;
+    if (method === '比值') {
+      if (q.rate !== null && q.rate > 0) rate = p && p.rate !== null && p.rate > 0 ? Math.sqrt(q.rate * p.rate) : q.rate;
+    } else if (p) rate = (q.G - p.G) / yrs;
+    if (rate > 0) ks.push((DD_DAYS_PER_YEAR * Math.log10(2)) / (r.DD * rate));
+  }
+  const n = lh.length;
+  if (method === '水平') {
+    if (n < 2) return null;
+    const mg = gs.reduce((a, b) => a + b, 0) / n, mh = lh.reduce((a, b) => a + b, 0) / n;
+    let sxx = 0, sxy = 0;
+    for (let i = 0; i < n; i++) { sxx += (gs[i] - mg) ** 2; sxy += (gs[i] - mg) * (lh[i] - mh); }
+    if (!(sxx > 1e-12)) return null;
+    const kappa = sxy / sxx;
+    return { kappa, H0: Math.pow(10, mh - kappa * mg) };
+  }
+  const kappa = median(ks);
+  if (!Number.isFinite(kappa) || n === 0) return null;
+  return { kappa, H0: Math.pow(10, median(lh.map((x, i) => x - kappa * gs[i]))) };
+}
+
+export type SwMethod = '一年斜率' | '二次';
+export const SW_METHODS: readonly SwMethod[] = ['一年斜率', '二次'];
+
+/** 起点的软件进步 gS0·m_L0^α_L（OOM/年）：软件效率进步对时间过原点回归（见文件头）。点不够时 null。 */
+export function softwareFit(snaps: readonly QSnap[], method: SwMethod): number | null {
+  const pts = snaps.filter((q) => q.k > 0 && (method === '二次' || q.k * DT <= 1 + 1e-9));
+  if (method === '一年斜率') {
+    if (pts.length < 1) return null;
+    let sty = 0, stt = 0;
+    for (const q of pts) { const t = q.k * DT; sty += t * q.sw; stt += t * t; }
+    return sty / stt;
+  }
+  if (pts.length < 3) return null;
+  let s2 = 0, s3 = 0, s4 = 0, y1 = 0, y2 = 0;
+  for (const q of pts) { const t = q.k * DT; s2 += t * t; s3 += t ** 3; s4 += t ** 4; y1 += t * q.sw; y2 += t * t * q.sw; }
+  const det = s2 * s4 - s3 * s3;
+  return Math.abs(det) > 1e-15 ? (y1 * s4 - y2 * s3) / det : null;
+}
+
+/** 用电攻击的一组输入（逐周，k = 0..K）。 */
+export interface PowerInputs {
+  K: number;
+  aCog: Float64Array;
+  /** 每瓦算力的增速，nat/年 = LN10·gEff0·(1 + aCog)。 */
+  gEff: Float64Array;
+  winter: Uint8Array;
+  obs: { k: number; lnPsnap: number; lnPhw: number; binds: boolean | null }[];
+  gEff0: number;
+}
+
+/** 由季度快照读数（监管减速公开之前的）与逐周的公开寒冬拼出用电攻击的输入；点不够时 null。 */
+export function powerInputs(snaps: readonly QSnap[], winterAt: (k: number) => boolean): PowerInputs | null {
+  const use: QSnap[] = [];
+  for (const q of snaps) { if (q.gov) break; use.push(q); }
+  const pts = use.filter((q) => q.k > 0);
+  if (pts.length < 2) return null;
+  const K = use[use.length - 1].k + 1;
+  const aCog = new Float64Array(K + 2);
+  let i = 0;
+  for (let k = 0; k <= K + 1; k++) {
+    while (i + 1 < use.length && use[i + 1].k <= k) i++;
+    const a = use[i], b = use[i + 1];
+    aCog[k] = !b || k <= a.k ? a.aCog : a.aCog + ((k - a.k) / (b.k - a.k)) * (b.aCog - a.aCog);
+  }
+  const S = new Float64Array(K + 3);
+  for (let k = 0; k <= K + 1; k++) S[k + 1] = S[k] + (1 + aCog[k]) * DT;
+  let sy = 0, ss = 0;
+  for (const q of pts) { const x = S[q.k + 1]; sy += x * q.eff; ss += x * x; }
+  const gEff0 = ss > 0 ? sy / ss : 0;
+  const gEff = new Float64Array(K + 2), winter = new Uint8Array(K + 2);
+  for (let k = 0; k <= K + 1; k++) { gEff[k] = LN10 * gEff0 * (1 + aCog[k]); winter[k] = winterAt(k) ? 1 : 0; }
+  const obs = pts.map((q) => ({
+    k: q.k, lnPsnap: Math.log(q.powGW / P0_GW), lnPhw: LN10 * (q.hw - (q.eff - gEff0 * (1 + aCog[q.k]) * DT)), binds: q.binds,
+  }));
+  return { K, aCog, gEff, winter, obs, gEff0 };
+}
+
+/** 用哪几样：快照用电、算力进步 − 每瓦算力、电力封顶。 */
+export interface PowerUse { snap: boolean; hw: boolean; binds?: boolean }
+export type PowerTheta = Record<PowerKey, number>;
+const GKINF_REF = REF.gKinf;
+const SD_SNAP = MARKET_SHOCK_POWER_SD, SD_HW = MARKET_SHOCK_FRONTIER_SD_OOM * LN10;
+const BIND_PENALTY = 10;
+
+/** 按世界层的式子逐周推 lnP、lnB（world.ts deriveWorld 的算力一段），返回损失（见文件头）。 */
+export function powerLoss(inp: PowerInputs, th: PowerTheta, use: PowerUse): number {
+  const lgB = Math.log(th.gB), cap = LN10 * FAB_CAP_OOM, den = th.psiMax - PSI0;
+  let lnP = 0, lnB = Math.log(th.b0 / P0_GW), L = 0, oi = 0;
+  const obs = inp.obs;
+  for (let k = 0; k < inp.K; k++) {
+    const w = inp.winter[k] === 1;
+    let gC: number;
+    if (w) gC = LN10 * GKINF_REF * WINTER_COMPUTE_FACTOR;
+    else {
+      const psi = PSI0 * Math.exp(lnP - GWP_BASE_GROWTH * k * DT);
+      let head = den > 0 ? (th.psiMax - psi) / den : 0;
+      head = head < 0 ? 0 : head > 1 ? 1 : head;
+      gC = LN10 * (GKINF_REF + (th.gK0 - GKINF_REF) * head);
+    }
+    gC += LN10 * COG_COMPUTE_BOOST * inp.aCog[k];
+    if (gC > cap) gC = cap;
+    let gP = gC - inp.gEff[k];
+    if (gP < 0) gP = 0;
+    const gPmax = Math.exp(lnB - lnP);
+    let bind = false;
+    if (gP > gPmax) { gP = gPmax; bind = true; }
+    while (oi < obs.length && obs[oi].k === k) {
+      const o = obs[oi++];
+      if (use.snap) L += (lnP - o.lnPsnap) ** 2 / (SD_SNAP * SD_SNAP);
+      if (use.hw) L += (lnP - o.lnPhw) ** 2 / (SD_HW * SD_HW);
+      if (use.binds !== false && o.binds !== null && bind !== o.binds) L += BIND_PENALTY;
+    }
+    lnB += (w ? 0 : lgB) * DT;
+    lnP += gP * DT;
+  }
+  return L;
+}
+
+/** 网格的范围（对数均匀）：比先验的 90% 区间宽得多。 */
+const POWER_LO: Record<PowerKey, number> = { gK0: 0.1, psiMax: 0.011, b0: 3, gB: 1.01 };
+const POWER_HI: Record<PowerKey, number> = { gK0: 1.2, psiMax: 0.6, b0: 300, gB: 3 };
+const POWER_GRID_N = 14;
+
+const POWER_STARTS = 8;
+
+/** 盒内的 Nelder–Mead（对数坐标；出盒的点投影回盒边）。 */
+function nelderMead(f: (u: readonly number[]) => number, x0: readonly number[], step: readonly number[], lo: readonly number[], hi: readonly number[], iters: number): { x: number[]; v: number } {
+  const n = x0.length;
+  const clampU = (u: readonly number[]): number[] => u.map((x, i) => (x < lo[i] ? lo[i] : x > hi[i] ? hi[i] : x));
+  const ev = (u: readonly number[]): { x: number[]; v: number } => { const x = clampU(u); return { x, v: f(x) }; };
+  const simplex = [ev(x0)];
+  for (let i = 0; i < n; i++) {
+    const u = x0.slice();
+    u[i] += x0[i] + step[i] <= hi[i] ? step[i] : -step[i];
+    simplex.push(ev(u));
+  }
+  for (let it = 0; it < iters; it++) {
+    simplex.sort((a, b) => a.v - b.v);
+    const best = simplex[0], worst = simplex[n];
+    if (Math.abs(worst.v - best.v) < 1e-10 * (1 + Math.abs(best.v)) && it > 20) break;
+    const c = new Array<number>(n).fill(0);
+    for (let k = 0; k < n; k++) for (let i = 0; i < n; i++) c[i] += simplex[k].x[i] / n;
+    const at = (t: number): { x: number[]; v: number } => ev(c.map((ci, i) => ci + t * (worst.x[i] - ci)));
+    const r = at(-1);
+    if (r.v < best.v) { const e = at(-2); simplex[n] = e.v < r.v ? e : r; continue; }
+    if (r.v < simplex[n - 1].v) { simplex[n] = r; continue; }
+    const k = r.v < worst.v ? at(-0.5) : at(0.5);
+    if (k.v < Math.min(r.v, worst.v)) { simplex[n] = k; continue; }
+    for (let j = 1; j <= n; j++) simplex[j] = ev(simplex[j].x.map((x, i) => best.x[i] + 0.5 * (x - best.x[i])));
+  }
+  simplex.sort((a, b) => a.v - b.v);
+  return simplex[0];
+}
+
+/** (gK0, ψmax, b0, gB) 四维对数网格，再从网格上最好的 POWER_STARTS 个点各跑一次 Nelder–Mead（对数坐标）。 */
+export function powerFit(inp: PowerInputs, use: PowerUse): PowerTheta & { loss: number } {
+  const L = POWER_KEYS.map((k) => Math.log(POWER_LO[k])), H = POWER_KEYS.map((k) => Math.log(POWER_HI[k]));
+  const st = L.map((l, i) => (H[i] - l) / (POWER_GRID_N - 1));
+  const th: PowerTheta = { gK0: 0, psiMax: 0, b0: 0, gB: 0 };
+  const f = (u: readonly number[]): number => {
+    th.gK0 = Math.exp(u[0]); th.psiMax = Math.exp(u[1]); th.b0 = Math.exp(u[2]); th.gB = Math.exp(u[3]);
+    return powerLoss(inp, th, use);
+  };
+  const top: { v: number; u: number[] }[] = [];
+  const u = [0, 0, 0, 0];
+  for (let a = 0; a < POWER_GRID_N; a++) for (let b = 0; b < POWER_GRID_N; b++) for (let c = 0; c < POWER_GRID_N; c++) for (let d = 0; d < POWER_GRID_N; d++) {
+    u[0] = L[0] + st[0] * a; u[1] = L[1] + st[1] * b; u[2] = L[2] + st[2] * c; u[3] = L[3] + st[3] * d;
+    const v = f(u);
+    if (top.length < POWER_STARTS || v < top[top.length - 1].v) {
+      top.push({ v, u: u.slice() });
+      top.sort((x, y) => x.v - y.v);
+      if (top.length > POWER_STARTS) top.pop();
+    }
+  }
+  let best = { x: top[0].u, v: top[0].v };
+  for (const t of top) {
+    const r = nelderMead(f, t.u, st, L, H, 400);
+    if (r.v < best.v) best = r;
+  }
+  return { gK0: Math.exp(best.x[0]), psiMax: Math.exp(best.x[1]), b0: Math.exp(best.x[2]), gB: Math.exp(best.x[3]), loss: best.v };
+}
+
+const POWER_USES: readonly [string, PowerUse][] = [
+  ['合并', { snap: true, hw: true }], ['只快照', { snap: true, hw: false }], ['只算力进步', { snap: false, hw: true }], ['合并不看封顶', { snap: true, hw: true, binds: false }],
+];
+type Est2 = Record<string, Record<string, number | null>>;
+
+/** 推进速度一节一局一年的估计：参数 → 方法 → 值。 */
+function paceEstimates(run: Run, end: number): Est2 {
+  const snaps = quarterSnaps(run, end);
+  const reads = run.reads.filter((r) => r.day <= end);
+  const out: Est2 = { kappa: {}, H0: {}, gS0: {}, gS0eff: {} };
+  for (const m of PACE_METHODS) {
+    const f = paceFit(snaps, reads, m);
+    out.kappa[m] = f ? f.kappa : null; out.H0[m] = f ? f.H0 : null;
+  }
+  for (const m of SW_METHODS) {
+    const g = softwareFit(snaps, m);
+    out.gS0eff[m] = g; out.gS0[m] = g === null ? null : g / SW_FACTOR_REF;
+  }
+  return out;
+}
+
+/** 用电一节一局一年的估计。 */
+function powerEstimates(run: Run, end: number): Est2 {
+  const snaps = quarterSnaps(run, end);
+  const wk = new Map<number, boolean>();
+  for (const r of run.rows) if (r.day % 7 === 1) wk.set((r.day - 1) / 7, r.winterPublic);
+  const inp = powerInputs(snaps, (k) => wk.get(k) ?? false);
+  const out: Est2 = { gK0: {}, psiMax: {}, b0: {}, gB: {} };
+  for (const [m, use] of POWER_USES) {
+    const f = inp ? powerFit(inp, use) : null;
+    for (const key of POWER_KEYS) out[key][m] = f ? f[key] : null;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 主程序（J5 起包在 main() 里，测试可以 import 上面导出的拟合函数而不跑主程序；主体没有重新缩进）
+// ---------------------------------------------------------------------------
+
+function main(): void {
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
@@ -959,6 +1341,119 @@ console.log(fpwPass
   : '没通过：公开每瓦算力能把 G_AGI 或 tauDep 反推得比信号面板尖 4 倍以上，或在读数日之外变了（见上面的 ✗）。');
 pass = pass && fpwPass;
 
+// ---- 推进速度、用电冲击（M5 J5，W-22，进退出码）：同一套判据（见文件头）
+interface Spec { key: string; label: string; log: boolean; judged: boolean; methods: readonly string[] }
+const fmtSig = (x: number | null | undefined): string => (x !== null && x !== undefined && Number.isFinite(x) ? x.toPrecision(3) : '—');
+const judgeSection = (specs: readonly Spec[], fit: (run: Run, end: number) => Est2): { pass: boolean; summary: unknown[] } => {
+  let ok = true;
+  const out: unknown[] = [];
+  for (let y = 1; y <= 3; y++) {
+    const end = y * YEAR + 1;
+    const err: Record<string, Record<string, number[]>> = {}, width: Record<string, number[]> = {}, prior: Record<string, number[]> = {};
+    for (const sp of specs) { err[sp.key] = Object.fromEntries(sp.methods.map((m) => [m, [] as number[]])); width[sp.key] = []; prior[sp.key] = []; }
+    console.log(`第 ${y} 年末：`);
+    const perSeed: unknown[] = [];
+    for (const run of runs) {
+      const est = fit(run, end);
+      const pq = run.panel.find((p) => p.year === y);
+      const parts: string[] = [];
+      for (const sp of specs) {
+        const t = run.params[sp.key];
+        const e = (x: number): number => (sp.log ? Math.log10(x / t) : x - t);
+        for (const m of sp.methods) {
+          const v = est[sp.key][m];
+          if (v !== null && Number.isFinite(v) && (!sp.log || v > 0)) err[sp.key][m].push(e(v));
+        }
+        prior[sp.key].push(e(PRIOR_MEDIAN_ALL[sp.key]));
+        const q = pq?.q[sp.key];
+        if (q) width[sp.key].push(sp.log ? Math.log10(q[2] / q[0]) : q[2] - q[0]);
+        parts.push(`${sp.label} 真 ${fmtSig(t)} 面板 ${q ? `[${fmtSig(q[0])}, ${fmtSig(q[2])}]` : '—'} ${sp.methods.map((m) => `${m} ${fmtSig(est[sp.key][m])}`).join(' ')}`);
+      }
+      console.log(`  种子 ${run.seed}：${parts.join('；')}`);
+      perSeed.push({ seed: run.seed, truth: run.params, est });
+    }
+    const judged: Record<string, unknown> = {};
+    for (const sp of specs) {
+      const w = median(width[sp.key]), eP = medAbs(prior[sp.key]);
+      const errs = sp.methods.map((m) => [m, medAbs(err[sp.key][m])] as const);
+      let bm = '—', be = Infinity;
+      for (const [m, e] of errs) if (e < be) { be = e; bm = m; }
+      // 没有一局拟合得出来时攻击没给出任何数（不算漏）；误差恰好为 0 时倍数是无穷大（算漏）
+      const ratio = Number.isFinite(be) ? w / be : 0;
+      const ok1 = ratio <= 4;
+      if (sp.judged) ok = ok && ok1;
+      console.log(`  ${sp.label}：面板宽中位 ${fmt(w, 3)}${sp.log ? '（log10）' : ''}；先验中位（对照）|误差| ${fmt(eP, 3)}、${fmt(w / eP, 1)} 倍｜`
+        + `${errs.map(([m, e]) => `${m} |误差| ${fmt(e, 3)}、${fmt(Number.isFinite(e) ? w / e : 0, 1)} 倍`).join('；')}｜最准 ${bm} ${fmt(ratio, 1)} 倍 `
+        + `${sp.judged ? (ok1 ? '✓' : '✗') : '（只报告）'}`);
+      judged[sp.key] = { panelWidth: w, errPriorMedian: eP, err: Object.fromEntries(errs), best: [bm, be], ratio, ok: ok1, inExit: sp.judged };
+    }
+    out.push({ year: y, judged, err, width, prior, perSeed });
+  }
+  return { pass: ok, summary: out };
+};
+
+console.log('\n==== 推进速度（M5 J5，W-22）：快照的前沿 G、推进速度、软件效率进步 + 公开的时间跨度读数 → κ、H0、gS0（每局：真值；面板 80% 区间；各方法的估计）');
+const paceRes = judgeSection([
+  { key: 'kappa', label: 'κ', log: false, judged: true, methods: PACE_METHODS },
+  { key: 'H0', label: 'H0', log: true, judged: true, methods: PACE_METHODS },
+  { key: 'gS0', label: 'gS0', log: true, judged: true, methods: SW_METHODS },
+  { key: 'gS0eff', label: 'gS0·m_L0^α_L', log: true, judged: false, methods: SW_METHODS },
+], paceEstimates);
+console.log(paceRes.pass
+  ? '通过：第 1–3 年末，快照的推进速度、前沿 G 与软件进步加时间跨度读数反推的 κ、H0、gS0 都不比信号面板尖 4 倍以上。'
+  : '没通过：快照的推进速度、前沿 G 与软件进步加时间跨度读数能把 κ、H0 或 gS0 反推得比信号面板尖 4 倍以上（见上面的 ✗）。');
+pass = pass && paceRes.pass;
+
+console.log('\n==== 用电冲击（M5 J5，W-22）：快照的全球 AI 用电、电力封顶、前沿算力进步 − 公开每瓦算力 → gK0、ψmax、b0、gB（每局：真值；面板 80% 区间；三种拟合的估计）');
+const powerRes = judgeSection(POWER_KEYS.map((k) => ({
+  key: k, label: k === 'psiMax' ? 'ψmax' : k, log: true, judged: true, methods: POWER_USES.map(([m]) => m),
+})), powerEstimates);
+console.log(powerRes.pass
+  ? '通过：第 1–3 年末，快照的用电读数与电力封顶反推的 gK0、ψmax、b0、gB 都不比信号面板尖 4 倍以上。'
+  : '没通过：快照的用电读数与电力封顶能把 gK0、ψmax、b0 或 gB 反推得比信号面板尖 4 倍以上（见上面的 ✗）。');
+pass = pass && powerRes.pass;
+
+// ---- 阶段四至六的流速倍数（M5 J5，进退出码）：paceScale 只是公开轮次观测的函数
+console.log('\n==== 阶段四至六的流速倍数（M5 J5）：同一个阶段四状态换隐藏的 Tsp，默认策略逐日推进，每天核对 paceScale 与缓存的后验 = 公开轮次观测的函数');
+const PACE_CHECK_DAYS = 6 * YEAR;
+let paceScalePass = true;
+{
+  const fx = deserializeState(readFileSync(new URL('../tests/fixtures/save-v6-phase4.json', import.meta.url), 'utf8'));
+  if (!fx.ok) throw new Error(fx.error);
+  const p4 = fx.state;
+  const fl = p4.world.params.Tfloor;
+  const distinct = new Set<string>();
+  for (const x of [0, 0.25, 0.5, 1, 2]) {
+    const s = cloneState(p4);
+    s.world.params.Tsp = Math.max(fl, x);
+    let days = 0, bad = 0, firstBad = -1, lo = Infinity, hi = -Infinity, stop = '';
+    while (days < PACE_CHECK_DAYS) {
+      const r = advance(s, 1, { policy: defaultPolicy });
+      days++;
+      const obs = s.replication.obs;
+      const post = obs.length > 0 ? replicationPosterior(obs) : priorGrid().summary;
+      const okPost = obs.length === 0 ? s.replication.post === null || JSON.stringify(s.replication.post) === JSON.stringify(post)
+        : JSON.stringify(s.replication.post) === JSON.stringify(post);
+      if (s.replication.paceScale !== paceScaleFromPosterior(post) || !okPost) { bad++; if (firstBad < 0) firstBad = days; }
+      lo = Math.min(lo, s.replication.paceScale); hi = Math.max(hi, s.replication.paceScale);
+      if (r.stoppedBy !== 'days') { stop = `，停在 ${r.stoppedBy}`; break; }
+      if (s.run.ending !== null) { stop = `，结局 ${s.run.ending.kind}`; break; }
+    }
+    const obs = s.replication.obs;
+    distinct.add(JSON.stringify(obs));
+    const ok = bad === 0;
+    paceScalePass = paceScalePass && ok;
+    console.log(`  Tsp ${fmt(Math.max(fl, x), 2)} 年：推进 ${days} 天（阶段 ${s.phase.current}${stop}），已完成 ${obs.length} 轮`
+      + `${obs.length > 0 ? `（用时 ${obs.slice(0, 6).map((o) => o.days).join('、')}${obs.length > 6 ? '……' : ''} 天）` : ''}，paceScale ${fmt(lo, 3)}–${fmt(hi, 3)}，`
+      + `后验中位 ${fmt(currentPosterior(s).medianDays, 0)} 天；${ok ? '逐日一致 ✓' : `${bad} 天不一致（第 ${firstBad} 天起）✗`}`);
+  }
+  console.log(`  5 个变体里轮次观测不同的有 ${distinct.size} 组（用例确实让后验与 paceScale 随隐藏的 T 变，变化只经公开观测）。`);
+}
+console.log(paceScalePass
+  ? '通过：阶段四至六的 paceScale 与缓存的公开后验逐日等于公开轮次观测的函数。'
+  : '没通过：阶段四至六的 paceScale 或公开后验不是公开轮次观测的函数（见上面的 ✗）。');
+pass = pass && paceScalePass;
+
 // ---- 小行星带一轮之内的隐藏 T（M5 A5，进退出码）
 console.log('\n==== 小行星带（M5 A5）：同一个阶段四状态换隐藏的 Tsp，第一轮结束之前界面视图、日志、决策逐字相同');
 const T_VARIANTS = [0, 0.25, 0.5, 1, 2, 4];
@@ -1123,5 +1618,10 @@ console.log(ovPass
   : '没通过：监督与对齐风险读到了隐藏参数或世界层读数（见上面的 ✗）。');
 pass = pass && ovPass;
 console.log(pass ? '\n全部通过。' : '\n没有全部通过。');
-if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary, fpw: fpwSummary }, null, 1));
+if (JSON_OUT) {
+  writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary, fpw: fpwSummary, pace: paceRes.summary, power: powerRes.summary }, null, 1));
+}
 process.exit(pass ? 0 : 1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
