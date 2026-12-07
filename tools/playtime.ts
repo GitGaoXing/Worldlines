@@ -1,7 +1,9 @@
 // playtime.ts — 玩家用时模型（设计 14.2；M5 验收②“第二条世界线的用时是第一次的 40–60%”；包 I5b）。
 //
-// 用法：npm run playtime -- [种子数=20] [起始种子=1] [--presets boardMandate,releaseCadence] [--line reference|sampled] [--years 上限=120] [--json 文件]
-// 每个种子跑两局默认策略（戴森）到结局：第一局不带预案，第二局 = 同一种子 + --presets 里的预案（默认两张常设授权：董事会授权、例行发布）。
+// 用法：npm run playtime -- [种子数=20] [起始种子=1] [--presets earlyPower,earlyTerafab] [--line reference|sampled] [--years 上限=120] [--json 文件]
+// 每个种子跑两局默认策略（戴森）到结局：第一局不带预案，第二局 = 同一种子 + --presets 里的预案（默认两张开局宏：提前锁电、Terafab 早开工）。
+// 验收口径（W-25，用户 2026-12-07 定）：第二局不带常设授权（开局宏照带）。--presets 里有常设授权（董事会授权、例行发布）时只作对照、不判验收，退出码 0：
+// 两张常设授权替玩家答掉第一局约六成的阻塞决策，第二局几乎全程 ×64（M5 实测 R ≈ 0.21）。
 // 一局的阻塞决策 = 自动玩家（策略）回答的决策，按回答那天记 d_1 < … < d_N（结局的“揭晓”不算：它就是这一局的结束日 d_end）；
 // 预案在模拟里当天答掉的决策不阻塞，不算。相邻两个决策之间（含开局到第一个、最后一个到结束）的基础分钟
 //   m_k = Σ_{该段的每一天} pacing.minutesForDays(1, 阶段, paceScale)（倍速 ×1；阶段四起乘 paceScale，与 simulate 同一个记法）。
@@ -10,7 +12,7 @@
 //   R = 每个种子 T₂ / T₁ 的中位（第二局用第二局自己的时间线）。三个常数预先登记在 balance.ts（不许为了过验收调）。
 // 逐阶段拆开：Σm 按天精确分到阶段；决策数、T 的分项按“这一段结束在哪个阶段”记（最后一段记在结束的阶段）；平均间隔 = Σm / 决策数。
 // 这个模型量的是决策密度和预案省下的决策，不量“读信号”：自动玩家不看信号面板，读信号的时间不在 m_k 里，也不在思考时间里。
-// 退出码：R ∈ [PLAYTIME_R_LO, PLAYTIME_R_HI] → 0，否则 1。结果是情景，不是预测。
+// 退出码：判验收时 R ∈ [PLAYTIME_R_LO, PLAYTIME_R_HI] → 0，否则 1；带常设授权的对照跑恒为 0。结果是情景，不是预测。
 
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -28,8 +30,15 @@ export const PLAYTIME_R_LO = 0.4;
 export const PLAYTIME_R_HI = 0.6;
 /** 跑到结局的默认上限年数（与 simulate --to-phase 7 一样）。 */
 const DEFAULT_MAX_YEARS = 120;
-/** 默认的两张预案（设计 14.2：常设授权）。 */
-const DEFAULT_PRESETS: readonly PresetId[] = ['boardMandate', 'releaseCadence'];
+/** 默认的两张预案：开局宏（W-25 改：原来是两张常设授权，见文件头）。 */
+const DEFAULT_PRESETS: readonly PresetId[] = ['earlyPower', 'earlyTerafab'];
+/** 常设授权（meta.answerStandingPresets 替玩家当天答掉的决策）：带了它们的跑只作对照，不判验收（W-25）。 */
+export const STANDING_PRESETS: readonly PresetId[] = ['boardMandate', 'releaseCadence'];
+
+/** 这组预案的跑判不判验收②：不含常设授权才判（W-25）。 */
+export function judgesAcceptance(presets: readonly PresetId[]): boolean {
+  return !presets.some((p) => STANDING_PRESETS.includes(p));
+}
 
 /** 一局的决策时间线（都按基础分钟记）。 */
 export interface Timeline {
@@ -207,7 +216,8 @@ function main(): void {
   }
   const R = median(rows.map((r) => r.ratio));
   const ok = R >= PLAYTIME_R_LO && R <= PLAYTIME_R_HI;
-  console.log(`\nR = 中位 T₂/T₁ = ${R.toFixed(3)}（验收区间 ${PLAYTIME_R_LO}–${PLAYTIME_R_HI}：${ok ? '在区间里' : '不在区间里'}）；`
+  const judged = judgesAcceptance(presets);
+  console.log(`\nR = 中位 T₂/T₁ = ${R.toFixed(3)}（验收区间 ${PLAYTIME_R_LO}–${PLAYTIME_R_HI}：${ok ? '在区间里' : '不在区间里'}${judged ? '' : '；带常设授权，只作对照、不判验收'}）；`
     + `范围 ${Math.min(...rows.map((r) => r.ratio)).toFixed(3)}–${Math.max(...rows.map((r) => r.ratio)).toFixed(3)}；中位 T₁ ${median(rows.map((r) => r.t1)).toFixed(1)} 分钟、T₂ ${median(rows.map((r) => r.t2)).toFixed(1)} 分钟`);
 
   // 逐阶段（各种子的中位）
@@ -237,7 +247,7 @@ function main(): void {
   console.log(`  按种类（第一局/第二局）：${keys.map((k) => `${k} ${kindsA[k] ?? 0}/${kindsB[k] ?? 0}`).join('，')}`);
   if (jsonPath) {
     const out = {
-      line: lineArg, presets, R, inRange: ok,
+      line: lineArg, presets, R, inRange: ok, judged,
       seeds: rows.map((r) => ({ seed: r.seed, endingFirst: r.a.ending, endingSecond: r.b.ending, t1: r.t1, t2: r.t2, ratio: r.ratio,
         first: phaseSplits(r.a.timeline), second: phaseSplits(r.b.timeline), kindsFirst: r.a.kinds, kindsSecond: r.b.kinds })),
     };
@@ -245,7 +255,7 @@ function main(): void {
     console.log(`JSON 写到 ${jsonPath}`);
   }
   console.log('（推演结果是情景分布，不是预测。）');
-  if (!ok) process.exitCode = 1;
+  if (judged && !ok) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

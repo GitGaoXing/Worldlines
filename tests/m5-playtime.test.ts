@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { PLAYTIME_OBSERVE_MIN, PLAYTIME_THINK_MIN, SPEED_MULTIPLIER_META } from '../src/data/balance';
 import {
-  laterRunSegmentMinutes, phaseSplits, playtimeFirst, playtimeLater, recordTimeline, segmentsOf, type Timeline,
+  judgesAcceptance, laterRunSegmentMinutes, phaseSplits, playtimeFirst, playtimeLater, recordTimeline, segmentsOf, type Timeline,
 } from '../tools/playtime';
 
 /** 合成时间线：阶段一 0–2 分钟、阶段二 2–4 分钟；决策在 1、1.2（阶段一）和 3.2（阶段二）分钟，4 分钟结束。 */
@@ -12,6 +12,14 @@ const T: Timeline = { decisionAt: [1, 1.2, 3.2], decisionPhase: [1, 1, 2], endAt
 describe('M5 I5b：玩家用时模型（设计 14.2）', () => {
   it('三个常数是设计时预先登记的值', () => {
     expect([PLAYTIME_THINK_MIN, PLAYTIME_OBSERVE_MIN, SPEED_MULTIPLIER_META]).toEqual([0.25, 0.5, 64]);
+  });
+
+  it('验收②只判不带常设授权的跑（W-25）：开局宏、不带预案判；带董事会授权或例行发布只作对照', () => {
+    expect(judgesAcceptance([])).toBe(true);
+    expect(judgesAcceptance(['earlyPower', 'earlyTerafab'])).toBe(true);
+    expect(judgesAcceptance(['delegationTemplate'])).toBe(true);
+    expect(judgesAcceptance(['boardMandate', 'releaseCadence'])).toBe(false);
+    expect(judgesAcceptance(['earlyPower', 'releaseCadence'])).toBe(false);
   });
 
   it('时间线切成 N + 1 段，段按结束的阶段记', () => {
