@@ -1104,7 +1104,7 @@ function lunarSettings(v: View, out: Action[]): void {
   if (Math.abs(rate - cur) > POLICY_P3_SPS_RATE_HYSTERESIS * Math.max(rate, cur)) out.push({ type: 'setSpsBuildRate', wPerYear: rate });
   if (!s.lunar.base.built) return;
   // 种子产线还有哪一类没投产（产能为 0、项目在建）时先不派：自复制按三类同比例长，缺的那一类长不出来，配比会歪（物料仓按 SPS 的配比要料）；
-  // 也免得那一类投产的当天就跟着倍增（invariants 的 I-6 按“昨天 × 1.05 + 当天完工”核，没算完工产能当天的倍增，报告给 J）。
+  // 也免得某一类单独投产、配比突然偏向它（invariants 的 I-6 现在按类核“(昨天 + 当天完工) × 自复制倍数”，完工当天的倍增已经算进去，不再误报；这道守卫保的是三类配比）。
   const pl = s.lunar.plants;
   const have: Record<'panel' | 'radiator' | 'structure', number> = { panel: pl.panelKgPerYear, radiator: pl.radiatorKgPerYear, structure: pl.structureKgPerYear };
   if (REGOLITH_PLANTS.some((x) => !(have[x.k] > 0) && activeOf(v, x.t).length > 0)) return;

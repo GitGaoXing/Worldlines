@@ -15,7 +15,7 @@
 //   7. 世界层和玩家 Grok 的状态量都是有限数（数值发散在这里就拦下，不让它流进存档和界面）。
 //   8. （M3）对齐风险在 0–1、监督容量与占用不为负；科技进度与研究速度不为负；信号读数与预测题不超过上限、预测题的概率在 0–1。
 //   9. （M4）新切片的钩子：optimus.checkOptimusInvariants、lunar.checkLunarInvariants（返回问题说明或 null）。钩子放在所属文件里，
-//      实现包 C、D 填自己的条件，不用改这个文件；地基里是空的。
+//      各切片填自己的条件，这个文件只调用。
 //  10. （M4-A）在轨：各壳层颗数之和 = 在轨颗数、每个壳层不超过容量 × 硬上限余量（I-8）、碎片指数有界、批次数 ≤ MAX_COHORTS、
 //      累计剂量有限、空间级份额在 0–1、扣下的卫星与空间级备料不为负、出力系数在 (0, 1]、级联状态自洽。第 1 条的“metrics 与批次一致”
 //      乘出力系数。
@@ -25,8 +25,9 @@
 //  11. （M4-K）物料仓与计算套件的账（物料、丢弃量非负；在仓的都是套件；等发射的地球部分 = 质量；物料仓够在途与在仓的套件装配——
 //      造套件时预订，所以套件到轨当天装完、不积压；在轨批次都不是套件，地球整星的地球部分 = 整星质量，月面装配卫星的地球部分在
 //      0 和整星质量之间）；I-5 跨切片 optimus.stock.lunar = lunar.optimusOnMoon（tick 结束时；阶段三之前两边都是 0）；
-//      I-6 单日增长上限：在轨发电、月壤三条产线、Optimus 年产 x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升
-//      （发电：当天入轨的发电；产线：当天完工的同类项目；Optimus：跳到产线铭牌产能以内都算正常）。参照在 orbital.growth（阶段 ≥ 2）。
+//      I-6 单日增长上限（参照在 orbital.growth，阶段 ≥ 2）：在轨发电 x_t ≤ x_{t−1} + 当天入轨的发电（发电只经入轨增加，没有余量）；
+//      月壤三条产线按类 x_t ≤ (x_{t−1} + 当天完工的同类产线) × 2^(1/自复制翻倍天数)（R-25：完工当天自复制就在跑）；
+//      Optimus 年产 x_t ≤ max(x_{t−1} × (1 + MAX_DAILY_GROWTH), 各产线爬坡值之和)，爬坡值之和 ≤ 铭牌产能。
 //      M4-L：在轨发电含 SPS 的太阳阵发电，当天装配上的 SPS 进白名单（sps.addSpsBatch 记 growth.pendingAddedW）。
 //  12. （M4-L）SPS（钩子 sps.checkSpsInvariants）：发电非负且等于在轨批次合计；波束 ≤ 发电 × 空间段效率；整流天线直流 ≤ min(波束 ×
 //      地面段效率, 整流天线容量)；送到地面 ≤ 直流 × 并网效率且 = 自用 + 售出；售出 ≤ 需求上限；收入 = 售出 × 价格；在轨 + 在途 + 在仓
@@ -45,8 +46,8 @@ import { depotKitsKg, kitMaterialNeed, manifestKg, shellCapacity, SHELL_IDS, spe
 import { techEffect } from './tech';
 import { siteEffectiveW } from './ground';
 import { checkOptimusInvariants } from './optimus';
-import { checkLunarInvariants } from './lunar';
-import { checkSpsInvariants, spsMassSplitKg } from './sps';
+import { checkLunarInvariants, LUNAR_PLANT_DAILY_GROWTH_MAX } from './lunar';
+import { checkSpsInvariants, spsMassSplitKg, SPS_ETA_GRID } from './sps';
 import { companyFlowsPerYear, makeCompanyFlows } from './companies';
 import type { GameState } from './state';
 
@@ -115,10 +116,16 @@ export function checkInvariants(s: GameState): void {
   }
   const gm = s.ground.metrics;
   if (gm.flops > gm.effectiveW * maxSiteEff(s) * (1 + REL_TOL) + 1e-6) throw new InvariantError('地面算力超过有效功率 × 能效');
+  // 地面算力 = Σ 机房有效功率 × 该机房能效（上面是只看最高能效的上界，放得宽；这里是等式，s.day = 0 的初值之后成立）
+  if (s.day > 0) {
+    let gf = 0;
+    for (const x of s.ground.sites) gf += siteEffectiveW(x) * x.flopsPerJ;
+    if (!near(gm.flops, gf)) throw new InvariantError(`地面算力读数 ${gm.flops} ≠ Σ 机房有效功率 × 能效 ${gf}`);
+  }
 
   // 1 + 2. 在轨
   // M4-K：在轨质量按来源拆成地球部分（earthSum）与月面部分（moonSum），给第 3 组的两条链用
-  let effSum = 0, earthSum = 0, moonSum = 0;
+  let effSum = 0, earthSum = 0, moonSum = 0, powSum = 0, flopSum = 0;
   for (const k of s.orbital.cohorts) {
     const x = k.spec;
     nonNeg(`批次 ${k.id} 数量`, k.count);
@@ -126,6 +133,8 @@ export function checkInvariants(s: GameState): void {
     const e = specEffectiveW(x);
     if (e > Math.min(x.powerW, x.heatW, x.chipW) * (1 + REL_TOL)) throw new InvariantError(`批次 ${k.id} 有效功率超过 min(发电, 散热, 芯片)`);
     effSum += k.count * e;
+    powSum += k.count * x.powerW;
+    flopSum += k.count * e * x.flopsPerJ;
     if (x.kit) throw new InvariantError(`批次 ${k.id} 是没装配的计算套件，不该在轨`);
     if (k.source === 'earth') {
       if (x.earthKg !== x.massKg) throw new InvariantError(`地球来源批次 ${k.id} 的地球部分 ${x.earthKg} kg ≠ 整星质量 ${x.massKg} kg`);
@@ -140,6 +149,11 @@ export function checkInvariants(s: GameState): void {
   if (om.effectiveW > Math.min(om.powerW, om.heatW, om.chipW) * (1 + REL_TOL) + 1e-6) throw new InvariantError('在轨有效功率超过 min(发电, 散热, 芯片)');
   // M4-A：metrics.effectiveW 乘了出力系数（太阳风暴安全模式时 < 1，平时恰好是 1）
   if (!near(om.effectiveW, effSum * om.availability) && s.day > 0) throw new InvariantError(`在轨 metrics 与批次不一致：${om.effectiveW} vs ${effSum} × ${om.availability}`);
+  // 在轨发电 = 批次合计；在轨算力 = 批次合计 × 出力系数（两项都是 summarizeOrbital 的求和，浮点顺序相同）
+  if (s.day > 0) {
+    if (!near(om.powerW, powSum)) throw new InvariantError(`在轨发电读数 ${om.powerW} ≠ 批次合计 ${powSum}`);
+    if (!near(om.flops, flopSum * om.availability)) throw new InvariantError(`在轨算力读数 ${om.flops} ≠ 批次合计 ${flopSum} × ${om.availability}`);
+  }
 
   // 3. 质量守恒（M4-K：I-3 按来源拆成两条链）
   const L = s.launch.cum;
@@ -178,6 +192,12 @@ export function checkInvariants(s: GameState): void {
   // 6. 算力三分
   const cm = s.compute.metrics;
   nonNeg('算力合计', cm.totalW); nonNeg('合同出租', cm.leasedW); nonNeg('现货出租', cm.spotW); nonNeg('服务算力', cm.serveW); nonNeg('训练算力', cm.trainW);
+  // 算力合计 ≤ 地面 + 在轨（summarizeCompute 里两者是同一次求和，tick 检查点上是等式）。只查上界：直接推进在轨模块的单元测试里
+  // compute 没跟着重算（落后于在轨，偏小），等式在那里不成立；上界抓得住“合计被改大”（J 的 ×2 两例），改小的靠 5 与第 4 条的分配守恒。
+  if (cm.totalW > (s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW) * (1 + REL_TOL) + 1e-6
+    || cm.totalFlops > (s.ground.metrics.flops + s.orbital.metrics.flops) * (1 + REL_TOL) + 1e-6) {
+    throw new InvariantError(`算力合计 ${cm.totalW} W / ${cm.totalFlops} FLOP/s 超过 地面 + 在轨`);
+  }
   if (!near(cm.leasedW + cm.spotW + cm.serveW + cm.trainW, cm.totalW)) {
     throw new InvariantError(`算力分配不守恒：出租 ${cm.leasedW} + 现货 ${cm.spotW} + 服务 ${cm.serveW} + 训练 ${cm.trainW} ≠ 合计 ${cm.totalW}`);
   }
@@ -234,6 +254,12 @@ export function checkInvariants(s: GameState): void {
   // 12. （M4-L）SPS（钩子在 sps.ts）
   const sp = checkSpsInvariants(s);
   if (sp !== null) throw new InvariantError(`SPS：${sp}`);
+  // SPS 读数的两个补充（钩子没查）：在轨 SPS 质量读数 = 批次合计；送到地面 + 弃掉的 = 整流天线直流 × 并网效率（弃掉的非负由钩子查）
+  const spm = s.orbital.sps.metrics;
+  if (!near(spm.massKg, spsKg.earthKg + spsKg.moonKg)) throw new InvariantError(`SPS 质量读数 ${spm.massKg} kg ≠ 批次合计 ${spsKg.earthKg + spsKg.moonKg} kg`);
+  if (!near(spm.deliveredW + spm.curtailedW, spm.rectennaDcW * SPS_ETA_GRID)) {
+    throw new InvariantError(`SPS 送到地面 ${spm.deliveredW} + 弃掉 ${spm.curtailedW} W ≠ 直流 ${spm.rectennaDcW} W × 并网效率`);
+  }
 
   // M4-B：芯片分级。标准级 + 空间级 = 库存（chips.takeGrade / addToInventory 以库存为准重算另一级，容差只防累加误差）；
   // 空间级不超过库存；每个模块的良率、爬坡进度在 0–1，模块数有上限。
@@ -307,28 +333,40 @@ export function checkInvariants(s: GameState): void {
     throw new InvariantError(`I-5：optimus.stock.lunar = ${s.optimus.stock.lunar} ≠ lunar.optimusOnMoon = ${s.lunar.optimusOnMoon}`);
   }
 
-  // I-6 单日增长上限：x_t ≤ x_{t−1} × (1 + MAX_DAILY_GROWTH) + 当天的一次性跃升。参照在 orbital.growth（阶段 ≥ 2 每天在 stepOrbital 末尾记），
-  // 只比相邻两天的两次记录（阶段二的第一天、读档后的第一天没有“昨天”，不比）。
+  // I-6 单日增长上限（参照在 orbital.growth，阶段 ≥ 2 每天在 stepOrbital 末尾记）。只比相邻两天的两次记录
+  // （阶段二的第一天、读档后的第一天没有“昨天”，不比）。三项都核“昨天 + 当天的一次性来源”，不再留 5% 的泛余量。
+  // 活性（记录没停）不在这里查：读档后、测试里手摆状态时本来就没有“昨天”，这里不能把缺记录当错；改由 tests/m4-invariants.test.ts 的“活性”一例
+  // 断言整局跑下来每天都有相邻两天的记录。
   const g = ob.growth, ya = g.prev, td = g.cur;
   if (ya.day >= 0 && td.day === ya.day + 1) {
     const up = 1 + MAX_DAILY_GROWTH;
-    // 在轨发电：经 addCohort 入轨的（交付、月面装配）另加——机队小的时候一次交付就能让发电翻倍
-    if (over(td.powerW, ya.powerW * up + g.addedW)) {
-      throw new InvariantError(`I-6：在轨发电一天从 ${ya.powerW} W 涨到 ${td.powerW} W（当天入轨 ${g.addedW} W），超过 ×${up}`);
+    // 在轨发电：只经 addCohort / addSpsBatch 入轨增加（合并按颗数加权守恒，退化只减），所以 x_t ≤ x_{t−1} + 当天入轨的发电
+    if (over(td.powerW, ya.powerW + g.addedW)) {
+      throw new InvariantError(`I-6：在轨发电一天从 ${ya.powerW} W 涨到 ${td.powerW} W（当天入轨 ${g.addedW} W），超过 昨天 + 入轨`);
     }
-    // 月壤三条产线：当天完工的产线项目（lunar.today.plantsAddedKgPerYear，三类合计）另加
-    const add = s.lunar.today.plantsAddedKgPerYear;
-    if (over(td.panelKgPerYear, ya.panelKgPerYear * up + add) || over(td.radiatorKgPerYear, ya.radiatorKgPerYear * up + add)
-      || over(td.structureKgPerYear, ya.structureKgPerYear * up + add)) {
+    // 月壤三条产线：按类核 x_t ≤ (x_{t−1} + 当天完工的同类产线) × 2^(1/翻倍天数)。lunar.ts 先兑现完工、再让三条线按同一倍数自复制，
+    // 刚投产的产能当天就跟着长，所以倍数乘在“昨天 + 当天完工”上（R-25）。倍数用自复制的物理上限（月面当天检查用同一个数），不是 5%。
+    // 完工量按类从 projects.completedToday 自己数（一类的完工不放宽另外两类），并与月面记下的合计 lunar.today.plantsAddedKgPerYear 对账。
+    plantAddsToday(s);
+    const a = PLANT_ADD, addSum = a.panel + a.radiator + a.structure;
+    if (!near(addSum, s.lunar.today.plantsAddedKgPerYear)) {
+      throw new InvariantError(`I-6：当天完工的月壤产线按项目数是 ${addSum} kg/年，月面记下的是 ${s.lunar.today.plantsAddedKgPerYear} kg/年`);
+    }
+    const upP = LUNAR_PLANT_DAILY_GROWTH_MAX;
+    if (over(td.panelKgPerYear, (ya.panelKgPerYear + a.panel) * upP) || over(td.radiatorKgPerYear, (ya.radiatorKgPerYear + a.radiator) * upP)
+      || over(td.structureKgPerYear, (ya.structureKgPerYear + a.structure) * upP)) {
       throw new InvariantError(`I-6：月壤产线一天从 ${ya.panelKgPerYear} / ${ya.radiatorKgPerYear} / ${ya.structureKgPerYear} 涨到 `
-        + `${td.panelKgPerYear} / ${td.radiatorKgPerYear} / ${td.structureKgPerYear} kg/年（当天完工 ${add} kg/年），超过 ×${up}`);
+        + `${td.panelKgPerYear} / ${td.radiatorKgPerYear} / ${td.structureKgPerYear} kg/年（当天完工 ${a.panel} / ${a.radiator} / ${a.structure} kg/年），`
+        + `超过 (昨天 + 完工) × ${upP}`);
     }
-    // Optimus 年产：产线投产、召回结束、科技提高单线上限都是一次性跃升，跳到铭牌产能（Σ 产线满产产能 × optimusLineCap）以内都算正常
-    let plate = 0;
-    for (const l of s.optimus.lines) plate += l.capacityPerYear;
+    // Optimus 年产：产线投产、召回结束、科技提高单线上限都是一次性跃升；实际年产不超过各线爬坡值之和（付不起钱、缺芯片只会更少），
+    // 爬坡值之和不超过铭牌产能（Σ 产线满产产能 × optimusLineCap）
+    let plate = 0, ramp = 0;
+    for (const l of s.optimus.lines) { plate += l.capacityPerYear; ramp += l.perYear; }
     plate *= techEffect(s, 'optimusLineCap');
-    if (over(td.optimusPerYear, Math.max(ya.optimusPerYear * up, plate))) {
-      throw new InvariantError(`I-6：Optimus 年产一天从 ${ya.optimusPerYear} 涨到 ${td.optimusPerYear} 台/年，超过 ×${up} 与铭牌产能 ${plate}`);
+    if (over(ramp, plate)) throw new InvariantError(`I-6：Optimus 各线爬坡值之和 ${ramp} 超过铭牌产能 ${plate}`);
+    if (over(td.optimusPerYear, Math.max(ya.optimusPerYear * up, ramp))) {
+      throw new InvariantError(`I-6：Optimus 年产一天从 ${ya.optimusPerYear} 涨到 ${td.optimusPerYear} 台/年，超过 ×${up} 与各线爬坡值之和 ${ramp}（铭牌产能 ${plate}）`);
     }
   }
 
@@ -340,6 +378,28 @@ export function checkInvariants(s: GameState): void {
 
   // M4-F：回传带宽（第 1 条的扩展）
   checkBackhaulM4F(s);
+}
+
+// ---- I-6：当天完工的月壤产线（按类） ----
+/** 当天完工的三类月壤产线，kg/年（plantAddsToday 写；模块级对象，不分配内存）。 */
+const PLANT_ADD = { panel: 0, radiator: 0, structure: 0 };
+
+/** 按类数当天完工的月壤产线项目（projects.completedToday；同 lunar.applyCompletions，阶段三起才兑现），写进 PLANT_ADD。 */
+function plantAddsToday(s: GameState): void {
+  const a = PLANT_ADD;
+  a.panel = 0; a.radiator = 0; a.structure = 0;
+  if (s.phase.current < LUNAR_PHASE) return;
+  const ids = s.projects.completedToday, list = s.projects.list;
+  for (let k = 0; k < ids.length; k++) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const p = list[i];
+      if (p.id !== ids[k]) continue;
+      if (p.template === 'regolithSolarPlant') a.panel += p.size;
+      else if (p.template === 'regolithRadiatorPlant') a.radiator += p.size;
+      else if (p.template === 'regolithStructurePlant') a.structure += p.size;
+      break;
+    }
+  }
 }
 
 // ---- M4-C ----
