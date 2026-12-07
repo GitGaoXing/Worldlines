@@ -31,12 +31,12 @@ import {
 } from './orbital';
 import { techEffect, techProjectLock } from './tech';
 import { daysPerMinute } from './pacing';
-import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, isMergerReview } from './companies';
+import { starlinkCapacityBps, starlinkGrowthParams, starlinkRevenuePerYear, starlinkSatelliteMassKg, starlinkSubscriberCeiling, isMergerReview } from './companies';
 import {
   padCapAt, padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
   starshipStartCostInputs, verifiedReuses,
 } from './launch';
-import { availableChipsW, purchaseCapacityWPerYear, terafabOutputWPerYear } from './chips';
+import { availableChipsW, chipPurchasePaused, purchaseCapacityWPerYear, terafabOutputWPerYear, terafabRunWPerYear } from './chips';
 import { selfPowerCapWPerYear } from './ground';
 import { sellableW, spotUsdPerWYear } from './compute';
 import { isWinter } from './events';
@@ -908,8 +908,15 @@ export interface LaunchTabView {
   spsKitKgPerYear: number;
   cumDeliveredKg: { orbitalCompute: number; starlink: number };
   falcon: { flightsPerYear: number; costPerKg: number };
-  /** Starlink 的运力份额换来什么：一次满载装多少颗 V3、给用户上限加多少户、按现在的 ARPU 折多少年收入。 */
-  starlink: { subscribers: number; arpuUsdPerMonth: number; v3Satellites: number; satsPerFlight: number; subsCapPerFlight: number; revenuePerFlightYear: number };
+  /**
+   * Starlink 的运力份额换来什么：一次满载装多少颗 V3、给用户上限加多少户、按现在的 ARPU 折多少年收入。
+   * （M4 修复 G1）demandCap：需求上限，户；atDemandCap：按现在的容量，用户上限已经到需求上限（再发 V3 不加用户和收入，只加网络容量）；
+   * addsBackhaul：网络容量现在算不算在轨算力的回传带宽（阶段二起）。
+   */
+  starlink: {
+    subscribers: number; arpuUsdPerMonth: number; v3Satellites: number; satsPerFlight: number; subsCapPerFlight: number; revenuePerFlightYear: number;
+    demandCap: number; atDemandCap: boolean; addsBackhaul: boolean;
+  };
   /** 提示：有卫星在等发射但算力卫星的运力份额为 0。 */
   idleSatellitesWarning: boolean;
   phase1: ThresholdItem[];
@@ -934,7 +941,8 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
   const capEff = techEffect(s, 'starlinkCapacity');   // 科技（激光链路等）对网络容量的倍数，与 companies.stepCompanies 一致
   const capNow = starlinkCapacityBps(sl) * capEff;
   const capAfter = starlinkCapacityBps({ v3Satellites: sl.v3Satellites + satsPerFlight }) * capEff;
-  const subsCapPerFlight = (capAfter - capNow) * starlinkGrowthParams().k;
+  const slp = starlinkGrowthParams(); // M4 修复 G1：上限 = min(容量 × k, 需求上限)，到了需求上限再发 V3 不加用户上限
+  const subsCapPerFlight = starlinkSubscriberCeiling(capAfter, slp) - starlinkSubscriberCeiling(capNow, slp);
   const waitingCount = s.orbital.manifest.reduce((a, m) => a + m.count, 0);
   const waiting = { satCount: 0, satKg: 0, spsCount: 0, spsKg: 0 };
   for (const list of [s.orbital.manifest, s.orbital.held]) {
@@ -973,6 +981,7 @@ export function selectLaunchTab(s: GameState): LaunchTabView {
     starlink: {
       subscribers: sl.subscribers, arpuUsdPerMonth: sl.arpuUsdPerMonth, v3Satellites: sl.v3Satellites, satsPerFlight, subsCapPerFlight,
       revenuePerFlightYear: subsCapPerFlight * sl.arpuUsdPerMonth * 12,
+      demandCap: slp.demandCap, atDemandCap: starlinkSubscriberCeiling(capNow, slp) >= slp.demandCap, addsBackhaul: s.phase.current >= 2,
     },
     idleSatellitesWarning: waitingCount > 0 && s.launch.manifest.orbitalCompute <= 0,
     phase1: s.phase.current === 1 ? phaseThresholds(s) : [],
@@ -1066,6 +1075,12 @@ export interface ChipsView {
   flopsPerJ: number;
   terafabBuilt: boolean;
   terafabOutputWPerYear: number;
+  /**
+   * （M4 修复 G1）库存满：外购暂停（库存够 CHIP_INVENTORY_MAX_DAYS 天的外购到货量）；Terafab 按需减产，只产到“够这么多天的全部到货量”
+   * 那条线为止，terafabRunWPerYear 是按现在的库存每天实际产出折成的 W/年（≤ terafabOutputWPerYear；见 chips.stepChips）。
+   */
+  purchasePaused: boolean;
+  terafabRunWPerYear: number;
   /** 提示：有卫星产线但在轨拿不到芯片。 */
   orbitalStarved: boolean;
   /** （M4-H）Terafab 模块（含一期的镜像）；在建的模块数；库存里空间级（耐辐射）芯片的份额（0–1），空间级节点是否已研究。 */
@@ -1303,6 +1318,7 @@ function selectChips(s: GameState): ChipsView {
     overQuotaPremium: CHIP_OVER_QUOTA_PREMIUM, overQuotaMaxShare: CHIP_OVER_QUOTA_MAX_SHARE, priceUsdPerW: c.priceUsdPerW,
     split: { ...c.split }, availableW: { ground: availableChipsW(c, 'ground'), orbital: availableChipsW(c, 'orbital') },
     flopsPerJ: c.flopsPerJ, terafabBuilt: c.terafab.built, terafabOutputWPerYear: terafabOutputWPerYear(c),
+    purchasePaused: chipPurchasePaused(c), terafabRunWPerYear: terafabRunWPerYear(c),
     orbitalStarved: s.orbital.lineCapacityPerYear > 0 && c.split.orbital <= 0,
     modules: c.modules.map((m) => ({
       id: m.id, phaseOne: m.id === 'tf0', wafersPerMonth: m.wafersPerMonth,

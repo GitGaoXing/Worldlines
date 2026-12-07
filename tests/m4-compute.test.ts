@@ -17,7 +17,6 @@ import {
 } from '../src/sim/compute';
 import { addCohort, backhaulCapacityBps, currentSatTech, satSpec, specEffectiveW, summarizeOrbital, type SatSpec } from '../src/sim/orbital';
 import { answerDefaultsPolicy, defaultPolicy, DOMAIN_POLICIES } from '../src/sim/policy';
-import { gapOOM } from '../src/sim/research';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { advance } from '../src/sim/tick';
 
@@ -316,19 +315,17 @@ describe('默认策略的 computeAlloc 规则（设计 5.8）', () => {
   }
 
   /**
-   * 把三项边际价值摆成 v_train : v_lease : v_serve = 1 : kL : kS。现货价由当代芯片能效定（机群比当代芯片旧一倍，
-   * v_lease = 现货基价 / 当代能效），训练影子价由落后量级定（v_train / v_lease = P × H100 能效 × (1 + 落后) / 现货基价），
+   * 把三项边际价值摆成 v_train : v_lease : v_serve = 1 : kL : kS。M4 修复 G1 起训练影子价不随落后变（v_train = P × H100 能效 /
+   * 当代能效），改用当代芯片能效摆比值：当代能效不高于机群平均时现货不打折，v_lease = 现货基价 / 机群能效，
+   * 所以 v_lease / v_train = 现货基价 × 当代能效 / (P × H100 能效 × 机群能效)，当代能效 = 机群能效 × kL × P × H100 能效 / 现货基价。
    * 服务价由镜像定；需求默认远大于服务能力（serveCapShare 给了就让需求在“可分配 × 这个份额”的服务功率处吃满）；现货市场吃得下。
    */
   function setValues(s: GameState, kL: number, kS: number, serveCapShare?: number): { vT: number; vL: number; vS: number } {
     const c = s.compute, m = c.metrics;
     const fleet = m.totalFlops / m.totalW;
-    s.chips.flopsPerJ = 2 * fleet;
     const base = (TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR * START.engineering.chipEfficiencyH100.value) / spotBaseUsdPerWYear(s);
-    const behind = 1 / (kL * base) - 1;
-    expect(behind).toBeGreaterThanOrEqual(0);
-    s.grok.G = s.markets.snapshot.G - behind; // M4-M：差距按季度市场快照里的前沿算
-    expect(gapOOM(s)).toBeCloseTo(-behind, 9);
+    expect(kL * base).toBeLessThanOrEqual(1); // 当代能效不高于机群平均（现货不打折）
+    s.chips.flopsPerJ = fleet * kL * base;
     const vT = trainShadowUsdPerFlopsYear(s), vL = spotUsdPerFlopsYear(s);
     expect(vL / vT).toBeCloseTo(kL, 9);
     m.serveFlops = m.serveW * fleet;
@@ -368,7 +365,7 @@ describe('默认策略的 computeAlloc 规则（设计 5.8）', () => {
     expect(ruleOf(s)).toEqual([alloc(0.6, POLICY_COMPUTE_SERVE_MIN_SHARE, 0.3)]);
   });
 
-  it('训练 > 现货、服务 → 除了服务下限全给训练（落后越多训练越值钱）', () => {
+  it('训练 > 现货、服务 → 除了服务下限全给训练', () => {
     const s = phase2Base();
     const v = setValues(s, 0.8, 0.9);
     expect(v.vT).toBeGreaterThan(Math.max(v.vL, v.vS));

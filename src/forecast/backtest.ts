@@ -20,6 +20,7 @@ import { createRng, gauss, type Rng } from '../sim/rng';
 import { starshipCostPerKgFrom, type StarshipCostInputs } from '../sim/launch';
 import { fitLogisticFromSeries, fitLogisticWithCapacity, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
 import { HISTORY } from '../data/history';
+import { START } from '../data/start2027';
 import {
   initWorld, makeWorldStart, observeWorld, stepWorldInPlace, type StepOptions, type WorldObservation, type WorldStart,
 } from '../sim/world';
@@ -424,13 +425,17 @@ export function fitStarlinkCapacity(points: readonly TV[], cutoff: number, capac
   return { cutoff, pairs: fit.pairs, r: fit.r, k: fit.k, tLast: last.t, nLast: last.value };
 }
 
-/** 从拟合的起点按容量序列外推到 target（每步 stepYears，容量取步长中点的值；序列之外取端点值）。 */
+/**
+ * 从拟合的起点按容量序列外推到 target（每步 stepYears，容量取步长中点的值；序列之外取端点值）。
+ * 需求上限与游戏同一个（START.spacex.starlinkDemandCap，M4 修复 G1）；2019–2026 年的订户远在它之下。
+ */
 export function projectStarlinkCapacity(fit: StarlinkCapacityFit, capacity: readonly TV[], target: number = STARLINK_BACKTEST.target,
   stepYears: number = STARLINK_BACKTEST.stepYears): number {
   let n = fit.nLast, t = fit.tLast;
+  const demandCap = START.spacex.starlinkDemandCap.value;
   while (t < target) {
     const dt = Math.min(stepYears, target - t);
-    n = fit.k === null ? n * Math.exp(fit.r * dt) : starlinkSubscriberStep(n, seriesValueAt(capacity, t + dt / 2), { r: fit.r, k: fit.k }, dt);
+    n = fit.k === null ? n * Math.exp(fit.r * dt) : starlinkSubscriberStep(n, seriesValueAt(capacity, t + dt / 2), { r: fit.r, k: fit.k, demandCap }, dt);
     t += dt;
   }
   return n;
@@ -507,10 +512,11 @@ export function fitStarlinkByCount(points: readonly TV[], cutoff: number, sats: 
 export function projectStarlinkByCount(fit: StarlinkFit, target: number = STARLINK_BACKTEST.target,
   sats: readonly TV[] = STARLINK_OPERATING_SATS, stepYears: number = STARLINK_BACKTEST.stepYears): number {
   let n = fit.nLast, t = fit.tLast;
+  const demandCap = START.spacex.starlinkDemandCap.value; // 与游戏同一个需求上限（M4 修复 G1）
   while (t < target) {
     const dt = Math.min(stepYears, target - t);
     if (fit.subsPerSatellite === null) n *= Math.exp(fit.r * dt);
-    else n = starlinkSubscriberStep(n, seriesValueAt(sats, t + dt / 2), { r: fit.r, k: fit.subsPerSatellite }, dt);
+    else n = starlinkSubscriberStep(n, seriesValueAt(sats, t + dt / 2), { r: fit.r, k: fit.subsPerSatellite, demandCap }, dt);
     t += dt;
   }
   return n;

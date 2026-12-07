@@ -545,9 +545,16 @@ export const ORBITAL_BUILD_SMOOTH_DAYS = 30;
 export const CHIP_OVER_QUOTA_MAX_SHARE = 0.5;
 /** 超配额部分的单价倍数。游戏性设定。 */
 export const CHIP_OVER_QUOTA_PREMIUM = 1.5;
-/** 库存超过这么多天的到货量（订单 + 自产）时暂停到货（合同顺延，不再付钱），免得买来装不上的芯片把现金烧光。游戏性设定。 */
+/**
+ * 库存超过这么多天的到货量（订单 + 自产）时暂停到货（合同顺延，不再付钱），免得买来装不上的芯片把现金烧光。游戏性设定。
+ * M4 修复 G1（R-31）：先停外购（库存够这么多天的外购到货量）；Terafab 按需减产，只产到“够这么多天的全部到货量”那条线为止
+ * （当天产出 = min(产能 / 364, 线 − 库存)，chips.stepChips），不再整天开停。
+ */
 export const CHIP_INVENTORY_MAX_DAYS = 91;
-/** 按 split 给某个目的地预留的芯片最多压多少天的到货量；超出的部分变成谁都能领（份额 > 0 的目的地）的公共库存。 */
+/**
+ * 按 split 给某个目的地预留的芯片最多压多少天的到货能力（配额 × (1 + 超配额份额) + Terafab 产能）× 份额；超出的部分变成谁都能领
+ * （份额 > 0 的目的地）的公共库存。M4 修复 G1 另加上限 CHIP_RESERVE_MAX_LINE_SHARE（「M4-B」一节）。
+ */
 export const CHIP_RESERVE_HOLD_DAYS = 28;
 /** 芯片压力：已建和在建机房里还空着的机位按多少年装满折成年需求（W/年）。 */
 export const CHIP_DEMAND_HORIZON_YEARS = 1;
@@ -1060,6 +1067,14 @@ export const TERAFAB_YIELD_BOOST_COST_SHARE = 0.08;
 export const TERAFAB_YIELD_BOOST_SPEEDUP = 2;
 /** 良率爬坡走到这个比例时触发一次 'terafabYield' 决策（确定性，不用随机数）。 */
 export const TERAFAB_YIELD_DECISION_AT = 0.5;
+/**
+ * （M4 修复 G1）两项芯片预留合计的另一道上限：库存线（CHIP_INVENTORY_MAX_DAYS 天的计划到货量 = 按订单的外购 + Terafab 产能）的这个比例；
+ * 预留上限取它和 CHIP_RESERVE_HOLD_DAYS 天到货能力的小值（chips.stepChips）。游戏性设定。
+ * 取 0.5：库存到线（外购停、Terafab 按需减产）时至少一半是公共库存，份额 > 0 的目的地都领得到。
+ * 下限：阶段一默认策略的订单不低于配额 × (1 − POLICY_ORDER_HYSTERESIS) = 0.95 配额，要让第一项一直更小（阶段一与修前逐位相同），
+ * 须 ≥ 28 × 1.5 / (91 × 0.95) ≈ 0.49（有 Terafab 产出时下限更低）。
+ */
+export const CHIP_RESERVE_MAX_LINE_SHARE = 0.5;
 
 // ---- M4-C：Optimus、体力市场、岗位交给 Grok（optimus.ts、markets.ts、oversight.ts、economy.ts 的人力成本乘点）----
 // 归实现包 C。放：OPTIMUS_*（单线上限、学习率、机载算力、单台人力、召回概率）、体力市场的单台年收入、JOBS_TO_GROK_*（监督占用、省下的人力成本）。
@@ -1335,10 +1350,13 @@ export const BACKHAUL_BITS_PER_FLOP = 1e-10;
 export const BACKHAUL_NETWORK_SHARE = 0.01;
 /**
  * 训练的影子价，美元/(FLOP/s)/年，按开局芯片能效（START chipEfficiencyH100）计价。默认策略的 computeAlloc 规则（设计 5.8）用：
- * v_train = 它 × (chipEfficiencyH100 / chips.flopsPerJ) × (1 + 落后前沿的量级)。按当代芯片每瓦算力折算，是因为出租、服务的每 FLOP
+ * v_train = 它 × (chipEfficiencyH100 / chips.flopsPerJ)。按当代芯片每瓦算力折算，是因为出租、服务的每 FLOP
  * 价格跟着芯片进步一路跌（阶段二八年跌两三个量级），不折算的常数影子价几年内就压过一切，默认策略会把算力全转训练。
- * 设定值：与现货价同一量级（开局现货 = 8.5 × 1.75 / 1.4e12 ≈ 1.1e-11），取约三成：参考世界线种子 1 进入阶段二那天
- * v_train / v_serve ≈ 0.47，默认策略的训练份额与 M2/M3 的一半衔接，入口前后算力收入不掉台阶。
+ * 设定值：与现货价同一量级（开局现货 = 8.5 × 1.75 / 1.4e12 ≈ 1.1e-11），取约三成。
+ * M4 修复 G1（R-32）去掉了式子里的 × (1 + 落后前沿的量级)（理由见 compute.trainShadowUsdPerFlopsYear），数值没改：参考世界线种子 1
+ * 进入阶段二那天 v_train / v_serve 从 0.44 变成 0.19；同一个种子默认策略的训练份额阶段二约 14%、阶段三约 12–21%（修前阶段二约 25%，
+ * 阶段三平均 53%、最高 74%）。入口那天的训练份额从开局的一半降下来，算力收入往上走，不掉台阶。服务需求和现货市场都吃满时
+ * （例如抽样世界线种子 2 的阶段三后段），剩下的算力照旧全归训练。
  */
 export const TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR = 3e-12;
 /** computeAlloc 规则：服务份额的下限（Grok 的产品一直开着；也让“每 FLOP/s 的服务收入”读数一直有值）。设定值。 */

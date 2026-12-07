@@ -119,7 +119,9 @@ function PlanCard({ v }: { v: LaunchTabView }) {
               <div class="tradeoff__side">
                 <span class="tradeoff__label">Starlink → 现金</span>
                 <span class="num">{formatMetric(pv.starlinkKgPerYear, 'kg/年')}</span>
-                <span class="tradeoff__note">每次满载约 {formatNumber(v.starlink.satsPerFlight)} 颗 V3，用户上限 +{formatMetric(v.starlink.subsCapPerFlight, '户')}，按现在的 ARPU 约 {formatUsd(v.starlink.revenuePerFlightYear)}/年（公开估计）</span>
+                <span class="tradeoff__note">{v.starlink.atDemandCap
+                  ? `网络容量已够需求上限 ${formatMetric(v.starlink.demandCap, '户')}：再发 V3 不再抬高用户上限、不加收入，只加网络容量${v.starlink.addsBackhaul ? '（在轨算力的回传带宽跟着涨）' : ''}${v.starlink.subscribers < v.starlink.demandCap ? `；现有 ${formatMetric(v.starlink.subscribers, '户')}会继续向上限增长` : ''}`
+                  : `每次满载约 ${formatNumber(v.starlink.satsPerFlight)} 颗 V3，用户上限 +${formatMetric(v.starlink.subsCapPerFlight, '户')}，按现在的 ARPU 约 ${formatUsd(v.starlink.revenuePerFlightYear)}/年（公开估计）`}</span>
               </div>
             </div>
           );

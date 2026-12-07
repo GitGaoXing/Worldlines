@@ -432,6 +432,21 @@ const spacex = {
     value: 69, unit: 'USD/month', label: 'Starlink 每户月均收入', asOf: '2026-09-30',
     source: 'https://s21.q4cdn.com/184289198/files/content_files/SpaceX-Third-Quarter-2026-Webcast-Transcript.pdf',
   },
+  starlinkDemandCap: {
+    value: 1e9, unit: 'count', label: 'Starlink 宽带订户的需求上限（可服务市场）', asOf: '2025-12-31',
+    source: 'https://www.itu.int/itu-d/reports/statistics/2025/10/15/ff25-subscriptions（ITU Facts and Figures 2025：全球固定宽带 20 份/百人）; '
+      + 'https://www.chinanews.com.cn/gn/2026/01-28/10560597.shtml（工信部《2025 年通信业统计公报》：三家基础电信企业固定宽带用户 6.91 亿户）; '
+      + 'https://www.un.org/development/desa/pd/world-population-prospects-2024（UN WPP 2024：世界人口 82 亿，2024）',
+    range: [5e8, 2e9], real: '不含中俄的现有付费固定宽带约 9.1 亿条线，凑整 10 亿',
+    note: 'M4 修复 G1（R-30）补。推算值：ITU 20 份/百人 × 82 亿人 ≈ 16.4 亿条固定宽带，减中国 6.91 亿、俄罗斯约 0.39 亿'
+      + '（2024，数据聚合站转述 ITU，未核实）≈ 9.1 亿；新接入的家庭和企业、车船机终端往上加，光纤在城市的成本优势往下减，两头大致抵消，取 10 亿。'
+      + '口径：只算宽带终端订阅（与 starlinkSubscribers 同口径：一台终端一份服务），手机直连不算（ARPU 低一个量级，游戏没有单独的直连线）。'
+      + '常数：不随人口、住户增长（2027–2045 年约 +15–25%，远小于区间宽度）。区间：下端约为现有市场的一半，'
+      + '上端约等于不含中俄的全部住户（约 17.5–18 亿户，SpaceX S-1 的 TAM 口径经二手报道转述，未核实）加企业终端。'
+      + '对照：游戏的 ARPU 曲线在 10 亿户时约 25.7 美元/月，订阅加其他通信约 5,700 亿美元/年；S-1 的宽带 TAM 是 8,700 亿美元（不含中俄，二手）。'
+      + '调研记录见 M4 修复 G1 的 cap_research.md',
+    verified: false,
+  },
   starlinkInOrbit: {
     value: 11179, unit: 'count', label: 'Starlink 在轨卫星', asOf: '2026-12', source: 'https://planet4589.org/space/con/star/stats.html',
   },

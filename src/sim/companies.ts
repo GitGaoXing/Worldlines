@@ -21,12 +21,14 @@
 //       AI 块固定在起点值（xAI 的人员与现有机房的运行，是固定成本）。新机房、新卫星的每瓦运行成本（电费、运维）不在这里：
 //       它随算力规模走，应由 ground / compute 按有效功率记 'opex'（避免两边重复记）。不按地面功率放大 AI 块的原因：
 //       AI 块折合约 11 美元/W/年，比 START 的数据中心年化总成本（8.5 美元/W/年，含折旧）还高，按它放大会让每座新机房一建成就亏钱。
-// - 增长：Starlink 用户按 starlinkSubscriberStep（逻辑斯谛，上限 = 每单位容量的用户上限 k × 网络容量，r、k 由订户与容量历史一起拟合）。
+// - 增长：Starlink 用户按 starlinkSubscriberStep（逻辑斯谛，上限 = min(每单位容量的用户上限 k × 网络容量, 需求上限)，r、k 由订户与
+//   容量历史一起拟合，需求上限是 START.spacex.starlinkDemandCap，M4 修复 G1 / R-30）。
 //   网络容量按 bit/s 计（starlinkCapacityBps，M2 B 第二轮起；之前按卫星颗数）：起点容量由 Falcon 9 补网维持不变（不建模，低估 2027–2028 的增长），
 //   Starship 送上去的每颗 V3 加 START.starlinkV3Downlink；V3 颗数读 launch.cum.deliveredKg.starlink 的增量
 //   （自己记上次读到的值），一颗 V3 的质量 = 单次运力 / 满载颗数。所以 Starlink 要长大，得把 Starship 的运力分给它。
 //   每户月均收入随规模下降：ARPU = 起点 ARPU ×（用户数 / 起点用户数）^弹性，弹性由 HISTORY 的 ARPU 与订户序列拟合（约 −0.2）。
-//   没有另设需求上限（已知偏乐观：用户数只受容量限制，收入的递减只靠这条弹性）。setUnitTarget 设了目标时，用户增长到目标为止。
+//   （M4 修复 G1）用户到了需求上限，再送 V3 只加网络容量（回传带宽跟着涨），不加用户和收入；V3 卫星本身不花钱（飞行按整船付，
+//   launch.ts），所以默认策略不停送。setUnitTarget 设了目标时，用户增长到目标为止。
 //   Cybercab 产量朝目标爬坡（每年最多 × UNIT_RAMP_FACTOR_PER_YEAR，不超过产能 cybercabCapacityPerYear：START 的设计产能，
 //   阶段二起再乘 techEffect('cybercabLineCap')），扩产的资本开支 Tesla 付；没设目标时维持现产量。Cybercab 产量进 Robotaxi 车队。
 //   FSD 订阅按设定的年增长率增长。
@@ -144,6 +146,8 @@ export interface StarlinkGrowthParams {
   k: number;
   /** 每户月均收入对用户规模的弹性（负数）：ARPU ∝ 用户数^弹性。 */
   arpuElasticity: number;
+  /** （M4 修复 G1，R-30）需求上限（可服务市场），户：START.spacex.starlinkDemandCap。上限 K = min(容量 × k, 它)。 */
+  demandCap: number;
 }
 
 /** 序列在时刻 t 的值：相邻两点之间按对数线性插值（适合指数增长的量）；t 在序列范围之外时取端点值。 */
@@ -232,9 +236,10 @@ let STARLINK_PARAMS: StarlinkGrowthParams | null = null;
  *   一起按 fitLogisticWithCapacity 拟合。容量序列只覆盖 2025.0–2026.5，所以实际用到的是这段时间里的 7 个订户点（6 个点对）。
  *   点少、时间短（1.5 年），r 和 k 的误差都大；没有手调，拟合结果是什么就用什么（数值见 PROGRESS.md 的 M2 记录与 tests/companies.test.ts）。
  *   这是样本内拟合；样本外的检验见回测（backtest2019.ts STARLINK_CAPACITY_BACKTEST，用 McDowell 在运行卫星数做的分代容量指数）。
- * - 上限 K = k × 当前容量（starlinkCapacityBps）。
+ * - 上限 K = min(k × 当前容量（starlinkCapacityBps）, 需求上限)（starlinkSubscriberCeiling）。
  * - ARPU 弹性：HISTORY.starlinkArpu 的每个点配上同一时刻的订户数（HISTORY.starlinkSubscribers 按对数线性插值），对 (订户数, ARPU) 拟合幂律指数，约 −0.2（做法不变）。
- * - 没有需求上限（可服务市场），用户只受容量限制，偏乐观。
+ * - 需求上限（可服务市场，M4 修复 G1，R-30）：START.spacex.starlinkDemandCap，10 亿个宽带终端（不含手机直连，常数，出处与口径见该条目）。
+ *   之前没有这一条，用户只受容量限制：参考线阶段三出口到过 472.7 亿订户，约为世界人口的 5 倍。
  */
 export function starlinkGrowthParams(): StarlinkGrowthParams {
   if (STARLINK_PARAMS !== null) return STARLINK_PARAMS;
@@ -243,18 +248,25 @@ export function starlinkGrowthParams(): StarlinkGrowthParams {
   const arpu = HISTORY.starlinkArpu.points, subs = HISTORY.starlinkSubscribers.points;
   const arpuElasticity = fitPowerLawExponent(arpu.map((a) => seriesValueAt(subs, a.t)), arpu.map((a) => a.value));
   if (!(arpuElasticity <= 0)) throw new Error('companies: Starlink ARPU 弹性拟合成了正数');
-  STARLINK_PARAMS = { r: fit.r, k: fit.k, arpuElasticity };
+  STARLINK_PARAMS = { r: fit.r, k: fit.k, arpuElasticity, demandCap: START.spacex.starlinkDemandCap.value };
   return STARLINK_PARAMS;
+}
+
+/** Starlink 用户的上限 K，户 = min(capacity × k, 需求上限)（M4 修复 G1，R-30）。capacity 与 k 的单位见 starlinkSubscriberStep。 */
+export function starlinkSubscriberCeiling(capacity: number, p: Pick<StarlinkGrowthParams, 'k' | 'demandCap'>): number {
+  const K = capacity * p.k;
+  return K < p.demandCap ? K : p.demandCap;
 }
 
 /**
  * Starlink 用户推进 dtYears 年（逻辑斯谛的解析解，任何步长都稳定）：
- *   K = capacity × k；N(t + dt) = K / (1 + (K/N − 1)·e^(−r·dt))。
+ *   K = min(capacity × k, 需求上限)；N(t + dt) = K / (1 + (K/N − 1)·e^(−r·dt))。
  * capacity 是网络容量（游戏里是 bit/s，见 starlinkCapacityBps；回测里是容量指数或在运行卫星数），k 的单位与它配套。
+ * 回测传同一个需求上限（START.spacex.starlinkDemandCap）；2019–2026 年的订户远在它之下，结果与不设上限逐位相同。
  * N > K（容量不够）时用户向 K 回落。
  */
-export function starlinkSubscriberStep(subscribers: number, capacity: number, p: Pick<StarlinkGrowthParams, 'r' | 'k'>, dtYears: number): number {
-  const K = capacity * p.k;
+export function starlinkSubscriberStep(subscribers: number, capacity: number, p: Pick<StarlinkGrowthParams, 'r' | 'k' | 'demandCap'>, dtYears: number): number {
+  const K = starlinkSubscriberCeiling(capacity, p);
   if (!(subscribers > 0) || !(K > 0)) return Math.max(0, subscribers);
   return K / (1 + (K / subscribers - 1) * Math.exp(-p.r * dtYears));
 }

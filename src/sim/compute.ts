@@ -52,7 +52,7 @@ import { earn } from './economy';
 import { isWinter, logEvent } from './events';
 import { uniform } from './random';
 import { stepMarketSnapshot } from './markets';
-import { gapOOM, releasedBehindOOM } from './research';
+import { releasedBehindOOM } from './research';
 import type { ActionResult, ComputeAction } from './actions';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
@@ -232,13 +232,14 @@ export function serveUsdPerFlopsYear(s: GameState): number {
 
 /**
  * （M4-F）训练的影子价（设计 5.8 的 v_train），美元/(FLOP/s)/年
- * = TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × (开局芯片能效 / 当代芯片能效 chips.flopsPerJ) × (1 + 落后前沿的量级 max(0, −gapOOM))。
+ * = TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × (开局芯片能效 / 当代芯片能效 chips.flopsPerJ)。
+ * M4 修复 G1（R-32）去掉了 × (1 + 落后前沿的量级)：服务价已经乘了 0.5^落后，追回 δ 个量级多挣的 ≈ 现在的服务收入 × δ·ln2，
+ * 落后越多越少，影子价不该反过来随落后变大。修前 Grok 落后 2.88 个量级时默认策略把 73% 的算力投训练，越投越追不上。
  */
 export function trainShadowUsdPerFlopsYear(s: GameState): number {
   const cur = s.chips.flopsPerJ;
   const deflate = cur > 0 ? START.engineering.chipEfficiencyH100.value / cur : 1;
-  const gap = gapOOM(s);
-  return TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR * deflate * (1 + (gap < 0 ? -gap : 0));
+  return TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR * deflate;
 }
 
 /**

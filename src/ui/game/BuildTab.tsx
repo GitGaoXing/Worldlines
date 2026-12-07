@@ -3,6 +3,7 @@
 // 算力三分（现货出租、服务、训练）、集团瓶颈面板（各约束的需求、供给、利用率，从紧到松）。
 
 import { Card } from '../components/Basics';
+import { CHIP_INVENTORY_MAX_DAYS } from '../../data/balance';
 import {
   previewChipOrder, previewComputeAlloc, previewSatDesign, selectBuildTab, type BuildTabView, type SatDesignView,
 } from '../../sim/selectors';
@@ -130,8 +131,13 @@ function ChipsCard({ v }: { v: BuildTabView }) {
     <Card title="芯片" subtitle={`外购单价 ${formatUsd(c.priceUsdPerW)}/W；超出配额最多再拿 ${formatPct(c.overQuotaMaxShare)}，单价 × ${c.overQuotaPremium}。`} level={3}>
       <ValueList label="芯片概况">
         <ValueRow label="库存" text={formatPower(c.inventoryW)} detail={`地面能领 ${formatPower(c.availableW.ground)} · 在轨能领 ${formatPower(c.availableW.orbital)}`} />
-        <ValueRow label="外购配额" text={`${formatPower(c.quotaWPerYear)}/年`} detail={`最多能买 ${formatPower(c.purchaseCapWPerYear)}/年`} />
-        <ValueRow label="Terafab 自产" text={c.terafabBuilt ? `${formatPower(c.terafabOutputWPerYear)}/年` : '未建成'} tone={c.terafabBuilt ? 'good' : 'muted'} />
+        <ValueRow label="外购配额" text={`${formatPower(c.quotaWPerYear)}/年`}
+          detail={`最多能买 ${formatPower(c.purchaseCapWPerYear)}/年${c.purchasePaused ? ' · 库存满，外购暂停' : ''}`} />
+        <ValueRow label="Terafab 自产"
+          text={!c.terafabBuilt ? '未建成' : `${formatPower(c.terafabRunWPerYear)}/年`}
+          detail={c.terafabBuilt && c.terafabRunWPerYear < c.terafabOutputWPerYear
+            ? `按需减产：库存已够 ${CHIP_INVENTORY_MAX_DAYS} 天的到货量，只补领走的部分（产能 ${formatPower(c.terafabOutputWPerYear)}/年）` : undefined}
+          tone={!c.terafabBuilt ? 'muted' : c.terafabRunWPerYear < c.terafabOutputWPerYear ? 'default' : 'good'} />
         <ValueRow label="能效" text={`${formatFlops(c.flopsPerJ)}/W`} detail="随世界的芯片进步提高" />
       </ValueList>
       <DraftSlider label="外购年订单" value={c.orderWPerYear} min={0} max={orderMax} step={CHIP_ORDER_STEP_W}
@@ -139,7 +145,7 @@ function ChipsCard({ v }: { v: BuildTabView }) {
         toAction={(w) => order(w, c.split.orbital)}
         preview={(w) => {
           const pv = previewChipOrder(s, w);
-          return <p class="fineprint">能到 {formatPower(pv.deliverableWPerYear)}/年{pv.overQuotaWPerYear > 0 ? `（其中 ${formatPower(pv.overQuotaWPerYear)} 超配额加价）` : ''}，每年约 {formatUsd(pv.costPerYear)}，走「芯片」投资线；库存满了暂停到货。</p>;
+          return <p class="fineprint">能到 {formatPower(pv.deliverableWPerYear)}/年{pv.overQuotaWPerYear > 0 ? `（其中 ${formatPower(pv.overQuotaWPerYear)} 超配额加价）` : ''}，每年约 {formatUsd(pv.costPerYear)}，走「芯片」投资线；库存满了先停外购，Terafab 按需减产。</p>;
         }} />
       <DraftSlider label="新芯片的份额：在轨" value={c.split.orbital} min={0} max={1} step={0.05}
         format={(x) => `在轨 ${formatPct(x)} · 地面 ${formatPct(1 - x)}`}

@@ -14,7 +14,8 @@
 //  3. 卫星：质量配比调到三项（发电、散热、芯片）正好配平的最优点（单星约束）；年产目标跟到产线能力。
 //  4. 项目：复飞、加注在钱不紧时开加急档（关键路径）；卫星产线按“门槛还差多少颗 ÷ 计划期”扩产；
 //     发射台按“产线年产量需要多少次飞行”加；地面机房在钱、电、芯片都不卡时扩（自建电源）；芯片卡住时立 Terafab。
-//  5. 芯片：订单 = 配额（芯片卡、钱不紧时加到超配额上限）；地面与在轨的份额按各自的需求分；电力卡住时地面不再要芯片。
+//  5. 芯片：订单 = 配额（芯片卡、钱不紧时加到超配额上限；阶段二起按净需求 = 需求 − Terafab 产出，见 chipOrders）；地面与在轨的份额
+//     按各自的需求分；电力卡住时地面不再要芯片。
 //  6. 资金：份额按各线需求重设；现金少而钱紧时先发债、借不到再增发。董事会的松紧档见 answerFor。
 //  钱富余（资金利用率 < POLICY_CASH_RICH_UTIL 且现金超过 POLICY_CASH_RICH_DAYS 天的日预算）时，把钱花在关键路径上：
 //  产线计划期缩到 POLICY_SAT_PLAN_YEARS_RICH，机房和发射台各多开 POLICY_RICH_EXTRA_CONCURRENT 个并行项目。
@@ -1156,17 +1157,23 @@ function chipOrders(v: View, out: Action[]): void {
   if (!tight(v, 'power')) for (const p of v.active) if (p.template === 'groundDataCenter') groundNeed += p.size;
   if (s.phase.current >= 2) groundNeed += optimusChipNeedWPerYear(s, optimusTargetPerYear());
   const total = orbitNeed + groundNeed;
-  // 阶段二起订单按需求下：钱不紧时 = 需求 − Terafab 的产出，夹在配额与外购上限之间（阶段一的“芯片卡住才加到上限”是二选一：
-  // 外购上限比需求高时，压力读数显示不卡，订单就停在配额，产线按上限规划却拿不到芯片）
+  // 阶段二起订单按净需求下：净需求 = max(0, 需求 − Terafab 的产出)；钱紧时不超过配额，钱不紧时不超过外购上限（阶段一的“芯片卡住
+  // 才加到上限”是二选一：外购上限比需求高时，压力读数显示不卡，订单就停在配额，产线按上限规划却拿不到芯片）。
+  // 不以配额为下限（M4 修复 G1，R-31）：配额每年 ×1.35，阶段三出口需求约 7 GW/年时还按上百 GW/年订，芯片躺在库存里。
   if (s.phase.current >= 2) {
-    order = v.cashTight ? c.quotaWPerYear : Math.min(purchaseCapacityWPerYear(c), Math.max(c.quotaWPerYear, total - terafabOutputWPerYear(c)));
+    const net = Math.max(0, total - terafabOutputWPerYear(c));
+    order = v.cashTight ? Math.min(c.quotaWPerYear, net) : Math.min(purchaseCapacityWPerYear(c), net);
   }
   let orbital = total > 0 ? orbitNeed / total : c.split.orbital;
   if (orbitNeed > 0 && orbital < SAT_MIN_SHARE) orbital = SAT_MIN_SHARE;
   orbital = Math.round(orbital * 20) / 20; // 按 5% 取整，界面上的滑杆也是这个粒度
   // 阶段二起地面有需求时至少留 SAT_MIN_SHARE：份额为 0 的一方领不到公共库存（chips.takeChips），Optimus 会停产（C 包交接）
   if (s.phase.current >= 2 && groundNeed > 0 && orbital > 1 - SAT_MIN_SHARE) orbital = 1 - SAT_MIN_SHARE;
-  const changeSplit = Math.abs(orbital - c.split.orbital) > POLICY_SPLIT_HYSTERESIS || (orbitNeed > 0 && c.split.orbital === 0);
+  // 份额为 0 的一方有需求时不等滞回（M4 修复 G1）：阶段一结束时地面机位都装满了，地面份额可以是 0；阶段二起 Optimus 要地面芯片，
+  // 按需求算出的在轨份额压到 0.95，与 1 只差 0.05，小于 POLICY_SPLIT_HYSTERESIS，不改的话地面一瓦也领不到（修复时的一个变体里
+  // 抽样线种子 6 因此缺了 14 天芯片）。地面这半只在阶段二起生效，阶段一逐位不变。
+  const changeSplit = Math.abs(orbital - c.split.orbital) > POLICY_SPLIT_HYSTERESIS || (orbitNeed > 0 && c.split.orbital === 0)
+    || (s.phase.current >= 2 && groundNeed > 0 && c.split.ground === 0);
   const changeOrder = Math.abs(order - c.orderWPerYear) > POLICY_ORDER_HYSTERESIS * Math.max(order, c.orderWPerYear);
   if (changeSplit || changeOrder) {
     const sp = changeSplit ? { ground: 1 - orbital, orbital } : { ...c.split };
@@ -1180,7 +1187,8 @@ function chipOrders(v: View, out: Action[]): void {
  * 三项的边际价值，美元/(FLOP/s)/年（都是公开读数，compute.ts）：
  *   v_lease = 现货价（spotUsdPerFlopsYear），现货市场吃不下（rent.spotCapW）的部分为 0；
  *   v_serve = 服务每 FLOP/s 的年收入（serveUsdPerFlopsYear），需求吃满（serve.marketCapPerYear）以后的部分为 0；
- *   v_train = 训练的影子价（trainShadowUsdPerFlopsYear：TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × 芯片折算 × (1 + 落后前沿的量级)）；
+ *   v_train = 训练的影子价（trainShadowUsdPerFlopsYear：TRAIN_SHADOW_PRICE_USD_PER_FLOPS_YEAR × 芯片折算；M4 修复 G1 去掉了
+ *   × (1 + 落后前沿的量级)，见该函数）；
  *   回传带宽封顶（compute.sellableW）以外的部分，出租与服务的价值为 0。
  * 训练的价值随投入递减：Grok 的能力随训练算力的对数涨（research.grokGFromInputs），训练拿 T 瓦时每瓦的边际价值 = v_train × 可分配 / T。
  * 所以按价值从高到低填出租与服务：一项只填到它的价值仍高于训练的边际价值为止（累计卖出 ≤ 可分配 × (1 − v_train / v)），同时不超过

@@ -8,7 +8,9 @@
 // - 外购：配额 quota(day) = 起点配额 × CHIP_QUOTA_GROWTH_PER_YEAR^(day/364)，起点配额 = START 的 1.7 GW − 一年前 0.6 GW。
 //   订单 order ≤ 配额的部分按 priceUsdPerW 买；超出配额的部分最多再拿配额的 CHIP_OVER_QUOTA_MAX_SHARE，单价乘
 //   CHIP_OVER_QUOTA_PREMIUM。每天想要的到货 = 年量 / 364，付款 trySpend(spacex, …, 'chips')，钱不够按比例少到货。
-//   库存超过 CHIP_INVENTORY_MAX_DAYS 天的到货量（订单 + 自产）时暂停到货（不付钱）。
+//   库存超过 CHIP_INVENTORY_MAX_DAYS 天的到货量（订单 + 自产）时暂停到货（不付钱）。M4 修复 G1（R-31）改成先停外购：库存够这么多天的
+//   外购到货量就停外购（chipPurchasePaused）；Terafab 不再全有全无，只产到“够这么多天的全部到货量（外购 + 自产）”那条线为止，
+//   当天产出 = min(产能 / 364, max(0, 线 − 库存))，按需减产、跟着领用走（terafabRunWPerYear）。
 // - 单价：外购每瓦单价保持起点值（chipPriceStartUsdPerW）；每瓦算力随世界层变好，所以每 FLOP 的价格在下降。
 // - 能效：flopsPerJ = START H100 能效 × 10^(world.state.eff)，与世界层同一条曲线。新到货按当天的 flopsPerJ 计，
 //   库存能效按瓦数加权平均（inventoryFlopsPerJ）。
@@ -23,7 +25,8 @@
 //   不再另记成本；计入关联交易额度）。合并后两家共用一个池子：集团只付一次全部生产成本（Tesla 那份 + SpaceX 那份），
 //   不再有买断款，也不记关联供货。
 //   两家里任一家钱不够，按较小的那个比例少产（先用 spendable 算好比例再花，保证不会一家付了钱另一家没付）。
-// - 分配：split 是新到芯片（外购和自产）在地面与在轨之间的优先份额。见 takeChips 的说明。
+// - 分配：split 是新到芯片（外购和自产）在地面与在轨之间的优先份额。见 takeChips 的说明。M4 修复 G1：两项预留合计另以库存线的
+//   CHIP_RESERVE_MAX_LINE_SHARE 为上限（订单远低于配额时，按到货能力算的预留会比整条库存线还高，库存全压在在轨名下）。
 // - 压力 pressure（W/年）：demand = 地面机房（已建与在建）空着的机位 ÷ CHIP_DEMAND_HORIZON_YEARS − 库存折算
 //   + 卫星产线想要的芯片（单星芯片功率 × min(年产目标, 产线能力)）；supply = 到货能力（配额 × (1 + 超配额份额) + Terafab 当前产能）。
 //
@@ -50,7 +53,7 @@
 
 import {
   CHIP_DEMAND_HORIZON_YEARS, CHIP_INVENTORY_MAX_DAYS, CHIP_OVER_QUOTA_MAX_SHARE, CHIP_OVER_QUOTA_PREMIUM, CHIP_QUOTA_GROWTH_PER_YEAR,
-  CHIP_RESERVE_HOLD_DAYS, CHIP_SPACE_GRADE_PREMIUM, CHIP_SPACE_GRADE_SHARE_MAX, CHIP_SPLIT_START, CHIP_W_PER_WAFER, DAYS_PER_YEAR,
+  CHIP_RESERVE_HOLD_DAYS, CHIP_RESERVE_MAX_LINE_SHARE, CHIP_SPACE_GRADE_PREMIUM, CHIP_SPACE_GRADE_SHARE_MAX, CHIP_SPLIT_START, CHIP_W_PER_WAFER, DAYS_PER_YEAR,
   SAT_BUS_MASS_SHARE_BY_CLASS, TERAFAB_MODULE_COST_USD_PER_WAFER_MONTH, TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR, TERAFAB_RAMP_DAYS,
   TERAFAB_TESLA_SHARE, TERAFAB_UNIT_COST_SHARE, TERAFAB_YIELD_BOOST_COST_SHARE, TERAFAB_YIELD_BOOST_SPEEDUP, TERAFAB_YIELD_DECISION_AT,
   TERAFAB_YIELD_START,
@@ -200,6 +203,47 @@ export function terafabOutputWPerYear(c: ChipsState): number {
   return extra > 0 ? base + extra : base;
 }
 
+/** 外购每年想要的到货，W/年 = 配额内的订单 + 超配额部分（不超过配额 × CHIP_OVER_QUOTA_MAX_SHARE）。与 stepChips 同式。 */
+export function purchaseArrivalWPerYear(c: ChipsState): number {
+  const order = c.orderWPerYear > 0 ? c.orderWPerYear : 0;
+  const inQ = order < c.quotaWPerYear ? order : c.quotaWPerYear;
+  const overCap = c.quotaWPerYear * CHIP_OVER_QUOTA_MAX_SHARE;
+  const overRaw = order - inQ;
+  return inQ + (overRaw < overCap ? overRaw : overCap);
+}
+
+/** 库存是否已够 CHIP_INVENTORY_MAX_DAYS 天的到货量（perYear，W/年）。 */
+function inventoryCovers(c: ChipsState, perYear: number): boolean {
+  return c.inventoryW > 0 && c.inventoryW >= (perYear / DAYS_PER_YEAR) * CHIP_INVENTORY_MAX_DAYS;
+}
+
+/**
+ * （M4 修复 G1）Terafab 当天产出，W：只产到“库存够 CHIP_INVENTORY_MAX_DAYS 天的全部到货量”那条线为止
+ * = min(产能 / 364, max(0, 线 − 库存))，线 = (外购到货 purchasePerYear + Terafab 产能 tfPerYear) / 364 × 天数。stepChips 与界面同式。
+ * 库存离线还差一天以上的产出时就是满产（与修前逐位相同）。
+ */
+function terafabDayW(c: ChipsState, purchasePerYear: number, tfPerYear: number): number {
+  const full = tfPerYear / DAYS_PER_YEAR;
+  const room = ((purchasePerYear + tfPerYear) / DAYS_PER_YEAR) * CHIP_INVENTORY_MAX_DAYS - c.inventoryW;
+  return room >= full ? full : room > 0 ? room : 0;
+}
+
+/** （M4 修复 G1，R-31）库存满、外购暂停：有外购订单，且库存够 CHIP_INVENTORY_MAX_DAYS 天的外购到货量（与 stepChips 同一条线；界面读）。 */
+export function chipPurchasePaused(c: ChipsState): boolean {
+  const p = purchaseArrivalWPerYear(c);
+  return p > 0 && inventoryCovers(c, p);
+}
+
+/** （M4 修复 G1）按现在的库存，Terafab 每天的产出折成 W/年（与下一次 stepChips 同式；按需减产时低于产能 terafabOutputWPerYear；界面读）。 */
+export function terafabRunWPerYear(c: ChipsState): number {
+  return terafabDayW(c, purchaseArrivalWPerYear(c), terafabOutputWPerYear(c)) * DAYS_PER_YEAR;
+}
+
+/** （M4 修复 G1）Terafab 有产能，但库存已到线上，一瓦也不产（只在没人领芯片时出现）。 */
+export function terafabPaused(c: ChipsState): boolean {
+  return terafabOutputWPerYear(c) > 0 && terafabRunWPerYear(c) === 0;
+}
+
 /** 第 0 号模块 = 一期的镜像。 */
 function phaseOneModule(c: ChipsState): TerafabModule | null {
   const m = c.modules.length > 0 ? c.modules[0] : null;
@@ -225,7 +269,9 @@ export function availableChipsW(c: ChipsState, dest: 'ground' | 'orbital'): numb
  * 领芯片：最多拿 w 瓦，返回实际拿到的瓦数，并记入 cumInstalledW。
  *
  * 【预留规则】每天新到的芯片按 split 记进两个目的地的预留（reserved.ground / reserved.orbital），每个目的地的预留最多
- * 压 CHIP_RESERVE_HOLD_DAYS 天的到货能力 × 它的份额，超出的部分转成公共库存（stepChips 每天到货后结算）。
+ * 压 hold × 它的份额，超出的部分转成公共库存（stepChips 每天到货后结算）。hold 取两者的小值：CHIP_RESERVE_HOLD_DAYS 天的到货能力
+ * （配额 × 1.5 + Terafab 产能），和库存线（CHIP_INVENTORY_MAX_DAYS 天的计划到货量：按订单的外购 + Terafab 产能）× CHIP_RESERVE_MAX_LINE_SHARE
+ * （M4 修复 G1 加的第二项；阶段一订单不低于配额，一直是第一项更小，与修前逐位相同）。
  * 领芯片时先扣自己的预留，不够再从公共库存拿；份额为 0 的目的地不能拿公共库存，只能拿自己剩下的预留
  * （改 split 时预留清零，所以份额为 0 的目的地一瓦也领不到）。另一个目的地的预留永远拿不到，所以
  * 份额各半时，先领的一方（tick 里地面排在在轨前面）再贪心也饿不死后领的一方。
@@ -395,51 +441,62 @@ export function stepChips(s: GameState): void {
   }
   stepModules(s);
 
-  const supplyPerYear = purchaseCapacityWPerYear(c) + terafabOutputWPerYear(c);
+  const supplyPerYear = purchaseCapacityWPerYear(c) + terafabOutputWPerYear(c); // 到货能力：压力读数与预留上限的第一项
   const order = c.orderWPerYear > 0 ? c.orderWPerYear : 0;
   const inQ = order < c.quotaWPerYear ? order : c.quotaWPerYear;
   const overCap = c.quotaWPerYear * CHIP_OVER_QUOTA_MAX_SHARE;
   const overRaw = order - inQ;
   const over = overRaw < overCap ? overRaw : overCap;
-  // 库存超过 CHIP_INVENTORY_MAX_DAYS 天的到货量（订单 + 自产）就暂停到货。
-  const full = c.inventoryW > 0 && c.inventoryW >= ((inQ + over + terafabOutputWPerYear(c)) / DAYS_PER_YEAR) * CHIP_INVENTORY_MAX_DAYS;
+  const buyPerYear = inQ + over;
+  const tfPerYear = terafabOutputWPerYear(c);
+  // 库存满（M4 修复 G1，R-31：先停要花钱买的）：库存够 CHIP_INVENTORY_MAX_DAYS 天的外购到货量就停外购（全有全无，与修前同）。
+  // Terafab 只产到“够这么多天的全部到货量（外购 + 自产）”那条线为止：当天产出 = min(产能 / 364, max(0, 线 − 库存))，按需减产、
+  // 跟着领用走。修复 G1 第一版是到线就整天停、离线就满产，库存在线附近时 Terafab 隔天开停，停的那天没有新到货，
+  // 地面一瓦也领不到，Optimus 一天跌回开局产量。两者都按今天到货之前的库存判断（与修前同一个时点）。
+  const buyFull = inventoryCovers(c, buyPerYear);
+  const tfDayW = terafabDayW(c, buyPerYear, tfPerYear);
 
-  if (!full) {
-    // ---- 外购到货
+  // ---- 外购到货
+  if (!buyFull) {
     const wantW = (inQ + over) / DAYS_PER_YEAR;
     if (wantW > 0) {
       const cost = ((inQ + over * CHIP_OVER_QUOTA_PREMIUM) * c.priceUsdPerW) / DAYS_PER_YEAR;
       const paid = trySpend(s, 'spacex', cost, 'chips');
       addToInventory(c, (wantW * paid) / cost, c.flopsPerJ);
     }
+  }
 
-    // ---- Terafab 产出（不占配额）
-    const outW = terafabOutputWPerYear(c) / DAYS_PER_YEAR;
-    if (outW > 0) {
-      // 空间级（M4-B）：科技解锁后，产出里 min(份额上限, 在轨份额) 是空间级，那部分成本 ×溢价；没解锁时 spaceShare = 0，式子与 M3 逐位相同。
-      const spaceShare = techUnlocked(s, 'spaceGradeChips') ? (c.split.orbital < CHIP_SPACE_GRADE_SHARE_MAX ? c.split.orbital : CHIP_SPACE_GRADE_SHARE_MAX) : 0;
-      const cost = spaceShare > 0 ? outW * tf.unitCostUsdPerW * (1 + spaceShare * (CHIP_SPACE_GRADE_PREMIUM - 1)) : outW * tf.unitCostUsdPerW;
-      const tShare = TERAFAB_TESLA_SHARE;
-      // SpaceX：自己那份生产成本 + 按成本价买下 Tesla 那份产出 = 全部成本；Tesla：自己那份生产成本（买断款再记回收入）。
-      // 合并后同一个池子：只付一次全部成本（needT + needX = cost）。
-      const needT = cost * tShare, needX = s.finance.merged ? cost - needT : cost;
-      const sx = spendable(s, 'spacex', 'chips'), st = spendable(s, 'tesla', 'chips');
-      let f = 1;
-      if (needX > 0 && sx < needX) f = sx / needX;
-      if (needT > 0 && st < needT && st / needT < f) f = st / needT;
-      if (f > 0) {
-        const paidT = trySpend(s, 'tesla', needT * f, 'chips');
-        const paidX = trySpend(s, 'spacex', needX * f, 'chips');
-        if (!s.finance.merged) creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
-        const fx = needX > 0 ? paidX / needX : 0;
-        const gotW = outW * (fx < f ? fx : f);
-        addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare);
-      }
+  // ---- Terafab 产出（不占配额；只产到库存线，见上）
+  const outW = tfDayW;
+  if (outW > 0) {
+    // 空间级（M4-B）：科技解锁后，产出里 min(份额上限, 在轨份额) 是空间级，那部分成本 ×溢价；没解锁时 spaceShare = 0，式子与 M3 逐位相同。
+    const spaceShare = techUnlocked(s, 'spaceGradeChips') ? (c.split.orbital < CHIP_SPACE_GRADE_SHARE_MAX ? c.split.orbital : CHIP_SPACE_GRADE_SHARE_MAX) : 0;
+    const cost = spaceShare > 0 ? outW * tf.unitCostUsdPerW * (1 + spaceShare * (CHIP_SPACE_GRADE_PREMIUM - 1)) : outW * tf.unitCostUsdPerW;
+    const tShare = TERAFAB_TESLA_SHARE;
+    // SpaceX：自己那份生产成本 + 按成本价买下 Tesla 那份产出 = 全部成本；Tesla：自己那份生产成本（买断款再记回收入）。
+    // 合并后同一个池子：只付一次全部成本（needT + needX = cost）。
+    const needT = cost * tShare, needX = s.finance.merged ? cost - needT : cost;
+    const sx = spendable(s, 'spacex', 'chips'), st = spendable(s, 'tesla', 'chips');
+    let f = 1;
+    if (needX > 0 && sx < needX) f = sx / needX;
+    if (needT > 0 && st < needT && st / needT < f) f = st / needT;
+    if (f > 0) {
+      const paidT = trySpend(s, 'tesla', needT * f, 'chips');
+      const paidX = trySpend(s, 'spacex', needX * f, 'chips');
+      if (!s.finance.merged) creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
+      const fx = needX > 0 ? paidX / needX : 0;
+      const gotW = outW * (fx < f ? fx : f);
+      addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare);
     }
   }
 
-  // ---- 预留结算：每个目的地最多压 CHIP_RESERVE_HOLD_DAYS 天的到货能力 × 份额，超出的转成公共库存。
-  const hold = (supplyPerYear / DAYS_PER_YEAR) * CHIP_RESERVE_HOLD_DAYS;
+  // ---- 预留结算：每个目的地最多压 hold × 份额，超出的转成公共库存。hold = min(CHIP_RESERVE_HOLD_DAYS 天的到货能力,
+  // 库存线 × CHIP_RESERVE_MAX_LINE_SHARE)。第二项是 M4 修复 G1 加的：阶段二起订单按净需求下、可以是 0，到货能力（配额 × 1.5，
+  // 阶段三上百 GW/年）却照样涨，在轨的预留上限比整条库存线还高，库存全记在在轨名下；库存到了线上（外购停、Terafab 按需减产），
+  // 地面只能领新到货的 5%，Optimus 一天跌回开局产量。现在库存到线时至少一半是公共库存。阶段一订单不低于配额，第一项一直更小。
+  const holdCap = (supplyPerYear / DAYS_PER_YEAR) * CHIP_RESERVE_HOLD_DAYS;
+  const holdLine = ((buyPerYear + tfPerYear) / DAYS_PER_YEAR) * CHIP_INVENTORY_MAX_DAYS * CHIP_RESERVE_MAX_LINE_SHARE;
+  const hold = holdCap < holdLine ? holdCap : holdLine;
   const capG = hold * c.split.ground, capO = hold * c.split.orbital;
   if (c.reserved.ground > capG) c.reserved.ground = capG;
   if (c.reserved.orbital > capO) c.reserved.orbital = capO;
