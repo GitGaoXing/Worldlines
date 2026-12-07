@@ -1,7 +1,8 @@
 // research.ts — 玩家 Grok 相对前沿的位置（M2）。科技树在 tech.ts（M3），研究线的钱仍由本模块统一花。
 //
 // 【所有权】切片 state.grok。读：compute.metrics.trainFlops、world.reading.softwareOOM（扩散的目标）、markets.snapshot（前沿读数；
-// m_full 的上限也按快照里的前沿 G 算）、events.announced（研发自动化公开了没有）、world.steps（日历上的周数）、
+// m_full 的上限也按快照里的前沿 G 算；研发自动化公开那天的快照 G 记成锚点 grok.arAnchorG）、events.announced（研发自动化公开了没有）、
+// world.steps（日历上的周数）、
 // oversight（只读：“自动研究”的自主程度与限速，见下面的 m_eff）、events.regulatorySlowdownFactor（监管减速）。
 // 不读 world.params：玩家研究用的参数是公开参数 publicResearchParams()（见下面的【信息边界】）。随机流：'grokBonus'（再训一轮的额外收获）。
 //
@@ -33,7 +34,8 @@
 //     所以 ln S_p^abs 不会超过 S_max ln10；扩散同样用精确的松弛 lag · (1 − e^(−λ dt))。
 //     m_full = playerResearchMultiplier(s, G_p)：世界层同一条式子 world.researchLaborMultiplier(公开参数, G', lnL_h 的公开代理)
 //     （研究自动化之前是 1 / (1 − a_R)，之后受 Amdahl 上限和 AI 研究员供给限制），按玩家自己的 G_p 取值：研发自动化在日志里公开之前
-//     G' = min(G_p, 公开的 G_AR)（不越过研发自动化那一点，m_full ≤ AMDAHL_AT_AR），公开之后 G' = G_p。不在前沿时（isFrontier 为假）
+//     G' = min(G_p, 公开的 G_AR)（不越过研发自动化那一点，m_full ≤ AMDAHL_AT_AR），公开之后 G' = G_p、G_AR 换成锚点 grok.arAnchorG
+//     （公开那天季度快照的前沿 G），并且不低于公开之前那套的值（见【信息边界】）。不在前沿时（isFrontier 为假）
 //     再不超过同一条式子在季度快照的前沿能力 markets.snapshot.G 上的值（同样的公开参数、代理与夹取）——即 AI 给玩家的助力不超过
 //     前沿当前的（公开估计）；不在前沿时 G_p ≤ 快照里前沿自己的 G ≤ 快照 G，所以它只兜住换季、发布当天的几天错位（抽样线 20 个
 //     种子 12 万多天里咬住 2 天），在前沿时前沿就是自己，不封顶。这是 Grok 能给的全部助力（监督面板叫它“研发放大倍数”）。
@@ -60,20 +62,28 @@
 //   动力学；J 复核 2.3 的逐日通道，留给 M5）。
 //   （修复包 G5，调度方 R-33）玩家自己的研究只用公开量：研究速度（tech.techResearchSpeed）、m_full、m_eff、自动研究的负荷与占格、
 //   默认策略读到的放大倍数，以及 Grok 自己的软件研究，都由 publicResearchParams()（先验中位那条线：α_L、α_X、a_R0、ν、G_AR、ρ_hist、
-//   r、S_max）、lnL_h 的公开代理 publicLnLh（参考线、没有寒冬时的闭式，只随日历走）和季度市场快照算，不读 world.params、
-//   world.state、world.reading.researchSpeedup。所以研发自动化公开之前，玩家自家研发的 AI 助力与世界线无关（开局完全相同），
-//   研究速度、支出预览、节点完成日期和 Grok 的研究进度倒不出这条世界线的参数。参考线上公开参数就是这条线的参数（lnL_h 的闭式与
-//   世界层逐周累加只差 1e-14 量级），自动玩家在参考线上的结果与改之前相同。
+//   r、S_max）、lnL_h 的公开代理 publicLnLh（参考线、没有寒冬时的闭式，只随日历走）、季度市场快照和研发自动化的锚点算，不读
+//   world.params、world.state、world.reading.researchSpeedup。所以研发自动化公开之前，玩家自家研发的 AI 助力与世界线无关（开局完全
+//   相同），研究速度、支出预览、节点完成日期和 Grok 的研究进度倒不出这条世界线的参数。
+//   G_AR 的口径（修复包 G5b，调度方批准）：研发自动化在日志里公开之前取先验中位（并且夹在那一点，见上面 m_full）；公开那天
+//   （events.checkWorldMilestones 第一次登记 'ms:AR'，tick 第 1 步）由 recordResearchAutomationAnchor 把当时的季度快照前沿 G
+//   （markets.snapshot.G，玩家看得到的公开读数；不低于世界层门槛的下限 G_THRESHOLD_FLOOR）记进 grok.arAnchorG，以后不再改，
+//   公开之后玩家这一侧的 G_AR 就用它：前沿到了哪儿才公开，是公开信息，用它做锚点不泄露，也免得高 G_AR 的世界线一公开，越过中位的
+//   玩家就按“早过了研发自动化”拿到上万倍的助力。旧存档（字段加上之前存的）研发自动化已经公开、没有这个字段时，G_AR 仍取先验中位
+//   （补记不了：公开那天的快照已经换掉）；公开之前存的旧档照常在公开那天记。可选字段，存档版本不变。上限用同一套 G_AR。
+//   公开之后的下限（调度方定）：m_L 不低于公开之前那套（公开参数、G 夹在中位 G_AR）的值，每次现算、不存档，加在
+//   publicResearchLaborMultiplier 里，研究速度、m_full、快照上限、默认策略读的放大倍数都走它。否则锚点高于中位的世界线上，公开前
+//   越过中位、夹在 m_AR 的玩家一公开就掉速（抽样线种子 3：333 → 102），玩家只会当成 bug；两套都只用公开量，取大者不泄露。
+//   锚点 ≥ 中位时 G 到了锚点两套相等，再往上锚点那套接手；参考线锚点都低于中位，下限不咬住。
 //   上限不用信号面板的“实验室研发提速”读数：读数带噪声（对数标准差约 0.16，换成 m_L 还要乘 1/α_L），本身又随世界线走，抽样线上
-//   35% 的日子会咬住，玩家的研究反而跟着读数和世界线变。G_AR 在研发自动化公开前后都取先验中位：设计要的“公开后取公开那天季度快照里
-//   的前沿 G”得把那个数存进存档（下个季度快照就换了，公开日也不存档），修复包不改存档形状，交调度方定。
+//   35% 的日子会咬住，玩家的研究反而跟着读数和世界线变。
 
 import {
   AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DIFFUSION_LAMBDA, GROK_EXTRA_TRAIN_BONUS_OOM, GROK_EXTRA_TRAIN_DAYS, GROK_GAP_SOFTWARE_SHARE,
   GROK_RESEARCH_USD_PER_YEAR_START, GROK_TRAIN_SMOOTH_DAYS, PRICE_FACTOR_PER_OOM_BEHIND,
 } from '../data/balance';
 import {
-  AMDAHL_AT_AR, DT as WORLD_DT, LH_GROWTH0, LH_GROWTH_HALFLIFE, LN10, MEDIAN, sampleParams, type WorldParams,
+  AMDAHL_AT_AR, DT as WORLD_DT, G_THRESHOLD_FLOOR, LH_GROWTH0, LH_GROWTH_HALFLIFE, LN10, MEDIAN, sampleParams, type WorldParams,
 } from '../data/priors';
 import { START } from '../data/start2027';
 import { formatGameDate } from './calendar';
@@ -114,6 +124,11 @@ export interface GrokState {
   releaseDueDay: number | null;
   /** 【隐藏到发布】再训一轮的额外软件效率，OOM。 */
   releaseBonusOOM: number;
+  /**
+   * （修复包 G5b）研发自动化在日志里公开那天的季度快照前沿 G（OOM，不低于 G_THRESHOLD_FLOOR）：公开之后玩家这一侧的 G_AR。
+   * 公开之前没有这个字段；旧存档（G5b 之前存的）研发自动化已经公开时也没有，那时 G_AR 按先验中位。见文件头【信息边界】。
+   */
+  arAnchorG?: number;
 }
 
 /** 开局差距里软件部分、算力部分，OOM（正数）。 */
@@ -193,6 +208,7 @@ let PUBLIC_PARAMS: WorldParams | null = null;
 /**
  * 玩家这一侧研究用的公开参数（R-33）：先验中位那条世界线（与 createInitialState 的 'reference'、markets 的校准、policy 的参考轨迹
  * 同一组中位参数；G_AR、ρ_hist、r 由中位推出）。研究只用其中的 aR0、G_AR、nu、aL、aX、rhoHist、r、Smax，都是公开常数。
+ * 其中 G_AR 只管研发自动化公开之前；公开之后换成锚点 grok.arAnchorG（researchAutomationParams，见文件头【信息边界】）。
  */
 export function publicResearchParams(): Readonly<WorldParams> {
   if (PUBLIC_PARAMS === null) PUBLIC_PARAMS = sampleParams(createRng(1), MEDIAN as Partial<WorldParams>);
@@ -211,14 +227,48 @@ export function publicLnLh(s: GameState): number {
   return (LH_GROWTH0 * WORLD_DT * (1 - Math.pow(LH_WEEKLY_DECAY, s.world.steps))) / (1 - LH_WEEKLY_DECAY);
 }
 
+let ANCHORED_PARAMS: WorldParams | null = null;
+
 /**
- * 公开模型里能力 G 对应的 m_L：world.researchLaborMultiplier(公开参数, G', publicLnLh(s))，研发自动化在日志里公开之前
- * G' = min(G, 公开的 G_AR)（m_L ≤ AMDAHL_AT_AR），之后 G' = G。只读 events.announced 与 world.steps。
+ * 研发自动化公开以后玩家这一侧用的参数：公开参数，G_AR 换成锚点 grok.arAnchorG；没有锚点（旧存档）时就是公开参数（G_AR 取中位）。
+ * 换了锚点才重建一次（热路径不分配）。
+ */
+function researchAutomationParams(s: GameState): Readonly<WorldParams> {
+  const p = publicResearchParams(), a = s.grok.arAnchorG;
+  if (a === undefined) return p;
+  if (ANCHORED_PARAMS === null || ANCHORED_PARAMS.G_AR !== a) ANCHORED_PARAMS = { ...p, G_AR: a };
+  return ANCHORED_PARAMS;
+}
+
+/**
+ * 研发自动化在日志里公开那天记锚点（events.checkWorldMilestones 第一次登记 'ms:AR' 时调用，tick 第 1 步；只写 grok.arAnchorG）：
+ * 当时的季度快照前沿 G，不低于 G_THRESHOLD_FLOOR（世界层门槛的同一个下限，G_AR 要做除数）。已经记过就不改。
+ */
+export function recordResearchAutomationAnchor(s: GameState): void {
+  if (s.grok.arAnchorG !== undefined) return;
+  const G = s.markets.snapshot.G;
+  s.grok.arAnchorG = G > G_THRESHOLD_FLOOR ? G : G_THRESHOLD_FLOOR;
+}
+
+/**
+ * 公开模型里能力 G 对应的 m_L，world.researchLaborMultiplier(参数, G', publicLnLh(s))：
+ * - 研发自动化在日志里公开之前：m_pre = 公开参数、G' = min(G, 公开的 G_AR)（m_L ≤ AMDAHL_AT_AR）。
+ * - 公开之后：max(m_anchor, m_pre)，m_anchor = G' = G、G_AR 用锚点（researchAutomationParams）。下限 m_pre 免得公开当天掉速
+ *   （文件头【信息边界】）。连续、单调：m_anchor 与 m_pre 都是世界层同一条式子，对 G 单调不减、连续（式子本身在 G_AR 处有
+ *   1/(1 − 0.997) ≈ 333.3 → AMDAHL_AT_AR = 333 的 0.1% 台阶，两边一样），取大者也是。两条式子在各自的门槛上都等于
+ *   min(AMDAHL_AT_AR, max(1 + ν/e^lnL_h, m_L0))（AI 研究员供给不紧时就是 AMDAHL_AT_AR）：锚点 ≥ 中位时，G = 锚点处两者相等，
+ *   G 再往上 m_anchor 接手；G 低于锚点（且 ≥ 0）时玩家拿的就是公开前的值，介于中位与锚点之间就是夹在中位处的那一点。
+ *   锚点 < 中位时，G ≥ 0 处 m_anchor 不小于 m_pre（a_R 随 G / G_AR 走），下限只在 G < 0 的极早公开线上咬住（抽样线种子 1）。
+ *   旧存档没有锚点：G_AR 取中位、G' = G，本来就不低于 m_pre。
+ * 只读 events.announced、grok.arAnchorG 与 world.steps；不分配。
  */
 export function publicResearchLaborMultiplier(s: GameState, G: number): number {
-  const p = publicResearchParams();
-  const g = G < p.G_AR || s.events.announced.includes('ms:AR') ? G : p.G_AR;
-  return researchLaborMultiplier(p, g, publicLnLh(s));
+  const p = publicResearchParams(), lnLh = publicLnLh(s);
+  if (!s.events.announced.includes('ms:AR')) return researchLaborMultiplier(p, G < p.G_AR ? G : p.G_AR, lnLh);
+  if (s.grok.arAnchorG === undefined) return researchLaborMultiplier(p, G, lnLh);
+  const post = researchLaborMultiplier(researchAutomationParams(s), G, lnLh);
+  const pre = researchLaborMultiplier(p, G < p.G_AR ? G : p.G_AR, lnLh);
+  return post > pre ? post : pre;
 }
 
 /**

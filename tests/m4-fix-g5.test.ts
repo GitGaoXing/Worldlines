@@ -6,7 +6,7 @@
 // R-34：世界太空段的 K1、K2 不进游戏日志（推演模式照旧）。
 
 import { describe, expect, it } from 'vitest';
-import { AMDAHL_AT_AR, LN10 } from '../src/data/priors';
+import { AMDAHL_AT_AR, G_THRESHOLD_FLOOR, LN10 } from '../src/data/priors';
 import { TECH_NODES, type TechFlag } from '../src/data/tech';
 import { applyAction } from '../src/sim/actions';
 import { MILESTONE_LABELS } from '../src/sim/events';
@@ -14,7 +14,7 @@ import { autoResearchLoadFactor, autoResearchSlots, pastResearchAutomation, rese
 import { defaultPolicy } from '../src/sim/policy';
 import {
   effectiveResearchMultiplier, grokGFromInputs, playerResearchMultiplier, publicLnLh, publicResearchLaborMultiplier, publicResearchParams,
-  stepResearch,
+  recordResearchAutomationAnchor, stepResearch,
 } from '../src/sim/research';
 import { previewResearchSpend, previewResearchThrottle, selectOversight, selectResearchTab } from '../src/sim/selectors';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
@@ -71,13 +71,17 @@ function sampled(seed = 5): GameState {
   return s;
 }
 
-/** 解锁并委托自动研究，研发自动化在日志里公开，玩家的软件效率加到 G = 公开 G_AR + dG（季度快照的前沿再高半个量级）。 */
+/**
+ * 解锁并委托自动研究，研发自动化在日志里公开（G5b：同时按公开那天的规则记锚点 = 当时的季度快照前沿 G），玩家的软件效率加到
+ * G = 公开 G_AR + dG（季度快照的前沿再高半个量级）。
+ */
 function postAR(s: GameState, dG: number): GameState {
   const t = cloneState(s);
   unlock(t, 'dispatcher', 'autoResearch');
   expect(applyAction(t, { type: 'setDelegation', domain: 'autoResearch', autonomy: 2 }).ok).toBe(true);
   expect(applyAction(t, { type: 'setResearchThrottle', throttle: 0.6 }).ok).toBe(true);
   t.events.announced.push('ms:AR');
+  recordResearchAutomationAnchor(t);
   t.grok.lnSp += (publicResearchParams().G_AR + dG - t.grok.G) * LN10;
   t.grok.G = grokGFromInputs(t.grok, t.grok.trainFlopsSmooth);
   t.markets.snapshot.G = t.grok.G + 0.5;
@@ -85,6 +89,8 @@ function postAR(s: GameState, dG: number): GameState {
 }
 
 describe('R-33：玩家这一侧的研究只读公开量', () => {
+  // G5b：研发自动化公开以后 G_AR 换成锚点 grok.arAnchorG（公开那天的季度快照前沿 G）。锚点是快照里的公开读数、存在玩家这一侧的状态里，
+  // 世界层的真值改了它也不变，所以三种情形的断言照旧；它本身变了，读数跟着变（公开信息，见 m4-fix-g5b.test.ts）。
   it('改掉世界线参数、lnL_h、研发自动化的世界层记录、研究提速真值：研究页、监督页、默认策略的数逐位不变，Grok 的一天研究也逐位不变', () => {
     const base = sampled();
     const cases: [string, GameState][] = [['研发自动化之前', base], ['研发自动化公开以后、委托了自动研究', postAR(base, 1)]];
@@ -101,6 +107,7 @@ describe('R-33：玩家这一侧的研究只读公开量', () => {
       expect(json(b.finance), name).toBe(json(a.finance));
     }
     expect(researchAmplification(cases[1][1])).toBeGreaterThan(AMDAHL_AT_AR);   // 第二种情形确实走到了研发自动化以后的分支
+    expect(cases[1][1].grok.arAnchorG).toBe(Math.max(G_THRESHOLD_FLOOR, base.markets.snapshot.G));   // 而且用的是锚点
   });
 
   it('季度中途连续 30 天每天乱改前沿研究提速的真值（world.reading.researchSpeedup）：除 world.reading 外整个状态与研究页逐位不变', () => {
@@ -134,12 +141,16 @@ describe('R-33：玩家这一侧的研究只读公开量', () => {
     expect(new Set(p.map((x) => x.aL)).size).toBe(4);
   });
 
-  it('参考世界线：公开参数就是这条线的参数，lnL_h 的代理与世界层逐周累加只差舍入，研究倍数与按真值算的相同（三年，每季度）', () => {
+  // G5b：研发自动化公开以后 G_AR 换成锚点（快照读数，不等于这条线的 G_AR），参考线上也只在公开之前与按真值算的相同。
+  it('参考世界线：公开参数就是这条线的参数，lnL_h 的代理与世界层逐周累加只差舍入；研发自动化公开之前研究倍数与按真值算的相同（每季度）', () => {
     const s = createInitialState(3, { worldLine: 'reference' });
     const pub = publicResearchParams(), w = s.world.params;
     for (const k of ['aR0', 'G_AR', 'nu', 'aL', 'aX', 'rhoHist', 'r', 'Smax'] as const) expect(pub[k], k).toBe(w[k]);
+    let quarters = 0;
     for (let q = 0; q < 12; q++) {
       advance(s, 91, { policy: defaultPolicy });
+      if (s.events.announced.includes('ms:AR')) break;
+      quarters++;
       expect(Math.abs(publicLnLh(s) - s.world.state.lnLh)).toBeLessThan(1e-12);
       const G = s.grok.G;
       expect(G).toBeLessThan(w.G_AR);
@@ -147,6 +158,7 @@ describe('R-33：玩家这一侧的研究只读公开量', () => {
       const old = Math.min(researchLaborMultiplier(w, G, s.world.state.lnLh), Math.pow(s.world.reading.researchSpeedup, 1 / w.aL));
       expect(Math.abs(playerResearchMultiplier(s, G) / old - 1)).toBeLessThan(1e-12);
     }
+    expect(quarters).toBeGreaterThanOrEqual(8);   // 参考线 2029 年以后才公开
   });
 
   it('研发自动化在日志里公开之前，玩家越过公开的 G_AR 也夹在那一点（≤ m_AR）；公开之后放开。pastResearchAutomation 只认公开', () => {

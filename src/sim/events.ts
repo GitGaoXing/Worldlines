@@ -54,7 +54,7 @@ import { formatUsdZh, makeBoardDecision, trySpend } from './economy';
 import { adjustCredibility } from './projects';
 import { applyAction } from './actions';
 import { makeLeaseExpiryDecision } from './compute';
-import { makeModelReleaseDecision } from './research';
+import { makeModelReleaseDecision, recordResearchAutomationAnchor } from './research';
 import { uniform } from './random';
 import { daysForMinutes } from './pacing';
 import type { MilestoneKey } from './world';
@@ -422,6 +422,7 @@ function checkWorldMilestones(s: GameState, silent: boolean): void {
     const k = MILESTONE_KEYS[i];
     if (ms[k] === undefined || hasAnnounced(ev, 'ms:', k)) continue;
     ev.announced.push('ms:' + k);
+    if (k === 'AR') recordResearchAutomationAnchor(s);   // 修复包 G5b：公开那天的快照前沿 G 记成玩家这一侧的 G_AR（research.ts【信息边界】）
     if (silent) continue;
     if (k === 'ROB') ev.announced.push('robPending'); // M4-I：月面机器人要等 'robEarly' 或 'robAdopted' 才完全自主（见 checkWorldEvents）
     logEvent(s, 'world', `世界里程碑：${MILESTONE_LABELS[k]}`, 'info');
