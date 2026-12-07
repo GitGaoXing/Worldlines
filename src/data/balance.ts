@@ -1772,8 +1772,9 @@ export const PACE_SCALE_MAX = 4;
 /** 离线推进的上限，基础分钟（Q-13）：按离线开始时的阶段流速（含阶段四以后的 paceScale）折成游戏日。阶段一、二 91 天，阶段三 182 天。 */
 export const OFFLINE_MAX_BASE_MINUTES = 3;
 /**
- * 阶段四以后董事会、模型发布决策的间隔，基础分钟（设计 Q-10 的提案值）。地基只注册、没有读者：模型发布仍按游戏天数（Q-10 改判），
- * 董事会已按 BOARD_INTERVAL_MINUTES 排；阶段四至六的密度由 I5 按决策密度定。
+ * 阶段四以后董事会、“发布决策”的间隔，基础分钟（设计 Q-10；M5 二波 DEN 起有读者，见下面 M5-DEN 一节）。events.ts 按排期当时的阶段流速
+ * 乘 paceScale 折成游戏日。“模型更新”（Grok 能力跟上）仍按 MODEL_RELEASE_INTERVAL_DAYS 排、轨迹不变；不弹决策的更新按默认选项自动处理。
+ * 值由 DEN 按决策密度定标（目标：阶段四至六平均每 1.0–1.5 个基础分钟一个决策），原值 6（地基占位）。
  */
 export const BOARD_INTERVAL_MINUTES_LATE = 6;
 export const MODEL_RELEASE_INTERVAL_MINUTES_LATE = 6;
@@ -1965,8 +1966,12 @@ export const SWARM_STORM_SAFE_DAYS = 5;
 export const SWARM_STORM_SAFE_OUTPUT_LOSS = 1;
 /** 耀斑“硬扛”毁掉的采集面份额（设计 7.5：0.5%）。 */
 export const SWARM_STORM_RIDE_LOSS = 0.005;
-/** 两次耀斑决策之间至少隔几个基础分钟（设计 7.5；按当时阶段的流速 × paceScale 折成天）；不足时按常设应对自动处理、只记日志。I5 按决策密度定。 */
-export const FLARE_MIN_GAP_MINUTES = 3;
+/**
+ * 两次风暴决策之间至少隔几个基础分钟（设计 7.5；按当时阶段的流速 × paceScale 折成天）；不足时按常设应对自动处理、只记日志。
+ * （M5 二波 DEN 续，调度方）阶段 ≥ LATE_DECISION_PHASE 起，地球轨道太阳风暴（orbital.stormHit）与水星耀斑（swarm.stepFlares）
+ * 共用这一个限频：两种风暴合起来算一次。值由 DEN 按决策密度定标（目标：阶段四至六平均每 1.0–1.5 个基础分钟一个决策，原值 3）。
+ */
+export const FLARE_MIN_GAP_MINUTES = 4;
 /** 内侧（1 AU）现造的水星种子，美元/kg（设计 7.1 “内侧工业”，自行决定：与小行星带种子本体同价；I5 定标）。 */
 export const MERCURY_SEED_USD_PER_KG = 100;
 /** 'mercuryOutcry'：水星已采质量到水星质量的这个份额时开一次（自行决定：千分之一，地球上的望远镜看得出表面在变）。 */
@@ -2158,3 +2163,10 @@ export const DEEPSPACE_PURE_WAIT_MULT = 1.05;
  * Neuralink 的噪声倍数（signals.signalNoiseMultiplier；仪器 E5 不覆盖这一种）。噪声从 'signalsFpw' 流抽（random.ts），已有各信号的读数逐位不变。
  */
 export const SIGNAL_FPW_LOG_SD = 0.02;
+
+// ============================================================================
+// M5-DEN：阶段四至六的决策密度（二波；拍板 Q-10、W-23）
+// ============================================================================
+
+/** 从这个阶段起，董事会与发布决策按 *_INTERVAL_MINUTES_LATE 排（阶段一至三不变，逐位相同）。 */
+export const LATE_DECISION_PHASE = 4;

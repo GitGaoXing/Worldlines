@@ -30,8 +30,9 @@
 //   SOLAR_STORM_P_PER_YEAR × (1 AU / r)^flareDistanceExponent / 364，到 1 来一次（减 1）。口径：flareDistanceExponent 是粒子事件**总通量**
 //   （fluence）的指数（START 取 2，R5 区间 1.4–2.7）；事件本身是同一批日冕物质抛射，次数不随 r 变，变的是每次的剂量——这里把“每次剂量 × 倍数”
 //   折成“等剂量的事件 × 倍数”，因为收拢 / 硬扛的代价都按次结算；峰值通量的指数 2–3.7（R5）只在要算单次最坏剂量时才需要，不用。
-//   r = 0.387 AU 时约 3.3 次/年。来了：距上一个耀斑决策不足 FLARE_MIN_GAP_MINUTES 个基础分钟（按当时阶段的流速 × paceScale 折成天）、或者
-//   已经有一个水星耀斑决策在等，就按常设应对 stormPolicy 自动处理、只记日志；否则开 'solarStorm'（ref = SWARM_FLARE_REF，与 M4 的地球轨道
+//   r = 0.387 AU 时约 3.3 次/年。来了：（M5 二波 DEN 续，调度方）距上一次弹出风暴决策（events.lastStormDecisionDay，与地球轨道太阳风暴
+//   共用同一个限频：两种风暴合起来算）不足 FLARE_MIN_GAP_MINUTES 个基础分钟（按当时阶段的流速 × paceScale 折成天）、或者已经有一个风暴决策
+//   （任一种）在等，就按常设应对 stormPolicy 自动处理、只记日志；否则开 'solarStorm'（ref = SWARM_FLARE_REF，与 M4 的地球轨道
 //   太阳风暴同一个种类，orbital.resolveOrbitalDecision 按 ref 转给 resolveSwarmFlare）。'safe' 收拢 SWARM_STORM_SAFE_DAYS 天（截获打折）；
 //   'ride' 采集面损失 SWARM_STORM_RIDE_LOSS（记进损失账）。默认策略选 'safe'（policy.ts 已有）。
 // 【一轮】（replication 引擎；设计 7.1）开轮：阶段 ≥ 5、不在重排、水星还有可采的、有工厂。CycleInputs = { autonomy: 深空委托档,
@@ -59,7 +60,10 @@ import {
 import { START } from '../data/start2027';
 import { matterCycleMult, receiveLayerProductKg } from './brain';
 import { formatUsdZh, trySpendExact } from './economy';
-import { logEvent, openDecision, type Decision, type DecisionDraft, type DecisionOption } from './events';
+import {
+  decisionOfKindWaiting, lastStormDecisionDay, logEvent, markStormDecisionDay, openDecision,
+  type Decision, type DecisionDraft, type DecisionOption,
+} from './events';
 import { domainStalled, domainUnavailableReason, effectiveAutonomy, handleOversightAction, type Autonomy } from './oversight';
 import { daysForMinutes } from './pacing';
 import {
@@ -432,15 +436,6 @@ function applyFlare(s: GameState, option: 'safe' | 'ride', auto: boolean): void 
   }
 }
 
-/** 已经有一个水星耀斑决策在等（待决或排队）。 */
-function flareDecisionWaiting(s: Readonly<GameState>): boolean {
-  const ev = s.events;
-  if (ev.pending !== null && ev.pending.kind === 'solarStorm' && ev.pending.ref === SWARM_FLARE_REF) return true;
-  const q = ev.queue;
-  for (let i = 0; i < q.length; i++) if (q[i].kind === 'solarStorm' && q[i].ref === SWARM_FLARE_REF) return true;
-  return false;
-}
-
 function flareDraft(s: Readonly<GameState>): DecisionDraft {
   const w = s.swarm, other = w.stormPolicy === 'stow' ? '收拢' : '硬扛';
   return {
@@ -463,7 +458,11 @@ function flareDraft(s: Readonly<GameState>): DecisionDraft {
   };
 }
 
-/** 耀斑的期望值时钟（见文件头）；有采集面时才走。 */
+/**
+ * 耀斑的期望值时钟（见文件头）；有采集面时才走。
+ * （M5 二波 DEN 续，调度方）限频与地球轨道太阳风暴（orbital.weeklyOrbitRisks）共用：两种风暴合起来，距上一次弹出风暴决策
+ * 不到 FLARE_MIN_GAP_MINUTES 个基础分钟（× paceScale 折天），或已有一个风暴决策（任一种）在等，就不弹，按常设应对自动处理、只记日志。
+ */
 function stepFlares(s: GameState): void {
   const w = s.swarm;
   if (!(w.areaM2 > 0)) return;
@@ -472,9 +471,11 @@ function stepFlares(s: GameState): void {
   w.flareClock -= 1;
   w.cum.flares++;
   const gap = daysForMinutes(FLARE_MIN_GAP_MINUTES, s.phase.current, s.replication.paceScale);
-  if ((w.lastFlareAskDay < 0 || s.day - w.lastFlareAskDay >= gap) && !flareDecisionWaiting(s)) {
+  const last = lastStormDecisionDay(s.events);
+  if ((last === null || s.day - last >= gap) && !decisionOfKindWaiting(s, 'solarStorm')) {
     w.lastFlareAskDay = s.day;
     w.cum.flareAsks++;
+    markStormDecisionDay(s.events, s.day);
     openDecision(s, flareDraft(s));
   } else applyFlare(s, w.stormPolicy === 'stow' ? 'safe' : 'ride', true);
 }

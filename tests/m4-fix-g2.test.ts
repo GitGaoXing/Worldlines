@@ -173,8 +173,8 @@ describe('立项的人手上限（R-35）', () => {
 // ============================================================================
 
 describe('董事会按现实分钟、模型发布按游戏日（R-36）', () => {
-  it('董事会间隔：阶段一、二 91 天（与原来的季度逐位相同），阶段三 182、阶段四 273、阶段五 364 天', () => {
-    expect([1, 2, 3, 4, 5].map(boardIntervalDays)).toEqual([91, 91, 182, 273, 364]);
+  it('董事会间隔：阶段一、二 91 天（与原来的季度逐位相同），阶段三 182 天；阶段四起按 BOARD_INTERVAL_MINUTES_LATE（M5 DEN）折算，见 m5-density.test.ts', () => {
+    expect([1, 2, 3].map((p) => boardIntervalDays(p))).toEqual([91, 91, 182]);
   });
 
   it('阶段三排下一次：董事会隔 182 天，模型发布仍按游戏日（120 天 ± 抖动），不随阶段流速变', () => {
@@ -215,10 +215,13 @@ describe('董事会按现实分钟、模型发布按游戏日（R-36）', () => 
     const d3 = makeBoardDecision(s);
     expect(d3.title).toBe('董事会：接下来半年的资本计划');
     expect(d3.body).toContain('董事会现在每半年开一次');
+    // 阶段四起的间隔改按 BOARD_INTERVAL_MINUTES_LATE × paceScale（M5 DEN 续，调度方：economy.ts 的标题现在传 s.replication.paceScale）。
     s.phase.current = 4;
-    expect(makeBoardDecision(s).title).toBe('董事会：接下来九个月的资本计划');
-    s.phase.current = 5;
-    expect(makeBoardDecision(s).title).toBe('董事会：接下来一年的资本计划');
+    expect(makeBoardDecision(s).title).toBe(`董事会：接下来约 ${Math.round(boardIntervalDays(4, s.replication.paceScale) / (DAYS_PER_YEAR / 12))} 个月的资本计划`);
+    s.replication.paceScale = 3;
+    const d4b = makeBoardDecision(s);
+    expect(d4b.title).toBe(`董事会：接下来约 ${Math.round(boardIntervalDays(4, 3) / (DAYS_PER_YEAR / 12))} 个月的资本计划`);
+    expect(boardIntervalDays(4, 3)).toBeGreaterThan(boardIntervalDays(4, 1));   // 标题的月数确实跟着 paceScale 变大
   });
 });
 

@@ -148,6 +148,8 @@ export interface PhaseRun {
   decisions: number;
   /** 决策平均间隔，现实分钟（没走完的阶段按已经走的天数算）。 */
   minutesPerDecision: number | null;
+  /** 这个阶段里按种类弹出的决策个数（M5 DEN 诊断：按决策开出来时所在的阶段记；只在 --to-phase ≥ 5 时打印）。 */
+  byKind: Record<string, number>;
   /** 这个阶段里连续落后（季度快照差距 ≤ −SIDEKICK_LEAD_OOM）的季度数 run.sidekick.streakQ 的最大值（M5 I5c 诊断；到 SIDEKICK_QUARTERS 是配角结局）。 */
   maxStreakQ: number;
 }
@@ -335,7 +337,19 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
   const line = opts.line ?? 'reference';
   const toPhase = opts.toPhase ?? 2;
   const maxDays = Math.round((opts.maxYears ?? 12) * DAYS_PER_YEAR);
-  const policy = opts.policy ?? defaultPolicy;
+  const basePolicy = opts.policy ?? defaultPolicy;
+  // M5 DEN 诊断：包一层只观察的策略，决策第一次作为待决出现时按（阶段，种类）计数；不改策略的输出。
+  const kindCounts: Record<number, Record<string, number>> = {};
+  let lastSeenDecisionId = '';
+  const policy: Policy = (st) => {
+    const d = st.events.pending;
+    if (d !== null && d.id !== lastSeenDecisionId) {
+      lastSeenDecisionId = d.id;
+      const k = (kindCounts[st.phase.current] ??= {});
+      k[d.kind] = (k[d.kind] ?? 0) + 1;
+    }
+    return basePolicy(st);
+  };
   const ctx = opts.ctx ?? { checkInvariants: false };
   const every = opts.csvEvery ?? 28;
   const s = createInitialState(seed, { worldLine: line });
@@ -415,7 +429,7 @@ export function runPhases(seed: number, opts: RunOptions = {}): PhasesRun {
     phases.push({
       phase: p, enteredDay, days, minutes: days === null ? null : minutesForDays(days, p),
       bottleneckDays: a.bDays, bottleneckFirstDay: a.bFirst, cashOverDays: a.cashOver, waitDays: a.wait, thresholdDay: a.th,
-      decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null, maxStreakQ: a.maxStreak,
+      decisions, minutesPerDecision: decisions > 0 ? minutesForDays(span, p) / decisions : null, maxStreakQ: a.maxStreak, byKind: kindCounts[p] ?? {},
     });
   }
 
@@ -762,6 +776,20 @@ function pureWaitShare(ph: PhaseRun): number {
   return ph.bottleneckDays.replication / Math.max(1, sumDays(ph.bottleneckDays));
 }
 
+/** M5 DEN 诊断：各阶段按决策种类的个数（每个种子的平均）与决策密度（分钟/个，各种子的平均）。 */
+function printKindCounts(runs: readonly PhasesRun[], toPhase: number): void {
+  console.log('  决策按种类（每个种子的平均个数；密度 = 阶段分钟 / 决策数，各种子平均）：');
+  for (let p = 1; p < toPhase && p <= MAX_PHASE; p++) {
+    const phs = runs.map((r) => r.phases.find((x) => x.phase === p)).filter((x): x is PhaseRun => x !== undefined);
+    if (phs.length === 0) continue;
+    const kinds = new Set<string>();
+    for (const ph of phs) for (const k of Object.keys(ph.byKind)) kinds.add(k);
+    const parts = [...kinds].sort().map((k) => `${k} ${(phs.reduce((a, ph) => a + (ph.byKind[k] ?? 0), 0) / phs.length).toFixed(1)}`);
+    const dens = phs.filter((x) => x.minutesPerDecision !== null).map((x) => x.minutesPerDecision!);
+    console.log(`    ${phaseName(p)}：密度 ${dens.length > 0 ? (dens.reduce((a, b) => a + b, 0) / dens.length).toFixed(2) : '—'} 分钟/个；${parts.join('，')}`);
+  }
+}
+
 /** 阶段四至六的逐种子表与汇总（只在 --to-phase ≥ 5 时打印；只报告，不进退出码）。 */
 function printLate(runs: readonly PhasesRun[], toPhase: number): void {
   const ps = [4, 5, 6].filter((p) => p < toPhase);
@@ -789,6 +817,7 @@ function printLate(runs: readonly PhasesRun[], toPhase: number): void {
   const incSummary = ps.map((p) => { const xs = inc[p] ?? []; return xs.length > 0 ? `${phaseName(p)} 中位 ${quantile(xs, 0.5).toFixed(0)}、最多 ${Math.max(...xs)}` : `${phaseName(p)} —`; }).join('；');
   console.log(`  对齐事故（每个阶段）：${incSummary}`);
   if (pure.length > 0) console.log(`  纯等倍增（已知修正 ≤ 1.05 且没有停摆的日子）占各阶段的份额：中位 ${pct(quantile(pure, 0.5))}，最多 ${pct(Math.max(...pure))}（设计 9.2 的诊断目标 ≤ 50%，只报告）`);
+  printKindCounts(runs, toPhase);
   const endings: Record<string, number> = {};
   for (const r of runs) { const k = r.final.run.ending?.kind ?? '无'; endings[k] = (endings[k] ?? 0) + 1; }
   console.log(`  结局：${Object.entries(endings).map(([k, c]) => `${k} ×${c}`).join('，')}`);

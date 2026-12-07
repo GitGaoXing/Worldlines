@@ -46,7 +46,7 @@
 // 随机流：'events'（地基之前就已存在、从未被抽过）。
 
 import {
-  BOARD_INTERVAL_MINUTES, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_JITTER,
+  BOARD_INTERVAL_MINUTES, BOARD_INTERVAL_MINUTES_LATE, DAYS_PER_WEEK, EVENT_LOG_CAP, LEASE_DECISION_LEAD_DAYS, MODEL_RELEASE_INTERVAL_DAYS, MODEL_RELEASE_INTERVAL_MINUTES_LATE, MODEL_RELEASE_JITTER, LATE_DECISION_PHASE,
   REG_AR_HEARING_DELAY_YEARS, REG_BASE_FACTOR, REG_BONUS_MAX, REG_BONUS_MIN, REG_COMPLY_COST_USD, REG_COMPLY_CREDIBILITY, REG_COMPLY_SHIFT_YEARS, REG_CRED_SPAN,
   REG_DEFY_BONUS, REG_DEFY_CREDIBILITY, REG_DEFY_FINE_USD, REG_FACTOR_MAX, REG_FACTOR_MIN, REG_FOLLOWUP_YEARS, REG_LOBBY_BONUS,
   REG_LOBBY_COST_USD, REG_LOBBY_FAIL_CREDIBILITY, REG_LOBBY_SUCCESS_P, WM_AGI_ANNOUNCE_CREDIBILITY, WM_AGI_SCRUTINY_BONUS,
@@ -56,7 +56,7 @@ import { formatUsdZh, makeBoardDecision, trySpend } from './economy';
 import { adjustCredibility } from './projects';
 import { applyAction } from './actions';
 import { makeLeaseExpiryDecision } from './compute';
-import { makeModelReleaseDecision, recordResearchAutomationAnchor } from './research';
+import { makeModelReleaseDecision, recordResearchAutomationAnchor, resolveResearchDecision } from './research';
 import { uniform } from './random';
 import { daysForMinutes } from './pacing';
 import type { MilestoneKey } from './world';
@@ -435,17 +435,78 @@ export function setAnnouncedFlag(s: GameState, prefix: string, id: string, on: b
 }
 
 /**
- * 董事会的间隔，游戏日（R-36）：BOARD_INTERVAL_MINUTES 按 phase 阶段的流速（倍速 ×1）折算，取整、至少 1 天。
- * 阶段一、二 91（与原来的季度逐位相同），阶段三 182，阶段四 273，阶段五起 364。排期和董事会的标题（economy）都读它。
+ * 董事会的间隔，游戏日（R-36）：阶段一至三按 BOARD_INTERVAL_MINUTES，阶段 ≥ LATE_DECISION_PHASE 按 BOARD_INTERVAL_MINUTES_LATE（M5 二波 DEN，Q-10），
+ * 按 phase 阶段的流速（倍速 ×1，阶段四起再乘 paceScale）折算，取整、至少 1 天。
+ * 阶段一、二 91（与原来的季度逐位相同），阶段三 182；阶段四起随流速与 paceScale 变。paceScale 默认 1（阶段一至三不乘，与 M4 逐位相同）。
+ * 排期和董事会的标题（economy）都读它。
  */
-export function boardIntervalDays(phase: number): number {
-  return Math.max(1, Math.round(daysForMinutes(BOARD_INTERVAL_MINUTES, phase)));
+export function boardIntervalDays(phase: number, paceScale = 1): number {
+  const minutes = phase >= LATE_DECISION_PHASE ? BOARD_INTERVAL_MINUTES_LATE : BOARD_INTERVAL_MINUTES;
+  return Math.max(1, Math.round(daysForMinutes(minutes, phase, paceScale)));
 }
 
-/** 下一次模型发布距今的天数（'release' 流抖动）。 */
+/** “发布决策”的最小间隔，游戏日（阶段 ≥ LATE_DECISION_PHASE）：MODEL_RELEASE_INTERVAL_MINUTES_LATE 个基础分钟，按流速与 paceScale 折算。 */
+export function releaseDecisionIntervalDays(phase: number, paceScale = 1): number {
+  return Math.max(1, Math.round(daysForMinutes(MODEL_RELEASE_INTERVAL_MINUTES_LATE, phase, paceScale)));
+}
+
+/** 下一次模型更新距今的天数（'release' 流抖动）。 */
 function nextModelReleaseGap(s: GameState): number {
   const u = uniform(s.rng, 'release');
   return Math.max(1, Math.round(MODEL_RELEASE_INTERVAL_DAYS * (1 - MODEL_RELEASE_JITTER + 2 * MODEL_RELEASE_JITTER * u)));
+}
+
+/** announced 里「上一次弹出某种限频决策的游戏日」记号的公共实现（例如 'relDec:<日>'、'stormDec:<日>'）；没有为 null。 */
+function lastTaggedDay(ev: EventsState, prefix: string): number | null {
+  const a = ev.announced;
+  for (let i = 0; i < a.length; i++) if (a[i].startsWith(prefix)) return Number(a[i].slice(prefix.length));
+  return null;
+}
+
+function markTaggedDay(ev: EventsState, prefix: string, day: number): void {
+  const a = ev.announced;
+  for (let i = 0; i < a.length; i++) if (a[i].startsWith(prefix)) { a[i] = prefix + day; return; }
+  a.push(prefix + day);
+}
+
+const RELEASE_DECISION_PREFIX = 'relDec:';
+const lastReleaseDecisionDay = (ev: EventsState): number | null => lastTaggedDay(ev, RELEASE_DECISION_PREFIX);
+const markReleaseDecision = (ev: EventsState, day: number): void => markTaggedDay(ev, RELEASE_DECISION_PREFIX, day);
+
+const STORM_DECISION_PREFIX = 'stormDec:';
+
+/**
+ * （M5 二波 DEN 续，调度方）地球轨道太阳风暴（orbital.ts，ref = null）与水星耀斑（swarm.ts，ref = SWARM_FLARE_REF）共用同一个
+ * “上一次弹出风暴决策”的游戏日（announced 的 'stormDec:<日>'，不加存档字段）与同一个限频窗口判断：两种风暴合起来算一个限频。
+ */
+export const lastStormDecisionDay = (ev: EventsState): number | null => lastTaggedDay(ev, STORM_DECISION_PREFIX);
+export const markStormDecisionDay = (ev: EventsState, day: number): void => markTaggedDay(ev, STORM_DECISION_PREFIX, day);
+
+/** 待决或排队里是否已经有一个这种 kind 的决策（任意 ref）：避免同一限频窗口里再弹一次。 */
+export function decisionOfKindWaiting(s: Readonly<GameState>, kind: DecisionKind): boolean {
+  const ev = s.events;
+  if (ev.pending !== null && ev.pending.kind === kind) return true;
+  const q = ev.queue;
+  for (let i = 0; i < q.length; i++) if (q[i].kind === kind) return true;
+  return false;
+}
+
+/**
+ * 一次模型更新到点（M5 二波 DEN，Q-10：“模型更新”与“发布决策”拆开）。排期（nextModelReleaseDay、'release' 流）不变，Grok 的能力轨迹也不变：
+ * 阶段一至三每次更新都弹发布决策（与 M4 逐位相同）；阶段 ≥ LATE_DECISION_PHASE 只有距上一次发布决策满 MODEL_RELEASE_INTERVAL_MINUTES_LATE
+ * 个基础分钟（折成游戏日）才弹，其余的更新按默认选项“现在发布”自动处理（经 resolveResearchDecision，日志照记）。
+ */
+function modelUpdateDue(s: GameState): void {
+  const ev = s.events;
+  if (s.phase.current < LATE_DECISION_PHASE) { openDecision(s, makeModelReleaseDecision(s)); return; }
+  const last = lastReleaseDecisionDay(ev);
+  if (last === null || s.day - last >= releaseDecisionIntervalDays(s.phase.current, s.replication.paceScale)) {
+    markReleaseDecision(ev, s.day);
+    openDecision(s, makeModelReleaseDecision(s));
+    return;
+  }
+  const d = makeModelReleaseDecision(s);
+  resolveResearchDecision(s, { ...d, id: 'auto', openedDay: s.day } as Decision, d.defaultOptionId);
 }
 
 function checkWorldMilestones(s: GameState, silent: boolean): void {
@@ -511,13 +572,13 @@ function checkWorldEvents(s: GameState): void {
 export function stepEvents(s: GameState): void {
   const ev = s.events;
   // 排程初始化（第一次调用）：开局已有的里程碑静默登记。
-  if (ev.nextBoardDay < 0) ev.nextBoardDay = s.day + boardIntervalDays(s.phase.current);
+  if (ev.nextBoardDay < 0) ev.nextBoardDay = s.day + boardIntervalDays(s.phase.current, s.replication.paceScale);
   if (ev.nextModelReleaseDay < 0) ev.nextModelReleaseDay = s.day + nextModelReleaseGap(s);
   if (s.day === 0) checkWorldMilestones(s, true);
 
   // 董事会（间隔按现在所在阶段的流速折算；旧存档里排好的那一次照旧，下一次起按新规则）
   if (s.day >= ev.nextBoardDay) {
-    const gap = boardIntervalDays(s.phase.current);
+    const gap = boardIntervalDays(s.phase.current, s.replication.paceScale);
     while (ev.nextBoardDay <= s.day) ev.nextBoardDay += gap;
     openDecision(s, makeBoardDecision(s));
   }
@@ -532,7 +593,7 @@ export function stepEvents(s: GameState): void {
   // 模型发布
   if (s.day >= ev.nextModelReleaseDay) {
     ev.nextModelReleaseDay = s.day + nextModelReleaseGap(s);
-    openDecision(s, makeModelReleaseDecision(s));
+    modelUpdateDue(s);
   }
   // 世界线事件（世界层每 7 天走一步；步进后的第一天检查里程碑）
   if (s.day > 0 && s.day % DAYS_PER_WEEK === 0) checkWorldMilestones(s, false);

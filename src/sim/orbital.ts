@@ -56,7 +56,10 @@
 //   另一个壳层，等发射的该壳层卫星一起改投，规格按新壳层的 sunGain、doseMul 换算）。
 // - 硬上限（不变量 I-8）：阶段 ≥ 2 每天收盘时，发往壳层 id 的待发射卫星最多留 floor(容量 × KESSLER_HARD_CAP_SLACK − 在轨颗数) 颗在
 //   manifest，多的移到 held（launch 只看 manifest）；有空位时按先后放回。所以在轨颗数永远不超过容量 × 余量。
-// - 太阳风暴：阶段 ≥ 2、有卫星在轨、不在安全模式时，每周按 SOLAR_STORM_P_PER_YEAR 抽一次 'orbit' 流，中了开 'solarStorm' 决策。
+// - 太阳风暴：阶段 ≥ 2、有卫星在轨、不在安全模式时，每周按 SOLAR_STORM_P_PER_YEAR 抽一次 'orbit' 流，中了弹（stormHit）。抽数与 RNG 消耗
+//   不随阶段变。阶段 < LATE_DECISION_PHASE 每次都开 'solarStorm' 决策；阶段 ≥ LATE_DECISION_PHASE 起（M5 二波 DEN 续，调度方）与水星耀斑
+//   （swarm.stepFlares）共用一个限频：距上一次弹出风暴决策（events.lastStormDecisionDay）不到 FLARE_MIN_GAP_MINUTES 个基础分钟
+//   （× paceScale 折天），或已有一个风暴决策在等，就不弹，按默认选项“收拢”自动处理、只记日志。
 //   'safe'（默认“收拢”）：之后 SOLAR_STORM_SAFE_DAYS 天出力系数 metrics.availability = 1 − SOLAR_STORM_SAFE_OUTPUT_LOSS（有效功率和
 //   算力乘它；发电、散热、芯片、比功率不乘），不损失卫星。'ride'：每个批次损失 SOLAR_STORM_RIDE_LOSS_SHARE。
 // - 批次合并（调度方 R-15）：入轨时并入同来源、同壳层的最后一个批次（同结构才并；阶段一就是最后一个批次，与原来相同）。批次数超过
@@ -112,7 +115,7 @@ import {
   KESSLER_WARN_UTILIZATION, LUNAR_DEPOT_BUFFER_DAYS, LUNAR_KIT_CORE_BUS_SHARE, LUNAR_PANEL_W_PER_KG, LUNAR_PHASE, LUNAR_RADIATOR_KG_PER_M2,
   LUNAR_STRUCTURE_MASS_FACTOR, MAX_COHORTS, ORBITAL_BUILD_SMOOTH_DAYS, SAT_BUS_LEARNING_RATE, SAT_BUS_MASS_SHARE, SAT_BUS_MASS_SHARE_BY_CLASS,
   SAT_DEGRADATION_PER_YEAR, SAT_DOSE_FACTOR_MAX, SAT_DOSE_FACTOR_MIN, SAT_DOSE_SENSITIVITY, SAT_HEAVY_MASS_KG, SAT_MIN_SHARE, SHELL_DEFS,
-  SOLAR_STORM_P_PER_YEAR, SOLAR_STORM_RIDE_LOSS_SHARE, SOLAR_STORM_SAFE_DAYS, SOLAR_STORM_SAFE_OUTPUT_LOSS,
+  FLARE_MIN_GAP_MINUTES, LATE_DECISION_PHASE, SOLAR_STORM_P_PER_YEAR, SOLAR_STORM_RIDE_LOSS_SHARE, SOLAR_STORM_SAFE_DAYS, SOLAR_STORM_SAFE_OUTPUT_LOSS,
 } from '../data/balance';
 import { START } from '../data/start2027';
 import {
@@ -123,8 +126,9 @@ import { chipPriceStartUsdPerW, takeChips } from './chips';
 import { starlinkCapacityBps } from './companies';
 import { trySpendExact } from './economy';
 import { techBonus, techEffect } from './tech';
-import { logEvent, openDecision } from './events';
+import { decisionOfKindWaiting, lastStormDecisionDay, logEvent, markStormDecisionDay, openDecision } from './events';
 import { chance } from './random';
+import { daysForMinutes } from './pacing';
 import { formatGameDate, isoToDay, isWorldStepDay } from './calendar';
 import { resolveSwarmFlare, SWARM_FLARE_REF } from './swarm';
 import {
@@ -1137,8 +1141,27 @@ function weeklyOrbitRisks(s: GameState): void {
     }
   }
   if (o.metrics.satellites > 0 && s.day >= o.stormSafeUntilDay && chance(s.rng, 'orbit', weekChanceP(SOLAR_STORM_P_PER_YEAR))) {
-    openDecision(s, makeSolarStormDecision());
+    stormHit(s);
   }
+}
+
+/**
+ * 地球轨道太阳风暴抽中之后（M5 二波 DEN 续，调度方）：阶段 < LATE_DECISION_PHASE 照旧每次都开决策（与 M4 逐位相同）。
+ * 阶段 >= LATE_DECISION_PHASE 起与水星耀斑共用同一个限频（events.lastStormDecisionDay、FLARE_MIN_GAP_MINUTES）：距上一次弹出
+ * 风暴决策（任一种）不到这个窗口、或已有一个风暴决策在等，就不弹，直接按默认选项“收拢”自动处理、只记日志。
+ */
+export function stormHit(s: GameState): void {
+  const o = s.orbital;
+  if (s.phase.current < LATE_DECISION_PHASE) { openDecision(s, makeSolarStormDecision()); return; }
+  const gap = daysForMinutes(FLARE_MIN_GAP_MINUTES, s.phase.current, s.replication.paceScale);
+  const last = lastStormDecisionDay(s.events);
+  if ((last === null || s.day - last >= gap) && !decisionOfKindWaiting(s, 'solarStorm')) {
+    markStormDecisionDay(s.events, s.day);
+    openDecision(s, makeSolarStormDecision());
+    return;
+  }
+  o.stormSafeUntilDay = s.day + SOLAR_STORM_SAFE_DAYS;
+  logEvent(s, 'orbital', `太阳风暴（来不及问，按常设应对“收拢”自动处理）：卫星进安全模式 ${SOLAR_STORM_SAFE_DAYS} 天`, 'info');
 }
 
 /**

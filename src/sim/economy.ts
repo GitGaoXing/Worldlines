@@ -933,7 +933,8 @@ export function makeBoardDecision(s: GameState): DecisionDraft {
     options.push({ id, label: p.label, detail: `${sharesText(p.shares)}。${stanceDetail(s, p.stance)}。` });
   }
   // M4 修复 G2（R-36）：董事会按现实分钟排，阶段三起不再是每季度一次，标题写这份计划管多久（到下一次董事会）。
-  const span = boardSpan(boardIntervalDays(s.phase.current));
+  // （M5 二波 DEN 续，调度方）阶段四起还要乘 paceScale，否则标题的月数会跟实际间隔不一致。
+  const span = boardSpan(boardIntervalDays(s.phase.current, s.replication.paceScale));
   const every = span.quarterly ? '' : `阶段越往后时间走得越快，董事会现在每${span.every}开一次。`;
   return { kind: 'board', title: `董事会：${span.title}的资本计划`, body: body + every, options, defaultOptionId: 'keep', ref: null };
 }
