@@ -690,12 +690,17 @@ describe('M5 地基：新行动、新决策、阶段四至六的门槛、深空�
   });
 
   // 一波各包实现了自己的行动之后，调度方合入时把它加进这张表（行为由各包自己的测试管）。
-  const IMPLEMENTED_M5_ACTIONS = new Set<string>(['setLayerPlan', 'recycleFleet', 'endRun']);
+  // setFleetPlan 按舰队分：'setFleetPlan:belt'（A5）、'setFleetPlan:mercury'（B5）。
+  const IMPLEMENTED_M5_ACTIONS = new Set<string>([
+    'setLayerPlan', 'recycleFleet', 'endRun',
+    'launchBeltSeeds', 'orderVitamins', 'setFleetPlan:belt', 'setBeltSplit', 'setBeamPower',
+  ]);
+  const actionKey = (a: Action): string => (a.type === 'setFleetPlan' ? `setFleetPlan:${a.fleet}` : a.type);
   it('还没实现的新行动一律 unsupported，状态与行动计数都不变', () => {
     const s = started(2);
     const before = json(s);
     for (const a of actions) {
-      if (IMPLEMENTED_M5_ACTIONS.has(a.type)) continue;
+      if (IMPLEMENTED_M5_ACTIONS.has(actionKey(a))) continue;
       const r = applyAction(s, a);
       expect(r.ok ? 'ok' : r.code, a.type).toBe('unsupported');
     }
@@ -784,7 +789,7 @@ describe('M5 地基：科技树的挪位与新节点（第 20 节）', () => {
   });
 
   // 一波各包把自己的效果改成设计值之后，调度方合入时把它加进这张表；其余仍是中性值。
-  const M5_DESIGN_EFFECTS: Partial<Record<string, number>> = { landauerEfficiency: 10 };
+  const M5_DESIGN_EFFECTS: Partial<Record<string, number>> = { landauerEfficiency: 10, replicationDefect: 0.5, filmWPerKg: 1.3 };
   it('阶段四以后的节点全做完：新键是设计值或中性值、chipTempGainK = +100 K、四个新标志为真', () => {
     const late = TECH_NODES.filter((x) => x.phase >= 4).map((x) => x.id);
     const c = techCacheFor(late, {});
