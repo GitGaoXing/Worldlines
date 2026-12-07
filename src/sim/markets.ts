@@ -2,7 +2,7 @@
 //
 // 【所有权】切片 state.markets。只有本文件改写它。顺序同 priors.CATS（认知四类在前，体力两类在后）。
 // 读：本切片的季度市场快照 snapshot（M4-M：季度最后一天按 world.reading 取的 gwpUsdPerYear 世界产出、aHat_j 已实现替代率、
-//     capTarget_j = c_j(G)、G 前沿能力，乘上持续性冲击，见下面【季度市场快照】）、world.state.eff（每瓦算力进步）、
+//     capTarget_j = c_j(G)、G 前沿能力，乘上持续性冲击，见下面【季度市场快照】）、signals.fpwPublic（公开的世界每瓦算力读数；M5 P5 W-22 起不读 world.state.eff）、
 //     grok.Grel（已发布版本）、compute.servePriceFactor（已发布版本落后前沿自己的量级 → 价格系数）、compute.metrics.serveFlops（服务算力）、
 //     START.world.laborShare（劳动收入份额）、priors.CATS[j].w（工资份额）。
 //     （M4-C，阶段二起）companies.robotaxiSalesPerYear、optimus.stock.external 与召回（recallMarketCapFactor）、
@@ -20,7 +20,8 @@
 //     可卖份额 c_p = σ(logit c_j(G) − k_j · b)，b = max(0, G − Grel)（G、c_j(G) 读季度市场快照，见【季度市场快照】）
 //     触达比例 r_j = (c_p − 门槛) / (c_j(G) − 门槛)，夹在 0–1（门槛 = MARKET_SALEABLE_FLOOR）
 //     需求_j     = 上限_j × r_j                     —— 玩家最多能卖进这一类的收入
-//     服务能力   = 服务算力 × 起点每 FLOP 年收入 × 10^(−eff) × pf / pf0   （M2 的式子原样搬来：一瓦当代芯片挣的钱不变，老芯片挣得少）
+//     服务能力   = 服务算力 × 起点每 FLOP 年收入 × (H100 ÷ 公开每瓦算力) × pf / pf0   （M2 的式子原样搬来：一瓦当代芯片挣的钱不变，老芯片挣得少；
+//                 M5 P5 W-22 之前是 10^(−eff)，现在 = START H100 ÷ signals.fpwPublic）
 //     服务算力按需求_j 的比例分到四类（每 FLOP 同价，这样分收入最大）：收入_j = 需求_j × min(1, 服务能力 / Σ需求)
 //     合计 = min(Σ需求, 服务能力)，与 M2 的 min(市场上限, 服务能力) 同形；受算力限制时与 M2 逐位相同。
 //   体力两类（M4-C；阶段一与 M3 逐位相同：只算上限，可卖份额、需求、收入为 0，不记账）：
@@ -62,8 +63,8 @@
 //   世界产出、aHat、c_j(G)、G 读的都是快照，不是 world.reading——玩家看到的和赚到的是同一个快照：上限、可卖份额、需求、收入、
 //   “岗位交给 Grok”的门槛（playerCognitiveShare）、前沿差距与服务价格系数（research.ts 的 gapOOM / frontierOwnG 等）、
 //   现货市场上限与电力封顶（compute.ts）、SPS 售电上限（sps.ts）、并网排队的电力封顶（ground.ts）都按快照算。
-//   玩家自己的量（Grok 的 G、算力、产能、现金）照常逐日、精确；服务能力里的 10^(−eff)（芯片代际）跟着 chips.flopsPerJ 用世界层的 eff，
-//   不进快照（玩家买到的芯片本来就按当代能效计）。
+//   玩家自己的量（Grok 的 G、算力、产能、现金）照常逐日、精确；服务能力里的芯片代际（H100 ÷ 公开每瓦算力）跟着 chips.flopsPerJ
+//   读 signals.fpwPublic（季度读数的累计最大值，M5 P5 W-22），不进本切片的快照。
 //   冲击：state.markets.shock 是 MARKET_SHOCK_COUNT 个标准化的 AR(1)（平稳分布 N(0,1)），每次取快照前更新一次：z ← ρ z + √(1 − ρ²) w，
 //   w 从 'marketShock' 流按固定顺序抽（与玩家的选择无关）。state.markets.shockVar 记每个 z 现在的方差 v（v ← ρ² v + 1 − ρ²；
 //   从平稳分布起为 1，从 0 起的头几个季度小于 1）：对数正态因子写成 exp(σ z − σ² v / 2)，任何时候期望都正好是 1；aHat 的因子另取位置参数，
@@ -542,7 +543,7 @@ export function stepMarkets(s: GameState): void {
   const b = gap > 0 ? gap : 0;
   const serveFlops = s.compute.metrics.serveFlops;
   const pfRel = pf / cal.pf0;
-  const capacity = serveFlops * cal.usdPerFlopsYear0 * Math.pow(10, -s.world.state.eff) * pfRel;
+  const capacity = serveFlops * cal.usdPerFlopsYear0 * (START.engineering.chipEfficiencyH100.value / s.signals.fpwPublic) * pfRel;
   const p2 = s.phase.current >= 2;
 
   // ---- 上限、可卖份额、需求

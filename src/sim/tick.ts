@@ -57,7 +57,7 @@ import { stepResearch } from './research';
 import { stepMarkets } from './markets';
 import { stepTech } from './tech';
 import { stepOversight } from './oversight';
-import { stepSignals } from './signals';
+import { recordWorldExo, stepSignals } from './signals';
 import { stepDispatcher } from './dispatcher';
 import { stepPhases } from './phases';
 import { stepBelt } from './belt';
@@ -95,10 +95,14 @@ export class RunEndedError extends Error {
   constructor() { super('这一局已经揭晓，时间不能推进'); this.name = 'RunEndedError'; }
 }
 
-/** 推进世界层一周（只由 stepDayInPlace 调用）。 */
+/**
+ * 推进世界层一周（只由 stepDayInPlace 调用）。（M5 P5）这一步的外部输入原样记进 signals 的时间线（signals.recordWorldExo），
+ * 信号面板的粒子按同一条时间线推进。
+ */
 function stepWorldWeek(s: GameState, ctx: StepContext): void {
   EXO.extraComputeRel = (s.orbital.metrics.flops + deepSpaceLeasedFlops(s)) / WORLD_C0_FLOPS;
   EXO.frontierG = s.grok.G;
+  recordWorldExo(s, EXO.extraComputeRel, EXO.frontierG);
   stepWorldInPlace(s.world.state, s.world.params, EXO, ctx.worldOpts);
   s.world.steps++;
   s.world.reading = toReading(observeWorld(s.world.state, s.world.params, EXO, ctx.worldOpts), s.world.reading.G);

@@ -9,6 +9,7 @@
 //   模型读数不合法（≤ 0 却要取对数、NaN、+∞）时似然为 0（对数似然 −∞）。
 
 import { startCogShare, T0 } from '../data/priors';
+import { START } from '../data/start2027';
 import { DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES } from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
@@ -87,6 +88,21 @@ export interface Observation {
   note?: string;
 }
 
+/**
+ * （M5 P5）只进游戏信号面板似然的可观测量。推演报告页的观测更新暂不接：predict 不认它（世界线网格里没有 eff 的序列），
+ * data/observations.ts 的可观测量表里也没有它，所以不并进 ObservationQuantity（那张表与报告页的输入框按它穷举）。
+ */
+export type PanelOnlyQuantity =
+  /** 世界前沿芯片的每瓦算力，FLOP/s/W（= FLOP/J）：H100 的能效 × 10^eff（世界层 eff 的定义），不含玩家自己的科技倍数。 */
+  | 'frontierFlopsPerWatt';
+
+export const PANEL_ONLY_QUANTITY_LABELS: Readonly<Record<PanelOnlyQuantity, { label: string; unit: string }>> = {
+  frontierFlopsPerWatt: { label: '前沿芯片每瓦算力', unit: 'FLOP/s/W' },
+};
+
+/** 信号面板的观测：同 Observation，可观测量多一种 PanelOnlyQuantity。似然走同一个 observationKernel / kernelLogLik。 */
+export type PanelObservation = Omit<Observation, 'quantity'> & { quantity: ObservationQuantity | PanelOnlyQuantity };
+
 /** 标准正态的 97.5% 分位数：95% 区间的半宽 = 1.96 σ。 */
 export const Z975 = 1.959963984540054;
 
@@ -116,6 +132,14 @@ export function windowMeanRate(start: number, end: number): number {
 /** 收入代理：认知工作已替代份额 → 头部实验室年化收入，美元/年。 */
 export function labRevenueFromCogShare(aCog: number): number {
   return aCog * LAB_REVENUE_PER_COG_SHARE;
+}
+
+/**
+ * （M5 P5）世界前沿芯片的每瓦算力，FLOP/s/W：世界层的 eff（每瓦算力累计进步，OOM）→ H100 × 10^eff。游戏季度读数的真值
+ * （sim/signals.ts）和信号面板的候选世界线共用这个式子。游戏里的芯片能效不读它（W-22）：sim/chips.worldChipFlopsPerJ 读的是读数的累计最大值。
+ */
+export function frontierFlopsPerWattFromEff(eff: number): number {
+  return START.engineering.chipEfficiencyH100.value * Math.pow(10, eff);
 }
 
 /** 网格插值位置：t 落在 [t_g, t_{g+1}]，权重 frac。超出网格抛错。 */
@@ -180,7 +204,7 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
 // ============================================================================
 
 /** 两段式标准差 [下侧, 上侧]，在误差分布的空间里（lognormal 为自然对数空间）。没有不确定度时返回 null。 */
-export function observationSds(obs: Observation): [number, number] | null {
+export function observationSds(obs: Observation | PanelObservation): [number, number] | null {
   const log = obs.distribution === 'lognormal';
   if (obs.ci95) {
     const [lo, hi] = obs.ci95;
@@ -209,7 +233,7 @@ export interface ObservationKernel {
 }
 
 /** 观测 → 误差分布。没有可用的不确定度时抛错。 */
-export function observationKernel(obs: Observation): ObservationKernel {
+export function observationKernel(obs: Observation | PanelObservation): ObservationKernel {
   const sds = observationSds(obs);
   if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
   const log = obs.distribution === 'lognormal';

@@ -1,7 +1,7 @@
 // chips.ts — 芯片：外购配额、库存、每瓦算力、Terafab 自产。
 //
 // 【所有权】切片 state.chips。改写接口：takeChips（ground 装机、orbital 造星时领芯片，返回实际领到的瓦数）。
-// 读：projects.completedToday（Terafab 一期完工 → 投产，良率爬坡）、world.state.eff（每瓦算力进步）、
+// 读：projects.completedToday（Terafab 一期完工 → 投产，良率爬坡）、signals.fpwPublic（公开的世界每瓦算力读数；M5 P5 W-22 起不读 world.state.eff）、
 // ground.sites 与 orbital 的设计和产线（只读，算芯片压力）。
 //
 // 【M2 的行为】
@@ -12,9 +12,9 @@
 //   外购到货量就停外购（chipPurchasePaused）；Terafab 不再全有全无，只产到“够这么多天的全部到货量（外购 + 自产）”那条线为止，
 //   当天产出 = min(产能 / 364, max(0, 线 − 库存))，按需减产、跟着领用走（terafabRunWPerYear）。
 // - 单价：外购每瓦单价保持起点值（chipPriceStartUsdPerW）；每瓦算力随世界层变好，所以每 FLOP 的价格在下降。
-// - 能效：flopsPerJ = START H100 能效 × 10^(world.state.eff)，与世界层同一条曲线。新到货按当天的 flopsPerJ 计，
-//   库存能效按瓦数加权平均（inventoryFlopsPerJ）。M4 修复 G8：再乘科技倍数与芯片能效迭代那一项（tech.chipEfficiencyRepeatMul，
-//   上限是 START 的 CMOS 上限 ÷ 当天世界的能效读数）。
+// - 能效：flopsPerJ = 公开的世界每瓦算力 signals.fpwPublic（START H100 与历次季度读数的累计最大值；M5 P5 W-22 之前是逐日的
+//   H100 × 10^(world.state.eff)）。新到货按当天的 flopsPerJ 计，库存能效按瓦数加权平均（inventoryFlopsPerJ）。M4 修复 G8：再乘
+//   科技倍数与芯片能效迭代那一项（tech.chipEfficiencyRepeatMul，上限是 START 的 CMOS 上限 ÷ 当天的公开能效读数）。
 // - Terafab：一期项目完工 → 投产。满良率产能（推导）：
 //     capacityWPerYear = 一期投资 / (外购单价 × 1 / TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR)
 //   即“每 1 美元建厂投资每年产出 TERAFAB_OUTPUT_USD_PER_CAPEX_USD_YEAR 美元的芯片（按外购价计）”，再除以外购每瓦单价
@@ -424,9 +424,12 @@ function openYieldDecision(s: GameState, m: TerafabModule): void {
   });
 }
 
-/** 当天世界的芯片能效读数，FLOP/J（= H100 × 10^eff；建造页的每瓦算力是它乘科技倍数）。stepChips 与研究页（G8 芯片能效迭代的上限）共用。 */
+/**
+ * 当天公开的世界芯片能效读数，FLOP/J（= signals.fpwPublic：START H100 与历次季度读数的累计最大值；建造页的每瓦算力是它乘科技倍数）。
+ * stepChips 与研究页（G8 芯片能效迭代的上限）共用。M5 P5（W-22）起不读 world.state.eff（真值 H100 × 10^eff 只进读数的真值）。
+ */
 export function worldChipFlopsPerJ(s: GameState): number {
-  return START.engineering.chipEfficiencyH100.value * Math.pow(10, s.world.state.eff);
+  return s.signals.fpwPublic;
 }
 
 /** 每日芯片到货与 Terafab 产出（tick 顺序 4）。 */

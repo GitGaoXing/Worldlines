@@ -37,21 +37,37 @@
 // - 复制题与参数题的接口（D5c 已实现，见下面「M5：复制题与参数题」一节）：askCycleQuestion（replication.startCycle 开轮时调，返回题目 id 或 null）、
 //   settleCycleQuestion（replication.finishCycle 结束时调）、maybeAskParamQuestion（finishCycle 之后调；第 3、8 轮结束开参数题）。
 //   参照概率用 replication 的纯函数（cyclePredictiveP、paramPosteriorP；先验 = priorGrid()）。参数题揭晓时结算（meta.ts 的 D5 段）。
+// 【M5 P5】（调度方 Q-15；复核 J 的 2.3、10 节）
+// - 每瓦算力读数：SIGNAL_KINDS 不动（它的成员与 observations.SIGNAL_NOISE、界面的格式化一一对应），新的一种放在 EXTRA_SIGNAL_KINDS：
+//   frontierFlopsPerWatt = 世界前沿芯片的每瓦算力（真值 calibrate.frontierFlopsPerWattFromEff(world.state.eff) = H100 × 10^eff，
+//   不含玩家的科技倍数），进信号面板的似然；游戏里用的是这些读数的累计最大值 fpwPublic（见下）。噪声 sd = balance.SIGNAL_FPW_LOG_SD × 科技与 Neuralink 的
+//   倍数，从 'signalsFpw' 流抽（每组读数恰好一个高斯，排在 SIGNAL_KINDS 的七个 'signals' 高斯之后）：已有各信号的读数逐位不变。
+//   读数里这一项是可选字段（values / logSd 里没有它 = 旧存档的读数，面板跳过）。
+// - 外部输入时间线（S16）：tick.stepWorldWeek 每个世界步调 recordWorldExo，把这一步喂给世界层的 WorldExo（extraComputeRel、frontierG；
+//   都是玩家自己的公开量）追加到 signals.exoPending（每周两个 float64，22 个 base64 字符，见 encodeExoWeek）。出读数那天把攒下的整段
+//   搬进这组读数的 exo（这段的最后一周紧挨读数那一周：读数的周 w 之前的 n 周 [w − n, w)），exoPending 清空。信号面板按读数里的这些段
+//   重放同一条时间线（forecast/signalPanel.ts）。旧存档读进来时 exoPending 从空串开始：读档之前那几周没有记录，面板按纯世界线推并标明。
+// - 公开每瓦算力（调度方 W-22，仿 M4 R-21）：游戏里不再逐日读 world.state.eff。signals.fpwPublic = max(START H100, 历次读数的
+//   frontierFlopsPerWatt)，出读数那天更新（tick 12b），第二天起 chips（4）、markets（8b）读到。取累计最大值而不是最新一组：读数带
+//   ±2% 的对数噪声，取最新值会让在用芯片的能效随噪声倒退；世界能效单调不减，增长期最大值几乎就是最新读数，平台期略偏高（≤ 噪声的
+//   上尾）。存档迁移（6 → 7）时置为当时的真值一次：旧版本的建造页已经逐日显示过它，置真值不多泄露，也免得能效一下退回 H100。
 // 【不许碰】别的切片；SIGNAL_KINDS 的成员和顺序（改要同步 observations.SIGNAL_NOISE、signalPanel.ts，并先和调度方商量）。
 
 import {
   CYCLE_Q_RATIOS, DAYS_PER_YEAR, FORECAST_HORIZON_YEARS, FORECAST_MIN_GAP_MINUTES, FORECAST_QUESTION_CAP, NEURALINK_SIGNAL_NOISE_FACTOR,
-  PARAM_Q_AFTER_CYCLES, PARAM_Q_X_CHOICES_YEARS, PARAM_Q_X_FIRST_YEARS, SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_INTERVAL_DAYS, SIGNAL_LOG_CAP,
+  PARAM_Q_AFTER_CYCLES, PARAM_Q_X_CHOICES_YEARS, PARAM_Q_X_FIRST_YEARS, SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_FPW_LOG_SD, SIGNAL_INTERVAL_DAYS,
+  SIGNAL_LOG_CAP,
 } from '../data/balance';
 import { SIGNAL_NOISE } from '../data/observations';
+import { START } from '../data/start2027';
 import { T0 } from '../data/priors';
-import { doublingDaysFromLog10, labRevenueFromCogShare, windowMeanRate } from '../forecast/calibrate';
+import { doublingDaysFromLog10, frontierFlopsPerWattFromEff, labRevenueFromCogShare, windowMeanRate } from '../forecast/calibrate';
 import { dayToYear, isQuarterStart, isYearStart, yearIndex } from './calendar';
 import { spotBaseUsdPerWYear } from './compute';
 import { logEvent, openDecision } from './events';
 import { neuralinkLevel } from './oversight';
 import { instrumentNoiseFactor } from './meta';
-import { gaussian, type RngStreams } from './random';
+import { gaussian, type RngStreams, type StreamId } from './random';
 import { techEffect } from './tech';
 import { daysForMinutes } from './pacing';
 import { cyclePredictiveP, cycleQuestionThresholdDays, paramPosteriorP, paramPriorP, priorGrid, replicationGrid } from './replication';
@@ -77,6 +93,28 @@ export const SIGNAL_LABELS: Readonly<Record<SignalKind, { label: string; unit: s
   robotShipmentsPerYear: { label: '通用机器人出货量', unit: '台/年' },
 };
 
+/**
+ * （M5 P5）SIGNAL_KINDS 之外的信号（见文件头【M5 P5】）：读数里是可选项，噪声从各自的流抽，排在 SIGNAL_KINDS 之后。
+ * 界面要显示它们得另加（selectWorldTab 只列 SIGNAL_KINDS）。
+ */
+export const EXTRA_SIGNAL_KINDS = ['frontierFlopsPerWatt'] as const;
+export type ExtraSignalKind = (typeof EXTRA_SIGNAL_KINDS)[number];
+/** 全部信号种类（面板的似然按这个顺序逐项看）。 */
+export const ALL_SIGNAL_KINDS = [...SIGNAL_KINDS, ...EXTRA_SIGNAL_KINDS] as const;
+export type AnySignalKind = SignalKind | ExtraSignalKind;
+
+export const EXTRA_SIGNAL_LABELS: Readonly<Record<ExtraSignalKind, { label: string; unit: string }>> = {
+  frontierFlopsPerWatt: { label: '前沿芯片每瓦算力', unit: 'FLOP/s/W' },
+};
+
+/** 额外信号的基础对数标准差（再乘噪声倍数）与抽噪声的流。 */
+const EXTRA_SIGNAL_NOISE: Readonly<Record<ExtraSignalKind, { logSd: number; stream: StreamId }>> = {
+  frontierFlopsPerWatt: { logSd: SIGNAL_FPW_LOG_SD, stream: 'signalsFpw' },
+};
+
+/** 一组读数的各信号的数：SIGNAL_KINDS 全有，EXTRA_SIGNAL_KINDS 可选（旧存档的读数没有）。 */
+export type SignalValues = Record<SignalKind, number> & Partial<Record<ExtraSignalKind, number>>;
+
 /** 读数间隔，小数年（一个季度；翻倍天数和出货量的窗口长度）。 */
 export const SIGNAL_INTERVAL_YEARS = SIGNAL_INTERVAL_DAYS / DAYS_PER_YEAR;
 
@@ -86,9 +124,14 @@ export interface SignalReading {
   day: number;
   t: number;
   /** 各信号的读数。翻倍天数与出货量是刚过去那个季度（[t − SIGNAL_INTERVAL_YEARS, t]）的窗口值。 */
-  values: Record<SignalKind, number>;
+  values: SignalValues;
   /** 生成这组读数时各信号用的对数标准差（似然用；Neuralink 升级、科技会让后来的读数更准）。 */
-  logSd: Record<SignalKind, number>;
+  logSd: SignalValues;
+  /**
+   * （M5 P5）世界层的外部输入时间线：这组读数之前的 n 周（[w − n, w)，w = 读数那一周）每个世界步喂的 extraComputeRel 与 frontierG，
+   * 每周 EXO_WEEK_CHARS 个字符（encodeExoWeek）。没有 = 没有记录（旧存档读档之前的读数，面板按纯世界线推）。
+   */
+  exo?: string;
 }
 
 /** 题型（M5）：年终里程碑题 / 复制题（下一轮会不会在 X 天内完成）/ 参数题（T 是否短于 X 年，揭晓时结算）。 */
@@ -154,10 +197,104 @@ export interface SignalsState {
   prevTrue: SignalPrevTrue | null;
   questions: ForecastQuestion[];
   nextQuestionId: number;
+  /**
+   * （M5 P5）上一组读数之后各世界步的外部输入（encodeExoWeek 逐周拼接），出下一组读数时整段搬进那组读数的 exo。
+   * 都是玩家自己的公开量（在轨与出租的深空算力、Grok 的 G）。
+   */
+  exoPending: string;
+  /**
+   * （M5 P5，W-22）公开的世界前沿芯片每瓦算力，FLOP/s/W（= FLOP/J）：起点数据（START H100）与历次读数里 frontierFlopsPerWatt 的累计最大值。
+   * 游戏里凡是要“世界芯片能效”的地方（chips.worldChipFlopsPerJ → 建造页的每瓦算力、研究页 G8 的上限；markets 的服务能力）只读它，
+   * 不读 world.state.eff：游戏里的值只是面板似然拿到的同一组季度读数的确定函数，不多带面板没有的信息。
+   */
+  fpwPublic: number;
 }
 
 export function initSignals(_ctx: InitContext): SignalsState {
-  return { readings: [], prevTrue: null, questions: [], nextQuestionId: 1 };
+  return { readings: [], prevTrue: null, questions: [], nextQuestionId: 1, exoPending: '', fpwPublic: START.engineering.chipEfficiencyH100.value };
+}
+
+/** （M5 P5，W-22）新的一组读数进来后更新公开的每瓦算力：取累计最大值（读数噪声不让能效倒退）。读数里没有这一项时不变。 */
+export function publicFpwAfter(prev: number, r: SignalReading): number {
+  const v = r.values.frontierFlopsPerWatt;
+  return v !== undefined && v > prev ? v : prev;
+}
+
+// ============================================================================
+// 外部输入时间线（M5 P5）：每个世界步两个 float64（extraComputeRel、frontierG；null 记 NaN），小端，base64 不补 '='
+// ============================================================================
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_INV: Int8Array = (() => {
+  const a = new Int8Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) a[B64.charCodeAt(i)] = i;
+  return a;
+})();
+/** 每个世界步的字符数：16 字节 → 22 个 base64 字符（最后一组只有一个字节，两个字符，不补 '='）。 */
+export const EXO_WEEK_CHARS = 22;
+const EXO_BUF = new ArrayBuffer(16);
+const EXO_VIEW = new DataView(EXO_BUF);
+const EXO_BYTES = new Uint8Array(EXO_BUF);
+
+/** 一个世界步的外部输入 → EXO_WEEK_CHARS 个字符（确定性；float64 原样，逐位可还原）。 */
+export function encodeExoWeek(extraComputeRel: number, frontierG: number | null): string {
+  EXO_VIEW.setFloat64(0, extraComputeRel, true);
+  EXO_VIEW.setFloat64(8, frontierG === null ? NaN : frontierG, true);
+  let out = '';
+  for (let i = 0; i < 15; i += 3) {
+    const n = (EXO_BYTES[i] << 16) | (EXO_BYTES[i + 1] << 8) | EXO_BYTES[i + 2];
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + B64[n & 63];
+  }
+  const last = EXO_BYTES[15];
+  return out + B64[last >> 2] + B64[(last & 3) << 4];
+}
+
+/** 一段外部输入有几周；长度不是 EXO_WEEK_CHARS 的整数倍（损坏）时为 −1。 */
+export function exoWeeks(str: string): number {
+  return str.length % EXO_WEEK_CHARS === 0 ? str.length / EXO_WEEK_CHARS : -1;
+}
+
+/**
+ * 解码一段外部输入：第 i 周写进 extra[at + i]、frontierG[at + i]（null 写 NaN）。返回周数；字符不合法时返回 −1（已写的不回滚）。
+ * 不分配内存（信号面板建表时用）。
+ */
+export function decodeExoInto(str: string, extra: Float64Array, frontierG: Float64Array, at: number): number {
+  const n = exoWeeks(str);
+  if (n < 0) return -1;
+  for (let w = 0; w < n; w++) {
+    const base = w * EXO_WEEK_CHARS;
+    for (let i = 0, c = base; i < 15; i += 3, c += 4) {
+      const a = b64At(str, c), b = b64At(str, c + 1), d = b64At(str, c + 2), e = b64At(str, c + 3);
+      if ((a | b | d | e) < 0) return -1;
+      const v = (a << 18) | (b << 12) | (d << 6) | e;
+      EXO_BYTES[i] = (v >> 16) & 255; EXO_BYTES[i + 1] = (v >> 8) & 255; EXO_BYTES[i + 2] = v & 255;
+    }
+    const a = b64At(str, base + 20), b = b64At(str, base + 21);
+    if ((a | b) < 0 || (b & 15) !== 0) return -1;
+    EXO_BYTES[15] = (a << 2) | (b >> 4);
+    extra[at + w] = EXO_VIEW.getFloat64(0, true);
+    frontierG[at + w] = EXO_VIEW.getFloat64(8, true);
+  }
+  return n;
+}
+
+function b64At(str: string, i: number): number {
+  const c = str.charCodeAt(i);
+  return c < 128 ? B64_INV[c] : -1;
+}
+
+/** 解码成普通数组（测试与诊断用）。损坏时返回 null。 */
+export function decodeExo(str: string): { extraComputeRel: number[]; frontierG: (number | null)[] } | null {
+  const n = exoWeeks(str);
+  if (n < 0) return null;
+  const e = new Float64Array(n), g = new Float64Array(n);
+  if (decodeExoInto(str, e, g, 0) !== n) return null;
+  return { extraComputeRel: Array.from(e), frontierG: Array.from(g, (x) => (Number.isNaN(x) ? null : x)) };
+}
+
+/** tick.stepWorldWeek 在每个世界步推进之前调：记下这一步喂给世界层的外部输入。 */
+export function recordWorldExo(s: GameState, extraComputeRel: number, frontierG: number | null): void {
+  s.signals.exoPending += encodeExoWeek(extraComputeRel, frontierG);
 }
 
 // ============================================================================
@@ -174,14 +311,17 @@ export interface SignalTruth {
   aCog: number;
   robotProductionPerYear: number;
   computeRentUsdPerWYear: number;
+  /** （M5 P5）世界前沿芯片的每瓦算力，FLOP/s/W。没有时不出这一项读数（也不抽它的噪声）。 */
+  frontierFlopsPerWatt?: number;
 }
 
-/** 游戏当下的真值（world.reading 与现货租金）。 */
+/** 游戏当下的真值（world.reading、world.state.eff 与现货租金）。 */
 export function signalTruthNow(s: GameState): SignalTruth {
   const r = s.world.reading;
   return {
     t: r.t, horizonHours: r.horizonHours, researchSpeedup: r.researchSpeedup, aiPowerGW: r.aiPowerGW, aCog: r.aCog,
     robotProductionPerYear: r.robotProductionPerYear, computeRentUsdPerWYear: spotBaseUsdPerWYear(s),
+    frontierFlopsPerWatt: frontierFlopsPerWattFromEff(s.world.state.eff),
   };
 }
 
@@ -191,9 +331,9 @@ export function cappedDoublingDays(hStart: number, hEnd: number, years: number):
   return d < SIGNAL_DOUBLING_DAYS_CAP ? d : SIGNAL_DOUBLING_DAYS_CAP;
 }
 
-/** 一组读数的真值：当下的真值 cur，加上上一季度边界的真值 prev（窗口类信号用）。 */
-export function trueSignalValues(cur: SignalTruth, prev: SignalPrevTrue): Record<SignalKind, number> {
-  return {
+/** 一组读数的真值：当下的真值 cur，加上上一季度边界的真值 prev（窗口类信号用）。每瓦算力只在 cur 里有时才有。 */
+export function trueSignalValues(cur: SignalTruth, prev: SignalPrevTrue): SignalValues {
+  const out: SignalValues = {
     horizonHours: cur.horizonHours,
     horizonDoublingDays: cappedDoublingDays(prev.horizonHours, cur.horizonHours, cur.t - prev.t),
     researchSpeedup: cur.researchSpeedup,
@@ -202,6 +342,8 @@ export function trueSignalValues(cur: SignalTruth, prev: SignalPrevTrue): Record
     computeRentUsdPerWYear: cur.computeRentUsdPerWYear,
     robotShipmentsPerYear: windowMeanRate(prev.robotProductionPerYear, cur.robotProductionPerYear),
   };
+  if (cur.frontierFlopsPerWatt !== undefined) out.frontierFlopsPerWatt = cur.frontierFlopsPerWatt;
+  return out;
 }
 
 /** 现在的噪声倍数：科技（evals 等）× Neuralink 等级（各种信号共用的部分）。 */
@@ -209,27 +351,43 @@ export function signalNoiseMultiplier(s: GameState): number {
   return techEffect(s, 'signalNoise') * (NEURALINK_SIGNAL_NOISE_FACTOR[neuralinkLevel(s)] ?? 1);
 }
 
-/** （M5）按种的噪声倍数：signalNoiseMultiplier(s) × 仪器的倍数（meta.instrumentNoiseFactor，E5；地基恒为 1，逐位等于共用的倍数）。 */
-export function signalNoiseMultipliers(s: GameState): Record<SignalKind, number> {
+/**
+ * （M5）按种的噪声倍数：signalNoiseMultiplier(s) × 仪器的倍数（meta.instrumentNoiseFactor，E5；地基恒为 1，逐位等于共用的倍数）。
+ * （M5 P5）EXTRA_SIGNAL_KINDS 只乘共用的倍数（仪器不覆盖它们）。
+ */
+export function signalNoiseMultipliers(s: GameState): SignalValues {
   const base = signalNoiseMultiplier(s);
-  const out = {} as Record<SignalKind, number>;
+  const out = {} as SignalValues;
   for (const k of SIGNAL_KINDS) out[k] = base * instrumentNoiseFactor(s, k);
+  for (const k of EXTRA_SIGNAL_KINDS) out[k] = base;
   return out;
 }
 
 /**
  * 给真值加噪声，得到一组读数：按 SIGNAL_KINDS 的顺序各抽一个 'signals' 流的标准正态。noiseMult 是各种共用的倍数，或按种的表（M5）。
  * 真值不是有限正数时（不应发生）读数记 0，信号面板会跳过它，存档里也不会出现 NaN/±Infinity。
+ * （M5 P5）然后 EXTRA_SIGNAL_KINDS 里真值给了的各抽一个自己那条流的标准正态（EXTRA_SIGNAL_NOISE；按种的表里没有它时倍数取 1）：
+ * 'signals' 流的消耗不变，所以已有各信号的读数逐位不变。
  */
 export function makeSignalReading(
-  streams: RngStreams, day: number, t: number, truth: Readonly<Record<SignalKind, number>>, noiseMult: number | Readonly<Record<SignalKind, number>>,
+  streams: RngStreams, day: number, t: number, truth: Readonly<SignalValues>, noiseMult: number | Readonly<SignalValues>,
 ): SignalReading {
-  const values = {} as Record<SignalKind, number>;
-  const logSd = {} as Record<SignalKind, number>;
+  const values = {} as SignalValues;
+  const logSd = {} as SignalValues;
   for (const k of SIGNAL_KINDS) {
     const sd = SIGNAL_NOISE[k].logSd * (typeof noiseMult === 'number' ? noiseMult : noiseMult[k]);
     const z = gaussian(streams, 'signals');
     const v = truth[k] * Math.exp(sd * z);
+    values[k] = Number.isFinite(v) && v > 0 ? v : 0;
+    logSd[k] = sd;
+  }
+  for (const k of EXTRA_SIGNAL_KINDS) {
+    const x = truth[k];
+    if (x === undefined) continue;
+    const spec = EXTRA_SIGNAL_NOISE[k];
+    const sd = spec.logSd * (typeof noiseMult === 'number' ? noiseMult : (noiseMult[k] ?? 1));
+    const z = gaussian(streams, spec.stream);
+    const v = x * Math.exp(sd * z);
     values[k] = Number.isFinite(v) && v > 0 ? v : 0;
     logSd[k] = sd;
   }
@@ -342,7 +500,11 @@ export function stepSignals(s: GameState): void {
     const cur = signalTruthNow(s);
     const prev = sg.prevTrue;
     if (s.day > 0 && prev !== null && Math.abs(cur.t - prev.t - SIGNAL_INTERVAL_YEARS) < T_EPS) {
-      sg.readings.push(makeSignalReading(s.rng, s.day, cur.t, trueSignalValues(cur, prev), signalNoiseMultipliers(s)));
+      const r = makeSignalReading(s.rng, s.day, cur.t, trueSignalValues(cur, prev), signalNoiseMultipliers(s));
+      // （M5 P5）上一组读数以来的外部输入搬进这组读数（没有记录时不写这个字段）
+      if (sg.exoPending.length > 0) { r.exo = sg.exoPending; sg.exoPending = ''; }
+      sg.fpwPublic = publicFpwAfter(sg.fpwPublic, r);
+      sg.readings.push(r);
       if (sg.readings.length > SIGNAL_LOG_CAP) sg.readings.splice(0, sg.readings.length - SIGNAL_LOG_CAP);
     }
     sg.prevTrue = { t: cur.t, horizonHours: cur.horizonHours, robotProductionPerYear: cur.robotProductionPerYear };

@@ -28,6 +28,8 @@ import { initSwarm } from '../sim/swarm';
 import { initBrain } from '../sim/brain';
 import { initRun } from '../sim/meta';
 import { emptyExposureWeeks } from '../sim/oversight';
+import { reconstructPublicWeeks } from '../sim/selectors';
+import { frontierFlopsPerWattFromEff } from '../forecast/calibrate';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -393,6 +395,11 @@ function migrate5to6(o: Json): Json {
  * - signals.questions[i].kind：不写，缺省读作 'milestone'（signals.questionKind）。events.announced 里旧的 'ms:K1'、'ms:K2' 保留。
  * - world.params：补先验 v1.3 的 sigR = 1（研究投入里人力与实验算力的替代弹性；旧存档的世界线是在 v1.2 下抽的，那一版固定为 1，
  *   即柯布-道格拉斯），迁移后世界层接着跑与没存过档的那一局逐位相同。玩家这一侧的研究用公开参数（先验中位 σ_R = 0.8），照当前版本算。
+ * - （P5，调度方 Q-15）rng：补随机流 signalsFpw（每瓦算力读数的噪声）。events：补 publicWeeks（公开事件宣布时的世界层周数），
+ *   由 selectors.reconstructPublicWeeks 从世界层的状态还原（与宣布时登记的值相同）。signals：补 exoPending = ''（外部输入时间线
+ *   从读档起记；读档之前的读数没有 exo，信号面板按纯世界线推那几周并在结果里标明 exoMissingWeeks）。旧读数没有每瓦算力，面板跳过。
+ *   signals.fpwPublic（W-22，公开的世界每瓦算力）一律置为存档当时的真值 H100 × 10^eff：旧版本的建造页逐日显示过它，不多泄露，
+ *   也免得芯片能效一下退回 H100（3 → 4 迁移调的是当前的 initSignals，那里给的 H100 起点值在这里覆盖掉）。之后按读数的累计最大值走。
  * 注意：M5 期间不发布，后面的包（一波、P5）要加的存档字段直接加进这个迁移（Q-15）；这里调的是当前代码的 initX——M5 发布之后
  * 谁再改这些 initX 的形状，要先把这里写死成第 7 版的值。
  */
@@ -400,6 +407,8 @@ function migrate6to7(o: Json): Json {
   const seed = (o.seed as number) | 0;
   const rng = { ...(o.rng as Json) };
   if (typeof rng.replication !== 'number') rng.replication = deriveStreamSeed(seed, 'replication');
+  if (typeof rng.signalsFpw !== 'number') rng.signalsFpw = deriveStreamSeed(seed, 'signalsFpw');
+  const p5 = p5Fields(o, true);
   const ov = o.oversight as Json;
   const delegations = { ...(ov.delegations as Json) };
   if (delegations.deepSpace === undefined) delegations.deepSpace = { autonomy: 0, sinceDay: null, lastRunDay: null };
@@ -417,11 +426,29 @@ function migrate6to7(o: Json): Json {
   const out: Json = {};
   for (const k of Object.keys(o)) {
     if (k in added) continue;
-    out[k] = k === 'rng' ? rng : k === 'oversight' ? oversight : k === 'tech' ? { ...tech, ...cache, levels } : k === 'world' ? world : o[k];
+    out[k] = k === 'rng' ? rng : k === 'oversight' ? oversight : k === 'tech' ? { ...tech, ...cache, levels } : k === 'world' ? world
+      : k === 'events' ? p5.events : k === 'signals' ? p5.signals : o[k];
     if (k === 'lunar') Object.assign(out, added);
   }
   for (const k of Object.keys(added)) if (!(k in out)) out[k] = added[k];
   return out;
+}
+
+/**
+ * （P5）events.publicWeeks、signals.exoPending 与 signals.fpwPublic：缺的补上（publicWeeks 用 selectors.reconstructPublicWeeks 还原，
+ * exoPending 从空串起，fpwPublic 取存档当时的真值 H100 × 10^eff），已有的原样保留；forceFpw 时 fpwPublic 不管有没有都置为真值
+ * （6 → 7 迁移：3 → 4 迁移已经按当前的 initSignals 放了 H100 起点值）。6 → 7 迁移与第 7 版开发存档的读档补丁共用。
+ */
+function p5Fields(o: Json, forceFpw: boolean): { events: Json; signals: Json } {
+  const ev = o.events as Json, sg = o.signals as Json;
+  const events = ev.publicWeeks !== null && typeof ev.publicWeeks === 'object' ? ev
+    : { ...ev, publicWeeks: reconstructPublicWeeks(o as unknown as Pick<GameState, 'events' | 'world'>) };
+  let signals = typeof sg.exoPending === 'string' ? sg : { ...sg, exoPending: '' };
+  if (forceFpw || typeof sg.fpwPublic !== 'number') {
+    const eff = ((o.world as Json).state as Json).eff as number;
+    signals = { ...signals, fpwPublic: frontierFlopsPerWattFromEff(eff) };
+  }
+  return { events, signals };
 }
 
 /** 迁移表：键是“从哪一版”。 */
@@ -475,6 +502,16 @@ export function deserializeState(
   if (env.schema === 7) {
     const w = (env.state as { world?: { params?: Record<string, unknown> } }).world;
     if (w?.params && typeof w.params.sigR !== 'number') w.params = { ...w.params, sigR: V7_LEGACY_SIG_R };
+    // 开发中的第 7 版存档（P5 之前出的）：没有每瓦算力的随机流、公开事件的登记周数、外部输入时间线、公开每瓦算力。与 6 → 7 同口径补
+    // （publicWeeks 由还原函数补，与登记值相同；时间线从读档起记，读档之前的几周面板按纯世界线推并标明；fpwPublic 缺的取当时的真值）。
+    const st = env.state as Json;
+    if (st.rng !== null && typeof st.rng === 'object' && typeof (st.rng as Json).signalsFpw !== 'number') {
+      st.rng = { ...(st.rng as Json), signalsFpw: deriveStreamSeed(((st.seed as number) | 0), 'signalsFpw') };
+    }
+    if (st.events !== null && typeof st.events === 'object' && st.signals !== null && typeof st.signals === 'object' && st.world !== null && typeof st.world === 'object') {
+      const p5 = p5Fields(st, false);
+      st.events = p5.events; st.signals = p5.signals;
+    }
   }
   try {
     const migrated = env.schema < target ? migrate(env.state as Record<string, unknown>, env.schema, target, opts.migrations ?? MIGRATIONS) : env.state;

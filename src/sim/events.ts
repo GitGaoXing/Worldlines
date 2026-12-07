@@ -150,10 +150,19 @@ export interface EventsState {
   regBonus: number;
   /** 监管减速开始时的世界时间（小数年）；没有为 null。复审用。 */
   govSeenT: number | null;
+  /**
+   * （M5 P5）公开的世界线事件宣布时世界层已经推进的周数（world.steps）：键与 announced 相同（'winter'、'winterEnd'、'gov'、'ms:<键>'），
+   * 宣布时登记（含开局静默登记的里程碑）。信号面板的公开事件读它（selectors.publicWorldEvents）。旧存档读档时由
+   * selectors.reconstructPublicWeeks 从世界层的状态还原（save/codec.ts）。
+   */
+  publicWeeks: Record<string, number>;
 }
 
 export function initEvents(_ctx: InitContext): EventsState {
-  return { pending: null, queue: [], log: [], nextLogSeq: 1, nextDecisionId: 1, nextBoardDay: -1, nextModelReleaseDay: -1, announced: [], regShiftYears: 0, regBonus: 0, govSeenT: null };
+  return {
+    pending: null, queue: [], log: [], nextLogSeq: 1, nextDecisionId: 1, nextBoardDay: -1, nextModelReleaseDay: -1, announced: [], regShiftYears: 0, regBonus: 0, govSeenT: null,
+    publicWeeks: {},
+  };
 }
 
 // ============================================================================
@@ -445,6 +454,7 @@ function checkWorldMilestones(s: GameState, silent: boolean): void {
     const k = MILESTONE_KEYS[i];
     if (ms[k] === undefined || hasAnnounced(ev, 'ms:', k)) continue;
     ev.announced.push('ms:' + k);
+    ev.publicWeeks['ms:' + k] = s.world.steps;   // M5 P5：宣布时登记周数
     if (k === 'AR') recordResearchAutomationAnchor(s);   // 修复包 G5b：公开那天的快照前沿 G 记成玩家这一侧的 G_AR（research.ts【信息边界】）
     if (silent) continue;
     if (k === 'ROB') ev.announced.push('robPending'); // M4-I：月面机器人要等 'robEarly' 或 'robAdopted' 才完全自主（见 checkWorldEvents）
@@ -458,15 +468,18 @@ function checkWorldEvents(s: GameState): void {
   const w = isWinter(s);
   if (w && !hasKey(ev, 'winter')) {
     ev.announced.push('winter');
+    ev.publicWeeks.winter = s.world.steps;   // M5 P5：宣布时登记周数
     logEvent(s, 'world', '投资寒冬开始：资本市场转冷，估值打折、增发折价和发债利率上升，算力租金下跌', 'bad');
   } else if (!w && hasKey(ev, 'winter') && !hasKey(ev, 'winterEnd')) {
     ev.announced.push('winterEnd');
+    ev.publicWeeks.winterEnd = s.world.steps;
     logEvent(s, 'world', '投资寒冬结束：融资环境恢复正常', 'good');
   }
   const gu = s.world.state.govUntil, t = s.world.reading.t;
   if (gu !== null && t < gu && !hasKey(ev, 'gov')) {
     ev.announced.push('gov');
     ev.govSeenT = t;
+    ev.publicWeeks.gov = s.world.steps;
     logEvent(s, 'world', '监管减速：各国收紧前沿 AI 的训练与部署审批，前沿进展放慢；你的研发和扩建项目也要排队等批文', 'bad');
     openDecision(s, makeRegulatoryDecision(s, 'start'));
   } else if (hasKey(ev, 'gov')) {

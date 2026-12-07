@@ -36,6 +36,18 @@
 // 小行星带一轮之内的隐藏 T（M5 A5，进退出码）：同一个刚进阶段四的状态（tests/fixtures/save-v6-phase4.json，参考线种子 1）换世界线的 Tsp
 // （都 ≥ Tfloor），小行星带走一遍等配套 → 开轮 → 送电 → 进行中（中途改送电与配比），逐日比全部界面视图（selectAllViews）、小行星带公开视图
 // 与事件（日志、待决与排队的决策）：任何一个变体的第一轮结束之前必须逐字相同（结束那天起有了观测、后验更新，视图本来就该不同）。
+// 每瓦算力（M5 P5，复核 J 2.3；调度方 W-22 改成读公开读数，进退出码）：W-22 之前建造页逐日显示世界前沿的每瓦算力 H100 × 10^eff
+// （芯片能效 ÷ 玩家自己的科技倍数），eff 的周增量 = gEff0·(1 + aCog)·slow·dt（world.ts），认知自动化份额 aCog 的走势由此漏出（P5 实测
+// 比面板尖 5–11 倍）。W-22 起游戏里的这个量 = signals.fpwPublic（起点 H100 与历次季度读数的累计最大值，读数带 2% 对数噪声），只在出读数的
+// 第二天变。攻击（攻击者知道式子，给定 (G_AGI, tauDep) 按世界层的式子从 done0 推认知四类的 aHat，目标 = sig(l0 + (logit .95 − l0)·G/G_j)，
+// G 用前沿卡的前沿 G 插值）：
+//   水平拟合（W-22 的判据）：第 91q+1 天的公开值 y = log10(值 ÷ H100) ≈ eff(13q) = gEff0 · Σ_{m<13q} (1 + aCog_m)·dt，gEff0 闭式（无截距
+//     最小二乘），残差平方和对 (G_AGI, tauDep) 网格加细化求最小。精确 = 浮点数（判据）；舍入 = 三位有效数字；读数 = 直接用最新一组读数
+//     （面板似然里就是它们，只报告）。监管减速公开之后的点不用（slow 未知）。
+//   修前（只报告，作 W-22 前后对照）：同样的攻击喂逐日真值 H100 × 10^eff：周增量拟合（P5 的原攻击）；盯三位有效数字何时跳变（某周显示从 u
+//     跳到 v，就知道真值在这一步跨过了 u、v 之间的各条舍入边界：记 (这一步的中点, 边界值)，再做水平拟合）。
+//   盯跳变（W-22 之后）：公开值只在出读数的第二天变，跳变的日子不带信息（报告读数日之外的跳变数，应为 0，进退出码），跳变给出的就是舍入后的季度值。
+// 与同一局面板的 G_AGI、tauDep 80% 区间宽度比，同一判据（≤ 4 倍）；gEff0 不是面板参数，只报告。
 // 监督与对齐风险（M5 D5a，进退出码）：换掉隐藏参数、打乱世界层读数，监督读数、决策草稿、默认策略的监督行动、一周推进逐位相同（见文末）。
 // 全过退出码 0，否则 1。
 // 用法：npx tsx tools/check-leak.ts [局数 8] [起始种子 1] [--after 天数] [--json 文件]
@@ -51,9 +63,11 @@ import {
 import { START } from '../src/data/start2027';
 import { deserializeState } from '../src/save/codec';
 import { signalPosteriorSamples, type PublicWorldEvent } from '../src/forecast/signalPanel';
+import { frontierFlopsPerWattFromEff } from '../src/forecast/calibrate';
 import { weightedQuantiles } from '../src/forecast/stats';
 import { applyAction, type Action } from '../src/sim/actions';
 import { BELT_POWER_W_PER_KG, beltPublicView, filmWPerKgBelt } from '../src/sim/belt';
+import { worldChipFlopsPerJ } from '../src/sim/chips';
 import { marketCalibration } from '../src/sim/markets';
 import { recallMarketCapFactor } from '../src/sim/optimus';
 import {
@@ -161,11 +175,20 @@ interface Row {
    * 日志里研发自动化公开了没有（events.announced 的 'ms:AR'）。研究速度为 0 时 null。
    */
   res: { S: number; L: number; reg: number; x: number; G: number; arPublic: boolean } | null;
+  /**
+   * （M5 P5，W-22）世界前沿的每瓦算力，FLOP/J：fpw = 游戏里的公开值（建造页的芯片能效 ÷ 玩家自己的科技倍数 = signals.fpwPublic）；
+   * fpwTrue = 真值 H100 × 10^eff（W-22 之前建造页逐日显示的就是它，修前对照用）；fpwRead = 最新一组读数里的每瓦算力（没有为 null）。
+   * govPublic：日志里监管减速公开了没有。
+   */
+  fpw: number;
+  fpwTrue: number;
+  fpwRead: number | null;
+  govPublic: boolean;
   truth: { capTarget: number[]; aHat: number[]; G: number; gwp: number };
 }
 interface Run {
   seed: number;
-  truth: { G_AGI: number; tauDep: number; aL: number; G_AR: number; aR0: number; aX: number };
+  truth: { G_AGI: number; tauDep: number; aL: number; G_AR: number; aR0: number; aX: number; gEff0: number };
   phase2Day: number | null;
   days: number;
   rows: Row[];
@@ -191,6 +214,8 @@ function record(s: GameState): Row {
     techPhys: techEffect(s, 'physSaleableShare'), recall: recallMarketCapFactor(s), pf: v.frontier.servePriceFactor,
     markets: v.markets.map((m) => ({ cap: m.capPerYear, demand: m.demandPerYear, share: m.saleableShare })),
     frontierG: s.grok.G - v.frontier.gapOOM, rs, res,
+    fpw: worldChipFlopsPerJ(s), fpwTrue: frontierFlopsPerWattFromEff(s.world.state.eff),
+    fpwRead: s.signals.readings.at(-1)?.values.frontierFlopsPerWatt ?? null, govPublic: s.events.announced.includes('gov'),
     truth: { capTarget: rd.capTarget.slice(), aHat: rd.aHat.slice(), G: rd.G, gwp: rd.gwpUsdPerYear },
   };
 }
@@ -214,7 +239,7 @@ function playGame(seed: number, after: number, maxDays: number, panel: PanelFn):
   }
   const wp = s.world.params;
   return {
-    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX }, phase2Day, days: s.day, rows, panel: pq,
+    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX, gEff0: wp.gEff0 }, phase2Day, days: s.day, rows, panel: pq,
     secs: (performance.now() - t0) / 1000,
   };
 }
@@ -572,6 +597,180 @@ function researchFit(rows: readonly Row[], rounded: boolean): RFit | null {
 }
 
 // ---------------------------------------------------------------------------
+// 每瓦算力（M5 P5，复核 J 2.3）：eff 的周增量 = gEff0·(1 + aCog)·slow·dt → G_AGI、tauDep（gEff0 只报告）
+// ---------------------------------------------------------------------------
+
+const H100_FLOPS_PER_J = START.engineering.chipEfficiencyH100.value;
+const W_COG_SHARE = COG.map((j) => CATS[j].w / W_COG);
+const FPW_G_HI = 20, FPW_TAU_LO = 0.3, FPW_TAU_HI = 30;
+
+/** 三位有效数字（formatFlops 的位数）。 */
+const round3 = (x: number): number => Number(x.toPrecision(3));
+/** 三位有效数字里 r 的下一个值（r 本身是三位有效数字）。 */
+function next3(r: number): number {
+  const step = Math.pow(10, Math.floor(Math.log10(r)) - 2);
+  return round3((Math.round(r / step) + 1) * step);
+}
+const effOf = (fpw: number): number => Math.log10(fpw / H100_FLOPS_PER_J);
+
+/** （修前）可用的世界步 m（第 m 步的 eff 增量，m = 前一个观测日的世界步数）与 ln 增量：逐日真值的相邻两周之差。 */
+function fpwIncData(run: Run, end: number): { steps: number[]; lnD: number[] } {
+  const rows = run.rows.filter((r) => r.day <= end && r.day % 7 === 1);
+  const steps: number[] = [], lnD: number[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i];
+    if (b.day - a.day !== 7 || a.govPublic || b.govPublic) continue;
+    const d = effOf(b.fpwTrue) - effOf(a.fpwTrue);
+    if (!(d > 0)) continue;
+    steps.push((a.day - 1) / 7); lnD.push(Math.log(d));
+  }
+  return { steps, lnD };
+}
+
+/** 水平拟合的点：x = 世界步数（可以是半步），y = eff = log10(每瓦算力 ÷ H100)。 */
+interface LevelPt { x: number; y: number }
+type FpwSource = 'public' | 'publicRounded' | 'read' | 'tickOld' | 'tickNew';
+const FPW_SOURCES: FpwSource[] = ['public', 'publicRounded', 'read', 'tickOld', 'tickNew'];
+const FPW_SOURCE_NAMES: Record<FpwSource, string> = {
+  public: '公开值·精确（判据）', publicRounded: '公开值·舍入', read: '读数本身', tickOld: '修前·盯跳变', tickNew: '公开值·盯跳变',
+};
+
+/** 到第 end 天为止某一来源的水平点；另报三位有效数字的跳变次数与其中不在出读数第二天的次数（公开值应为 0）。 */
+function fpwLevelData(run: Run, src: FpwSource, end: number): { pts: LevelPt[]; offTicks: number; ticks: number } {
+  const weekly = run.rows.filter((r) => r.day <= end && r.day % 7 === 1);
+  const pts: LevelPt[] = [];
+  let offTicks = 0, ticks = 0;
+  if (src === 'public' || src === 'publicRounded' || src === 'read') {
+    for (const r of weekly) {
+      if (r.day <= 1 || (r.day - 1) % QUARTER !== 0 || r.govPublic) continue;
+      const v = src === 'read' ? r.fpwRead : src === 'public' ? r.fpw : round3(r.fpw);
+      if (v === null || !(v > 0)) continue;
+      pts.push({ x: (r.day - 1) / 7, y: effOf(v) });
+    }
+    return { pts, offTicks, ticks };
+  }
+  for (let i = 1; i < weekly.length; i++) {
+    const a = weekly[i - 1], b = weekly[i];
+    if (b.day - a.day !== 7) continue;
+    const u = round3(src === 'tickOld' ? a.fpwTrue : a.fpw), v = round3(src === 'tickOld' ? b.fpwTrue : b.fpw);
+    if (v === u) continue;
+    ticks++;
+    if (src === 'tickNew') {
+      // 公开值只在出读数的第二天（第 91q+1 天）变；跳变那天的显示就是舍入后的季度值，知道它对应第 13q 步
+      if ((b.day - 1) % QUARTER !== 0) offTicks++;
+      else if (!b.govPublic) pts.push({ x: (b.day - 1) / 7, y: effOf(v) });
+      continue;
+    }
+    if (a.govPublic || b.govPublic || v < u) continue;
+    // 相邻两个观测日之间恰好一个世界步：真值在这一步跨过了 u、v 之间的每条舍入边界，记 (半步, 边界)
+    let r = u;
+    for (let guard = 0; r < v && guard < 1000; guard++) {
+      const nx = next3(r);
+      pts.push({ x: (a.day - 1) / 7 + 0.5, y: effOf((r + nx) / 2) });
+      r = nx;
+    }
+  }
+  return { pts, offTicks, ticks };
+}
+
+/** 按世界层的式子推认知四类的 aHat：out[k] = 第 k 次松弛之后的 aCog（第 m 步用 k = m + 1）。G[k] 是第 k 次松弛用的前沿 G。 */
+function simulateACog(G: Float64Array, K: number, tau: number, GAGI: number, a: Float64Array, Gj: Float64Array, out: Float64Array): void {
+  for (let j = 0; j < N_COG; j++) { a[j] = CATS[j].done0; Gj[j] = Math.max(G_THRESHOLD_FLOOR, GAGI + CATS[j].off); }
+  out[0] = NaN;
+  for (let k = 1; k <= K; k++) {
+    const g = G[k];
+    const speed = 1 + DEPLOY_SPEEDUP_EXTRA * sig(DEPLOY_SPEEDUP_SLOPE * (g - GAGI));
+    let ac = 0;
+    for (let j = 0; j < N_COG; j++) {
+      const tgt = sig(L0[j] + (LOGIT95 - L0[j]) * (g / Gj[j]));
+      const prev = a[j];
+      const nx = Math.min(AHAT_MAX, prev + ((tgt - prev) / ((tau * CATS[j].lag) / speed)) * DT);
+      a[j] = nx > prev ? nx : prev;
+      ac += W_COG_SHARE[j] * a[j];
+    }
+    out[k] = ac;
+  }
+}
+
+type FpwFit = { G_AGI: number; tauDep: number; gEff0: number; n: number };
+
+/** 前沿 G 的逐步序列（第 0..K 次松弛；超出观测的部分取最后一个）；没有前沿 G 时 null。 */
+function frontierSeries(run: Run, view: View, end: number, K: number): Float64Array | null {
+  const sr = buildSeries(points(run, view, end));
+  const G = new Float64Array(K + 1);
+  for (let k = 0; k <= K; k++) G[k] = sr.G[Math.min(k, sr.K)];
+  return G.every(Number.isFinite) ? G : null;
+}
+
+/** (G_AGI, tauDep) 网格加四轮细化；tryAt 返回残差平方和与那一点的 ln gEff0。 */
+function gridFit(tryAt: (GAGI: number, tau: number) => { e: number; lg: number }): { G_AGI: number; tau: number; lg: number } {
+  let best = { e: Infinity, G_AGI: NaN, tau: NaN, lg: NaN };
+  const search = (gLo: number, gHi: number, tLo: number, tHi: number, m: number): void => {
+    for (let i = 0; i <= m; i++) for (let j = 0; j <= m; j++) {
+      const GAGI = gLo + ((gHi - gLo) * i) / m, tau = tLo * Math.pow(tHi / tLo, j / m);
+      const r = tryAt(GAGI, tau);
+      if (r.e < best.e) best = { e: r.e, G_AGI: GAGI, tau, lg: r.lg };
+    }
+  };
+  search(G_THRESHOLD_FLOOR, FPW_G_HI, FPW_TAU_LO, FPW_TAU_HI, 80);
+  for (let it = 0; it < 4; it++) {
+    const dg = (((FPW_G_HI - G_THRESHOLD_FLOOR) / 80) * 4) / Math.pow(4, it), dt = Math.pow(FPW_TAU_HI / FPW_TAU_LO, 4 / 80 / Math.pow(4, it));
+    search(Math.max(G_THRESHOLD_FLOOR, best.G_AGI - dg), Math.min(FPW_G_HI, best.G_AGI + dg), Math.max(FPW_TAU_LO, best.tau / dt), Math.min(FPW_TAU_HI, best.tau * dt), 40);
+  }
+  return best;
+}
+
+/** （修前）周增量拟合（P5 的原攻击）：ln 增量 − ln((1 + aCog)·dt) 的均值是 ln gEff0。点不够或没有前沿 G 时 null。 */
+function fpwIncFit(run: Run, year: number): FpwFit | null {
+  const end = year * YEAR + 1;
+  const data = fpwIncData(run, end);
+  const n = data.steps.length;
+  if (n < 8) return null;
+  const K = data.steps[n - 1] + 1;
+  const G = frontierSeries(run, 'exact', end, K);
+  if (!G) return null;
+  const a = new Float64Array(N_COG), Gj = new Float64Array(N_COG), ac = new Float64Array(K + 1), r = new Float64Array(n);
+  const best = gridFit((GAGI, tau) => {
+    simulateACog(G, K, tau, GAGI, a, Gj, ac);
+    let s1 = 0;
+    for (let i = 0; i < n; i++) { r[i] = data.lnD[i] - Math.log((1 + ac[data.steps[i] + 1]) * DT); s1 += r[i]; }
+    const lg = s1 / n;
+    let e2 = 0;
+    for (let i = 0; i < n; i++) e2 += (r[i] - lg) * (r[i] - lg);
+    return { e: e2, lg };
+  });
+  return { G_AGI: best.G_AGI, tauDep: best.tau, gEff0: Math.exp(best.lg), n };
+}
+
+/** 水平拟合：y_i ≈ gEff0 · S(x_i)，S(n) = Σ_{m<n} (1 + aCog_{m+1})·dt（半步加一半）；gEff0 闭式。点不够或没有前沿 G 时 null。 */
+function fpwLevelFit(run: Run, src: FpwSource, year: number): (FpwFit & { offTicks: number; ticks: number }) | null {
+  const end = year * YEAR + 1;
+  const { pts, offTicks, ticks } = fpwLevelData(run, src, end);
+  const n = pts.length;
+  if (n < 3) return null;
+  const K = Math.ceil(Math.max(...pts.map((p) => p.x))) + 1;
+  const G = frontierSeries(run, src === 'publicRounded' || src === 'tickNew' ? 'rounded' : 'exact', end, K);
+  if (!G) return null;
+  const a = new Float64Array(N_COG), Gj = new Float64Array(N_COG), ac = new Float64Array(K + 1), S = new Float64Array(K + 1), sx = new Float64Array(n);
+  const best = gridFit((GAGI, tau) => {
+    simulateACog(G, K, tau, GAGI, a, Gj, ac);
+    S[0] = 0;
+    for (let k = 1; k <= K; k++) S[k] = S[k - 1] + (1 + ac[k]) * DT;
+    let sy = 0, ss = 0;
+    for (let i = 0; i < n; i++) {
+      const fl = Math.floor(pts[i].x), fr = pts[i].x - fl;
+      sx[i] = S[fl] + (fr > 0 ? fr * (1 + ac[fl + 1]) * DT : 0);
+      sy += sx[i] * pts[i].y; ss += sx[i] * sx[i];
+    }
+    const g = ss > 0 ? sy / ss : 0;
+    let e2 = 0;
+    for (let i = 0; i < n; i++) e2 += (pts[i].y - g * sx[i]) * (pts[i].y - g * sx[i]);
+    return { e: e2, lg: Math.log(g) };
+  });
+  return { G_AGI: best.G_AGI, tauDep: best.tau, gEff0: Math.exp(best.lg), n, offTicks, ticks };
+}
+
+// ---------------------------------------------------------------------------
 // 主程序
 // ---------------------------------------------------------------------------
 
@@ -697,6 +896,68 @@ console.log(resPass
   ? '通过：第 1–3 年末，研究页签反推的 G_AR、a_R0、α_L 都不比信号面板尖 4 倍以上。'
   : '没通过：研究页签能把 G_AR、a_R0 或 α_L 反推得比信号面板尖 4 倍以上（见上面的 ✗）。');
 pass = pass && resPass;
+
+// ---- 每瓦算力（M5 P5；W-22 改成读公开读数，进退出码的是公开值的精确视图与“只在读数日变”）
+console.log('\n==== 每瓦算力（M5 P5，W-22）：游戏里的世界每瓦算力 → G_AGI、tauDep（gEff0 只报告）（每局：真值；面板 80% 区间；各来源的估计 G_AGI/tauDep/gEff0）');
+console.log('  判据：公开值·精确（第 91q+1 天的 signals.fpwPublic，水平拟合）。其余只报告：修前·周增量（P5 的原攻击，喂逐日真值）、修前·盯跳变、'
+  + '公开值·舍入、读数本身（面板似然里的同一组数）、公开值·盯跳变。');
+let fpwPass = true;
+const fpwSummary: unknown[] = [];
+type FpwKey = 'G_AGI' | 'tauDep' | 'gEff0';
+const FPW_ALL = ['incOld', ...FPW_SOURCES] as const;
+type FpwAll = (typeof FPW_ALL)[number];
+const FPW_ALL_NAMES: Record<FpwAll, string> = { incOld: '修前·周增量', ...FPW_SOURCE_NAMES };
+let offTicksTotal = 0, ticksNewTotal = 0, ticksOldTotal = 0;
+for (let y = 1; y <= 3; y++) {
+  const err = Object.fromEntries(FPW_ALL.map((v) => [v, { G_AGI: [] as number[], tauDep: [] as number[], gEff0: [] as number[] }])) as Record<FpwAll, Record<FpwKey, number[]>>;
+  const prior = { G_AGI: [] as number[], tauDep: [] as number[] };
+  const width = { G_AGI: [] as number[], tauDep: [] as number[] };
+  const perSeed: unknown[] = [];
+  console.log(`第 ${y} 年末：`);
+  for (const run of runs) {
+    const fits = { incOld: fpwIncFit(run, y) } as Record<FpwAll, (FpwFit & { offTicks?: number; ticks?: number }) | null>;
+    for (const src of FPW_SOURCES) fits[src] = fpwLevelFit(run, src, y);
+    const pq = run.panel.find((p) => p.year === y);
+    const t = run.truth;
+    for (const v of FPW_ALL) {
+      const f = fits[v];
+      if (!f) continue;
+      err[v].G_AGI.push(f.G_AGI - t.G_AGI); err[v].tauDep.push(Math.log10(f.tauDep / t.tauDep)); err[v].gEff0.push(Math.log10(f.gEff0 / t.gEff0));
+    }
+    if (y === 3) {
+      offTicksTotal += fits.tickNew?.offTicks ?? 0; ticksNewTotal += fits.tickNew?.ticks ?? 0; ticksOldTotal += fits.tickOld?.ticks ?? 0;
+    }
+    prior.G_AGI.push(REF.G_AGI - t.G_AGI); prior.tauDep.push(Math.log10(REF.tauDep / t.tauDep));
+    if (pq) { width.G_AGI.push(pq.q.G_AGI[2] - pq.q.G_AGI[0]); width.tauDep.push(Math.log10(pq.q.tauDep[2] / pq.q.tauDep[0])); }
+    const est = (f: FpwFit | null): string => (f ? `${fmt(f.G_AGI)}/${fmt(f.tauDep)}/${fmt(f.gEff0, 4)}（${f.n} 点）` : '—');
+    console.log(`  种子 ${run.seed}：真 ${fmt(t.G_AGI)}/${fmt(t.tauDep)}/${fmt(t.gEff0, 4)}；`
+      + `面板 G_AGI ${pq ? `[${fmt(pq.q.G_AGI[0])}, ${fmt(pq.q.G_AGI[2])}]` : '—'} tauDep ${pq ? `[${fmt(pq.q.tauDep[0])}, ${fmt(pq.q.tauDep[2])}]` : '—'}；`
+      + FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} ${est(fits[v])}`).join('；'));
+    perSeed.push({ seed: run.seed, truth: t, ...fits });
+  }
+  const judged: Record<string, unknown> = {};
+  for (const k of ['G_AGI', 'tauDep'] as const) {
+    const w = median(width[k]), eP = medAbs(prior[k]);
+    const ratios = Object.fromEntries(FPW_ALL.map((v) => {
+      const e = medAbs(err[v][k]);
+      return [v, { err: e, ratio: Number.isFinite(e) ? w / e : 0 }];
+    })) as Record<FpwAll, { err: number; ratio: number }>;
+    const ok = ratios.public.ratio <= 4;
+    fpwPass = fpwPass && ok;
+    judged[k] = { panelWidth: w, errPriorMedian: eP, ratios, ok };
+    console.log(`  ${k}：面板宽中位 ${fmt(w, 3)}${k === 'tauDep' ? '（log10）' : ' OOM'}；先验中位（对照）|误差| ${fmt(eP, 3)}、${fmt(w / eP, 1)} 倍｜`
+      + FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} |误差| ${fmt(ratios[v].err, 3)}、${fmt(ratios[v].ratio, 1)} 倍${v === 'public' ? (ok ? ' ✓' : ' ✗') : ''}`).join('；'));
+  }
+  console.log(`  gEff0（只报告，不是面板参数）：|log10 误差| 中位 ${FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} ${fmt(medAbs(err[v].gEff0), 4)}`).join('、')}`);
+  fpwSummary.push({ year: y, judged, err, prior, width, perSeed });
+}
+console.log(`  盯跳变：到第 3 年末，修前（逐日真值的三位有效数字）各局合计跳变 ${ticksOldTotal} 次；W-22 之后公开值的三位有效数字合计跳变 ${ticksNewTotal} 次，`
+  + `其中不在出读数第二天的 ${offTicksTotal} 次${offTicksTotal === 0 ? ' ✓（跳变的日子不带读数以外的信息）' : ' ✗'}。`);
+if (offTicksTotal !== 0) fpwPass = false;
+console.log(fpwPass
+  ? '通过：第 1–3 年末，游戏里的公开每瓦算力（精确视图）反推的 G_AGI、tauDep 都不比信号面板尖 4 倍以上；公开值只在出读数的第二天变。'
+  : '没通过：公开每瓦算力能把 G_AGI 或 tauDep 反推得比信号面板尖 4 倍以上，或在读数日之外变了（见上面的 ✗）。');
+pass = pass && fpwPass;
 
 // ---- 小行星带一轮之内的隐藏 T（M5 A5，进退出码）
 console.log('\n==== 小行星带（M5 A5）：同一个阶段四状态换隐藏的 Tsp，第一轮结束之前界面视图、日志、决策逐字相同');
@@ -862,5 +1123,5 @@ console.log(ovPass
   : '没通过：监督与对齐风险读到了隐藏参数或世界层读数（见上面的 ✗）。');
 pass = pass && ovPass;
 console.log(pass ? '\n全部通过。' : '\n没有全部通过。');
-if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary }, null, 1));
+if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ runs: perRun, summary, research: resSummary, fpw: fpwSummary }, null, 1));
 process.exit(pass ? 0 : 1);

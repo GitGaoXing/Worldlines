@@ -11,7 +11,7 @@
 
 import type { PublicWorldEvent, SignalPanelResult } from '../../forecast/signalPanel';
 import { STEPS_PER_YEAR, T0 } from '../../data/priors';
-import { SIGNAL_KINDS, type SignalReading } from '../../sim/signals';
+import { ALL_SIGNAL_KINDS, EXTRA_SIGNAL_KINDS, SIGNAL_KINDS, type SignalReading } from '../../sim/signals';
 
 /** 主线程 → Worker：算这一组输入的后验。events 不给（或 null）= 只用季度读数。 */
 export interface SignalPosteriorRequest {
@@ -42,8 +42,8 @@ export const SIGNAL_CHUNK_MAX = 16;
 
 function sameReading(x: SignalReading, y: SignalReading): boolean {
   if (x === y) return true;
-  if (x.day !== y.day || !Object.is(x.t, y.t)) return false;
-  for (const k of SIGNAL_KINDS) if (!Object.is(x.values[k], y.values[k]) || !Object.is(x.logSd[k], y.logSd[k])) return false;
+  if (x.day !== y.day || !Object.is(x.t, y.t) || x.exo !== y.exo) return false;   // M5 P5：外部输入时间线也比
+  for (const k of ALL_SIGNAL_KINDS) if (!Object.is(x.values[k], y.values[k]) || !Object.is(x.logSd[k], y.logSd[k])) return false;
   return true;
 }
 
@@ -131,6 +131,8 @@ const FNV_OFFSET_B = 0x01000193 ^ 0x5bd1e995;
 const FNV_PRIME = 0x01000193;
 /** 指纹里“用公开事件”和“一个事件”的标记（与读数的数值不会混淆：读数的每一项前面都有游戏日和时刻）。 */
 const MARK_EVENTS = -1, MARK_EVENT = -2;
+/** （M5 P5）读数里的额外信号、外部输入时间线的标记。 */
+const MARK_EXTRA = -3, MARK_EXO = -4;
 
 /**
  * 每个时间线前缀的缓存键：keys[L] 对应时间线（timelineOf）的前 L 项（L = 0 … 长度；没有事件时就是前 L 组读数）。
@@ -156,6 +158,15 @@ export function readingPrefixKeys(seed: number, readings: readonly SignalReading
       const r = readings[it.reading];
       mix(r.day); mix(r.t);
       for (const k of SIGNAL_KINDS) { mix(r.values[k]); mix(r.logSd[k]); }
+      // M5 P5：每瓦算力（有才混）与外部输入时间线（逐字符）。没有这两样的旧读数，指纹与 P5 之前相同。
+      for (const k of EXTRA_SIGNAL_KINDS) {
+        const v = r.values[k], sd = r.logSd[k];
+        if (v !== undefined || sd !== undefined) { mix(MARK_EXTRA); mix(v ?? NaN); mix(sd ?? NaN); }
+      }
+      if (r.exo !== undefined) {
+        mix(MARK_EXO); mix(r.exo.length);
+        for (let c = 0; c < r.exo.length; c++) mix(r.exo.charCodeAt(c));
+      }
     } else {
       mix(MARK_EVENT); mix(it.event.week);
       for (let c = 0; c < it.event.kind.length; c++) mix(it.event.kind.charCodeAt(c));

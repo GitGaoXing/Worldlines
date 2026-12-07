@@ -221,7 +221,8 @@ function dynamicRepeatMul(s: GameState, id: string, limitMul: number): number {
 
 /**
  * （G8）芯片能效迭代给每瓦算力乘的那一项（chips.stepChips 每天乘）：上限 = START 的 CMOS 上限 CMOS_FLOPS_PER_J_MAX，折成倍数要除以
- * 当天世界的能效读数 worldFlopsPerJ（= H100 × 10^eff，建造页的每瓦算力就是它乘科技倍数，公开）。不读世界线的 effMax 先验：
+ * 当天公开的世界能效读数 worldFlopsPerJ（= chips.worldChipFlopsPerJ = signals.fpwPublic，季度读数的累计最大值；建造页的每瓦算力
+ * 就是它乘科技倍数）。M5 P5 W-22 之前是逐日的 H100 × 10^eff。不读世界线的 effMax 先验：
  * 世界的能效越过 CMOS 上限以后这一项为 1。
  */
 export function chipEfficiencyRepeatMul(s: GameState, worldFlopsPerJ: number): number {

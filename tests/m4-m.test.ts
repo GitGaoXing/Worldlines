@@ -9,6 +9,7 @@ import {
   MARKET_SNAPSHOT_INTERVAL_DAYS,
 } from '../src/data/balance';
 import { CATS, N_CATS } from '../src/data/priors';
+import { frontierFlopsPerWattFromEff } from '../src/forecast/calibrate';
 import { formatGameDate } from '../src/sim/calendar';
 import { servePriceFactor } from '../src/sim/compute';
 import { checkInvariants, findJsonHazard } from '../src/sim/invariants';
@@ -306,7 +307,11 @@ describe('存档', () => {
     const m = r.state;
     expect(m.schema).toBe(7);
     m.run.sidekick.lastSnapDay = s.run.sidekick.lastSnapDay;   // 迁移给初值 −1；D5c 的配角计数从第一个季度快照起维护它
-    expect(withoutM4M(m)).toEqual(withoutM4M(s));
+    // M5 P5（W-22）：6 → 7 把公开每瓦算力置为存档那天的真值（旧版本建造页逐日显示过它）；存档那一局是读数的累计最大值。另比
+    expect(m.signals.fpwPublic).toBe(frontierFlopsPerWattFromEff(s.world.state.eff));
+    const mm = withoutM4M(m);
+    mm.signals.fpwPublic = s.signals.fpwPublic;
+    expect(mm).toEqual(withoutM4M(s));
     expect(m.markets.snapshot).toEqual(snapshotFromReading(s.world.reading, s.day));
     expect(m.markets.snapshot.nextDay).toBe(2 * MARKET_SNAPSHOT_INTERVAL_DAYS - 1);
     expect(m.markets.shock).toEqual(new Array(MARKET_SHOCK_COUNT).fill(0));

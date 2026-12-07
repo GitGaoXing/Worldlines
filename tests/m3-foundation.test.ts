@@ -21,7 +21,7 @@ import { deserializeState, SAVE_FORMAT } from '../src/save/codec';
 import { advanceOffline, offlineDaysFor } from '../src/save/offline';
 import { TECH_BONUS_KEYS, TECH_EFFECT_KEYS, TECH_FLAGS, TECH_NODES } from '../src/data/tech';
 import { SIGNAL_NOISE } from '../src/data/observations';
-import { BASE_DAYS_PER_MINUTE, NEURALINK_START_LEVEL, OFFLINE_MAX_DAYS, OVERSIGHT_FOUNDER_SLOTS, NEURALINK_OVERSIGHT_SLOTS_ADD } from '../src/data/balance';
+import { BASE_DAYS_PER_MINUTE, NEURALINK_START_LEVEL, OFFLINE_MAX_DAYS, OVERSIGHT_FOUNDER_SLOTS, NEURALINK_OVERSIGHT_SLOTS_ADD, SIGNAL_INTERVAL_DAYS } from '../src/data/balance';
 import type { InitContext } from '../src/sim/state';
 
 const json = (s: GameState): string => JSON.stringify(s);
@@ -202,8 +202,16 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     b.markets.shock = a.markets.shock.slice();
     b.markets.shockVar = a.markets.shockVar.slice();
     b.rng.marketShock = a.rng.marketShock;
-    advance(a, 120, { policy: defaultPolicy });
-    advance(b, 120, { policy: defaultPolicy });
+    // M5 P5（W-22）：6 → 7 把公开每瓦算力置为存档那天的真值（没存过档的那一局是读数的累计最大值），同理换上。迁移后的第一个季度边界
+    // （第 273 天）迁移的那一局不出读数（见下），没存过档的那一局出读数、更新公开每瓦算力：过了那天再换一次（芯片与服务能力从第二天起读它）。
+    b.signals.fpwPublic = a.signals.fpwPublic;
+    const q3 = 3 * SIGNAL_INTERVAL_DAYS + 1 - s.day;
+    advance(a, q3, { policy: defaultPolicy });
+    advance(b, q3, { policy: defaultPolicy });
+    expect(b.signals.readings.at(-1)?.day).toBe(3 * SIGNAL_INTERVAL_DAYS);
+    b.signals.fpwPublic = a.signals.fpwPublic;
+    advance(a, 120 - q3, { policy: defaultPolicy });
+    advance(b, 120 - q3, { policy: defaultPolicy });
     expect(a.day).toBe(b.day);
     // 信号切片（实现包 B）第 3 版存档里没有：迁移后从空开始，迁移后的第一个季度边界只记真值、不出读数（也就不抽 'signals' 流），
     // 所以这两样不比；其余逐位相同。
@@ -212,6 +220,7 @@ describe('M3 地基：存档 3 → 4 迁移', () => {
     const noSignals = (x: GameState): unknown => {
       const o = JSON.parse(json(x)) as Record<string, any>;
       delete o.signals; delete o.rng.signals;
+      delete o.rng.signalsFpw;   // M5 P5：每瓦算力读数的流，与 'signals' 流同理（迁移后第一个季度边界不出读数，不抽它）
       delete o.optimus; delete o.chips.grade; delete o.orbital.shells;
       return o;
     };

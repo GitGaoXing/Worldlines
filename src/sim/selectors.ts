@@ -2320,7 +2320,7 @@ function workDays(work: number, speedPerYear: number): number | null {
 
 /**
  * 带 approach 的可重复节点：效果倍数为 1 时的基准值（单位见 approach.unit）、“其余”（这个键上别的已生效节点的连乘）、极限折成的倍数。
- * 静态极限的取节点表的 baseValue / limitMul 与 tech.techEffectOthers；随状态变的与读点同式：芯片能效 = 当天世界的能效读数（chips.worldChipFlopsPerJ），
+ * 静态极限的取节点表的 baseValue / limitMul 与 tech.techEffectOthers；随状态变的与读点同式：芯片能效 = 当天公开的世界能效读数（chips.worldChipFlopsPerJ = signals.fpwPublic），
  * Optimus = 当天的 Wright 成本（optimus.optimusUnitCostUsd），“其余”就是缓存里的这个键（这两项不进缓存）。
  */
 function approachBasis(s: GameState, n: TechNodeDef): { base: number; others: number; limitMul: number } {
@@ -2598,7 +2598,13 @@ export interface SignalPanelInput {
 
 export function signalPanelInput(s: GameState): SignalPanelInput {
   return {
-    seed: s.seed, readings: s.signals.readings.map((r) => ({ day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } })),
+    seed: s.seed,
+    // （M5 P5）读数连同每瓦算力（values / logSd 里的可选项）与外部输入时间线（exo，字符串，原样共用）
+    readings: s.signals.readings.map((r) => {
+      const c: SignalReading = { day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } };
+      if (r.exo !== undefined) c.exo = r.exo;
+      return c;
+    }),
     events: publicWorldEvents(s),
   };
 }
@@ -2616,17 +2622,61 @@ function firstWorldWeekAtOrAfter(x: number): number {
   return k;
 }
 
+/** events.publicWeeks 的键 → 信号面板的公开事件种类（顺序即输出顺序，与还原函数相同）。监管减速的结束不给（见下）。 */
+const PUBLIC_WEEK_KINDS: readonly [string, PublicWorldEvent['kind']][] = [
+  ['winter', 'winterStart'], ['winterEnd', 'winterEnd'], ['gov', 'govStart'], ['ms:AR', 'AR'], ['ms:AGI', 'AGI'], ['ms:COG50', 'COG50'],
+];
+
 /**
  * 日志里已经公开的世界线事件（信号面板当观测用，见 forecast/signalPanel.ts 的 PUBLIC_EVENT_KINDS）：只取 events.announced 里
- * 已经宣布的（events.ts 记日志时登记）。week = 宣布那天世界层已经推进的周数，也就是那条日志的日子 ÷ 7（events.ts 在世界层步进后的
- * 第一天宣布）。日志最多留 EVENT_LOG_CAP 条，旧条目会被挤掉，所以日子不从日志文本里找，而是从宣布时就已确定的量还原（与日志的日子
- * 相同，tests/m4-signals.test.ts 对照验证；不多透露任何东西）：
- *   里程碑：world.state.ms[键] 是跨过门槛那一步的起点时刻，第二天宣布 → 周数 + 1；
- *   监管减速开始：events.govSeenT（宣布时的世界时间；旧存档没有它时由 govUntil − govLen 还原触发那一步）；
- *   寒冬开始：第一个不早于开始时刻的周（宣布了就说明那时还没到研发自动化）；寒冬结束：到期的那一周与研发自动化宣布的那一周取早的。
+ * 已经宣布的。（M5 P5）week = events.publicWeeks 里宣布时登记的世界层周数（events.ts）。登记表里缺的键（不应发生：旧存档读档时
+ * save/codec.ts 已用 reconstructPublicWeeks 补齐）按还原值给。
  * 监管减速的结束不给：游戏层的结束日掺了玩家合规换来的提前量，不是世界层的量。
  */
 function publicWorldEvents(s: GameState): PublicWorldEvent[] {
+  const ann = s.events.announced, reg = s.events.publicWeeks;
+  let rebuilt: Record<string, number> | null = null;
+  const out: PublicWorldEvent[] = [];
+  for (const [key, kind] of PUBLIC_WEEK_KINDS) {
+    if (!ann.includes(key)) continue;
+    let w: number | undefined = reg?.[key];
+    if (w === undefined) { rebuilt ??= reconstructPublicWeeks(s); w = rebuilt[key]; }
+    if (w !== undefined) out.push({ kind, week: w });
+  }
+  return out;
+}
+
+/**
+ * （M5 P5 起只作迁移与测试的对照）从宣布时就已确定的量还原 events.publicWeeks：announced 里每个公开事件（'winter'、'winterEnd'、'gov'、
+ * 'ms:<键>'）宣布那天世界层已经推进的周数（events.ts 在世界层步进后的第一天宣布）。与登记值逐条相同（tests/m5-p5.test.ts 对照）：
+ *   里程碑：world.state.ms[键] 是跨过门槛那一步的起点时刻，第二天宣布 → 周数 + 1；
+ *   监管减速开始：events.govSeenT（宣布时的世界时间；旧存档没有它时由 govUntil − govLen 还原触发那一步）；
+ *   寒冬开始：第一个不早于开始时刻的周（宣布了就说明那时还没到研发自动化）；寒冬结束：到期的那一周与研发自动化宣布的那一周取早的。
+ * 只读状态里的这几个字段，所以也能用在读档迁移的纯 JSON 状态上。
+ */
+export function reconstructPublicWeeks(s: Pick<GameState, 'events' | 'world'>): Record<string, number> {
+  const ann = s.events.announced, st = s.world.state, p = s.world.params;
+  const out: Record<string, number> = {};
+  for (const key of ann) {
+    if (key === 'winter') out[key] = firstWorldWeekAtOrAfter(p.winterStart);
+    else if (key === 'winterEnd') {
+      let end = firstWorldWeekAtOrAfter(p.winterStart + p.winterLen);
+      if (st.ms.AR !== undefined) end = Math.min(end, worldWeekAt(st.ms.AR) + 1);
+      out[key] = end;
+    } else if (key === 'gov') {
+      const seen = s.events.govSeenT;
+      if (seen !== null && seen !== undefined) out[key] = worldWeekAt(seen);
+      else if (st.govUntil !== null) out[key] = worldWeekAt(st.govUntil - p.govLen) + 1;
+    } else if (key.startsWith('ms:')) {
+      const t = st.ms[key.slice(3) as keyof typeof st.ms];
+      if (typeof t === 'number') out[key] = worldWeekAt(t) + 1;
+    }
+  }
+  return out;
+}
+
+/** （M5 P5 起只作对照）M5 P5 之前的 publicWorldEvents：全部由还原的周数给出（tests/m5-p5.test.ts 与登记的结果逐条比较）。 */
+export function reconstructPublicWorldEvents(s: GameState): PublicWorldEvent[] {
   const ann = s.events.announced, st = s.world.state, p = s.world.params;
   const out: PublicWorldEvent[] = [];
   if (ann.includes('winter')) {

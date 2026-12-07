@@ -25,12 +25,21 @@
 //   - 公开事件（M4 包 S）：日志里写明的寒冬开始与结束、监管减速开始、研发自动化 / AGI / 认知工作过半，在每组季度读数的那一周
 //     各是一个二元观测（这一周是否已经公开），粒子算出的状态与之相符记 ln(1 − ε)，不符记 ln ε（ε = SIGNAL_PANEL_EVENT_EPS）。
 //     只在读数的那几周观测、不在事件公开的那一周另加一组（理由见 buildPlan）。状态的口径与游戏完全相同（events.ts：第 k 周
-//     公开的是前 k 步世界层的结果；季度读数那天先宣布事件、后出读数），ε 只为容下游戏里玩家的外部输入（在轨算力、Grok 反超）
-//     让事件早晚一点，不让粒子整团清零。已公开的里程碑直接显示日期，已公开的寒冬、监管减速显示概率 1（与日志一致）。
+//     公开的是前 k 步世界层的结果；季度读数那天先宣布事件、后出读数），ε 原本为容下游戏里玩家的外部输入（在轨算力、Grok 反超）
+//     让事件早晚一点，不让粒子整团清零（M5 P5 起粒子按外部输入时间线推进，只剩旧存档读档之前那段要它）。已公开的里程碑直接显示日期，已公开的寒冬、监管减速显示概率 1（与日志一致）。
 //   - 区间：粒子的加权分位数（SIGNAL_PANEL_INTERVAL = 80%）；里程碑把每个粒子推算到 SIGNAL_PANEL_HORIZON_T，到那时还没发生的
 //     记 +∞（界面显示“之后”）。情景开关给“起作用”的概率（M4 包 P；此前是旗标的后验）：撞墙看旗标；寒冬看
 //     旗标 ∧（这条粒子上已经开始 ∨ 开始时刻 ≤ 它推算的研发自动化那一步），因为世界层的寒冬只在研发自动化之前生效；
 //     监管减速看推算到终点之前是否触发过。研发自动化已公开、寒冬或监管减速还没公开的，按日志定为 0（不会再来）。
+//   - 外部输入时间线（M5 P5，复核 J 的 S16）：游戏的世界层每一步带着玩家的外部输入（在轨算力 extraComputeRel、Grok 反超的
+//     frontierG）推进，读数里记着这一季每一步用的值（sim/signals.ts 的 exo）。粒子按同一时间线喂 WorldExo（buildExoTable、exoAt；
+//     不分配内存），所以真参数的粒子逐位复现游戏的读数真值与公开事件。读数没有时间线的周（P5 之前出的旧存档读档之前那段）按纯世界线推，
+//     结果里的 exoMissingWeeks 写明有几周；最后一组读数之后（只在推算里程碑时用到）沿用最后一周的值。
+//     记录周的值取“这一周的状态 + 上一周的外部输入”（与游戏的 observeWorld 同口径）：这次还要接着记后面的组、且下一周的外部输入
+//     相同时，仍取推进那一步的推导量；否则（这次推进的最后一组，或输入不同）不多推一步，单独算一次推导（recordNow，计在
+//     stats.recordDerives）。这样缓存的 SMC 状态从不用到还不知道的外部输入，增量与从头算逐位相同。
+//   - 每瓦算力（M5 P5）：季度读数多一种“世界前沿的每瓦算力”（H100 × 10^eff，不含玩家的科技倍数），进似然；粒子记录 eff。
+//     旧读数没有它时静默跳过。
 // 计算机随机数只来自主种子派生的 deriveStreamSeed(seed, 'signalPanel')，不用、也不改状态里的随机流。结果对同一 (seed, readings, events) 逐位相同。
 // 算力租金（computeRentUsdPerWYear）是游戏层的量，世界线里没有对应的序列：不进似然，只显示（skipped 里写明原因）。
 //
@@ -56,16 +65,16 @@ import { isoGameDate } from '../sim/calendar';
 import { createRng, gauss, Z95, type Rng } from '../sim/rng';
 import { createStreams, deriveStreamSeed } from '../sim/random';
 import {
-  cappedDoublingDays, makeSignalReading, SIGNAL_INTERVAL_YEARS, SIGNAL_KINDS, SIGNAL_LABELS, trueSignalValues,
-  type SignalKind, type SignalPrevTrue, type SignalReading,
+  ALL_SIGNAL_KINDS, cappedDoublingDays, decodeExoInto, exoWeeks, EXTRA_SIGNAL_LABELS, makeSignalReading, SIGNAL_INTERVAL_YEARS, SIGNAL_KINDS,
+  SIGNAL_LABELS, trueSignalValues, type AnySignalKind, type SignalPrevTrue, type SignalReading,
 } from '../sim/signals';
 import {
-  cloneWorldState, DEFAULT_WORLD_START, horizonHours, initWorld, observeWorld, stepWorldInPlace, type MilestoneKey, type WorldDerived,
-  type WorldState,
+  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, horizonHours, initWorld, observeWorld, stepWorldInPlace, type MilestoneKey,
+  type StepOptions, type WorldDerived, type WorldExo, type WorldState,
 } from '../sim/world';
 import {
-  ESS_WARN_FRACTION, ESS_WARN_MIN, kernelLogLik, labRevenueFromCogShare, observationKernel, systematicResample, weightsFromLogLik,
-  windowMeanRate, type Observation, type ObservationKernel, type ObservationQuantity,
+  ESS_WARN_FRACTION, ESS_WARN_MIN, frontierFlopsPerWattFromEff, kernelLogLik, labRevenueFromCogShare, observationKernel, systematicResample,
+  weightsFromLogLik, windowMeanRate, type ObservationKernel, type ObservationQuantity, type PanelObservation, type PanelOnlyQuantity,
 } from './calibrate';
 import { sampleEnsemble, simulateEnsemble, type Ensemble } from './ensemble';
 import { effectiveSampleSize, weightedQuantiles } from './stats';
@@ -129,6 +138,11 @@ export interface SignalPanelStats {
   freeRefreshes: number;
   /** 一共推进了多少周世界层（粒子 + 提议），衡量计算量。 */
   simulatedWeeks: number;
+  /**
+   * （M5 P5）记录周不推进、单独算一次推导量的次数（每次约半步的计算量；M5 P5 之前记录取自推进那一步，粒子会多走一步）。
+   * 计算量的口径：simulatedWeeks + 它 × 约 0.5。
+   */
+  recordDerives: number;
   /** 自回归提议（ρ > 0 的各轮）的提议数与接受数（已含在 proposals、accepted 里）。 */
   localProposals: number;
   localAccepted: number;
@@ -151,6 +165,11 @@ export interface SignalPanelResult {
   used: string[];
   skipped: { id: string; reason: string }[];
   stats: SignalPanelStats;
+  /**
+   * （M5 P5）第 0 周到最后一组读数那一周之间，没有外部输入记录、按纯世界线推的周数（旧存档读档之前的那几周；新开的局是 0）。
+   * signalPosterior 总会给出；类型上可选只为兼容旧的测试替身。
+   */
+  exoMissingWeeks?: number;
 }
 
 /** 推断算法的参数（默认值在 balance.ts「M3-B」；只给检验工具做对照试验）。 */
@@ -379,36 +398,44 @@ export function paramsFromLatent(z: ArrayLike<number>, off = 0): WorldParams {
 // 读数 → 观测 → 观测计划
 // ============================================================================
 
-/** 信号 → calibrate 的可观测量（算力租金没有）。 */
-const QUANTITY_BY_SIGNAL: Readonly<Record<SignalKind, ObservationQuantity | null>> = {
+/** 信号 → calibrate 的可观测量（算力租金没有；每瓦算力是只进面板的可观测量，M5 P5）。 */
+const QUANTITY_BY_SIGNAL: Readonly<Record<AnySignalKind, ObservationQuantity | PanelOnlyQuantity | null>> = {
   horizonHours: 'horizonHours', horizonDoublingDays: 'horizonDoublingDays', researchSpeedup: 'researchSpeedup',
   aiServiceRevenue: 'labRevenueUSDPerYear', aiPowerGW: 'aiPowerGW', computeRentUsdPerWYear: null, robotShipmentsPerYear: 'robotShipmentsPerYear',
+  frontierFlopsPerWatt: 'frontierFlopsPerWatt',
 };
 /** 带窗口（tStart = t − 一个季度）的信号。 */
-const WINDOWED: ReadonlySet<SignalKind> = new Set<SignalKind>(['horizonDoublingDays', 'robotShipmentsPerYear']);
+const WINDOWED: ReadonlySet<AnySignalKind> = new Set<AnySignalKind>(['horizonDoublingDays', 'robotShipmentsPerYear']);
 const COMPUTE_RENT_REASON = '算力租金是游戏层的量，世界线里没有对应的序列：只显示，不进似然';
+/** SIGNAL_KINDS 以外的信号（每瓦算力）：旧存档的读数里没有这一项，跳过且不记 skipped。 */
+const OPTIONAL_KINDS: ReadonlySet<AnySignalKind> = new Set<AnySignalKind>(ALL_SIGNAL_KINDS.filter((k) => !(SIGNAL_KINDS as readonly string[]).includes(k)));
 
-function signalObsId(r: SignalReading, k: SignalKind): string {
+function signalLabel(k: AnySignalKind): string {
+  return k in SIGNAL_LABELS ? SIGNAL_LABELS[k as keyof typeof SIGNAL_LABELS].label : EXTRA_SIGNAL_LABELS[k as keyof typeof EXTRA_SIGNAL_LABELS].label;
+}
+
+function signalObsId(r: SignalReading, k: AnySignalKind): string {
   return `signal-${r.day}-${k}`;
 }
 
 interface Converted {
-  obs: Observation[];
+  obs: PanelObservation[];
   skipped: { id: string; reason: string }[];
 }
 
 function convertReadings(readings: readonly SignalReading[]): Converted {
-  const obs: Observation[] = [], skipped: { id: string; reason: string }[] = [];
+  const obs: PanelObservation[] = [], skipped: { id: string; reason: string }[] = [];
   for (const r of readings) {
-    for (const k of SIGNAL_KINDS) {
+    for (const k of ALL_SIGNAL_KINDS) {
       const id = signalObsId(r, k), q = QUANTITY_BY_SIGNAL[k];
       if (q === null) { skipped.push({ id, reason: COMPUTE_RENT_REASON }); continue; }
       const v = r.values[k], sd = r.logSd[k];
-      if (!(Number.isFinite(v) && v > 0)) { skipped.push({ id, reason: '读数不是有限的正数' }); continue; }
-      if (!(Number.isFinite(sd) && sd > 0)) { skipped.push({ id, reason: '读数没有噪声（对数标准差不是正数），无法算似然' }); continue; }
-      const o: Observation = {
+      if (v === undefined && OPTIONAL_KINDS.has(k)) continue;
+      if (!(v !== undefined && Number.isFinite(v) && v > 0)) { skipped.push({ id, reason: '读数不是有限的正数' }); continue; }
+      if (!(sd !== undefined && Number.isFinite(sd) && sd > 0)) { skipped.push({ id, reason: '读数没有噪声（对数标准差不是正数），无法算似然' }); continue; }
+      const o: PanelObservation = {
         id, quantity: q, t: r.t, value: v, logSd: sd, distribution: 'lognormal', role: 'reading',
-        label: `${SIGNAL_LABELS[k].label}（季度读数）`, source: '游戏内的季度信号（带噪声）', asOf: isoGameDate(r.day),
+        label: `${signalLabel(k)}（季度读数）`, source: '游戏内的季度信号（带噪声）', asOf: isoGameDate(r.day),
       };
       if (WINDOWED.has(k)) o.tStart = r.t - SIGNAL_INTERVAL_YEARS;
       obs.push(o);
@@ -417,15 +444,21 @@ function convertReadings(readings: readonly SignalReading[]): Converted {
   return { obs, skipped };
 }
 
-/** 季度读数 → calibrate 的观测：每组读数的每种信号一条（算力租金除外），role = 'reading'，lognormal，logSd 取读数里记的那一组。 */
-export function readingsToObservations(readings: readonly SignalReading[]): Observation[] {
+/**
+ * 季度读数 → 面板的观测：每组读数的每种信号一条（算力租金除外；每瓦算力有就有），role = 'reading'，lognormal，logSd 取读数里记的那一组。
+ * 每瓦算力的可观测量只在面板里有（calibrate.PanelOnlyQuantity），推演报告页的观测更新不认它。
+ */
+export function readingsToObservations(readings: readonly SignalReading[]): PanelObservation[] {
   return convertReadings(readings).obs;
 }
 
-/** 粒子记录的六个量（每个记录周一行）：时间跨度、AI 用电、认知份额、研发提速、机器人年产、公开事件的状态位。 */
-const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_EV = 5, REC_W = 6;
+/**
+ * 粒子记录的七个量（每个记录周一行）：时间跨度、AI 用电、认知份额、研发提速、机器人年产、公开事件的状态位，和（M5 P5）每瓦算力的
+ * 累计进步 eff（这一周的状态值，OOM）。
+ */
+const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_EV = 5, REC_EFF = 6, REC_W = 7;
 /** 预测器：观测量 → 用哪几列、怎么算。 */
-const PRED_HORIZON = 0, PRED_DOUBLING = 1, PRED_SPEEDUP = 2, PRED_REVENUE = 3, PRED_POWER = 4, PRED_ROBOTS = 5, PRED_ROBOTS_POINT = 6;
+const PRED_HORIZON = 0, PRED_DOUBLING = 1, PRED_SPEEDUP = 2, PRED_REVENUE = 3, PRED_POWER = 4, PRED_ROBOTS = 5, PRED_ROBOTS_POINT = 6, PRED_FPW = 7;
 
 interface PlannedObs {
   pred: number;
@@ -457,7 +490,95 @@ interface Plan {
   skipped: { id: string; reason: string }[];
   /** 公开事件第一次公开的周序号（不用公开事件时为 null）。 */
   evWeek: Partial<Record<PublicEventKind, number>> | null;
+  /** （M5 P5）读数里的外部输入时间线（没有任何读数带 exo 时为 null：纯世界线）。 */
+  exo: ExoTable | null;
+  /** 第 0 周到最后一组读数那一周之间没有外部输入记录、按纯世界线推的周数。 */
+  exoMissing: number;
 }
+
+/**
+ * （M5 P5）外部输入时间线：第 k 周（k < n）世界步喂的 WorldExo 在 extra[k]、g[k]（frontierG，null 记 NaN），has[k] = 1 表示有记录；
+ * 没有记录的周按纯世界线（不传 exo）。k ≥ n（最后一组读数之后，推算到终点时）沿用第 n − 1 周的值。
+ */
+interface ExoTable {
+  n: number;
+  extra: Float64Array;
+  g: Float64Array;
+  has: Uint8Array;
+}
+
+/**
+ * 由读数里的 exo 段建表：一段是读数那一周 w 之前的 m 周 [w − m, w)。段落重叠时先到的（读数时刻在前的）为准，所以表的前缀只由
+ * 前面的读数决定（增量缓存要它）。长度不合法、字符损坏、比 w 还长的段跳过（那几周当作没有记录）。
+ */
+function buildExoTable(sorted: readonly SignalReading[]): ExoTable | null {
+  let n = 0;
+  for (const r of sorted) {
+    if (r.exo === undefined) continue;
+    const w = weekOf(r.t), m = exoWeeks(r.exo);
+    if (w >= 0 && m > 0 && m <= w && w > n) n = w;
+  }
+  if (n === 0) return null;
+  const tab: ExoTable = { n, extra: new Float64Array(n), g: new Float64Array(n), has: new Uint8Array(n) };
+  const te = new Float64Array(n), tg = new Float64Array(n);
+  for (const r of sorted) {
+    if (r.exo === undefined) continue;
+    const w = weekOf(r.t), m = exoWeeks(r.exo);
+    if (!(w >= 0 && m > 0 && m <= w)) continue;
+    if (decodeExoInto(r.exo, te, tg, 0) !== m) continue;
+    for (let i = 0; i < m; i++) {
+      const k = w - m + i;
+      if (tab.has[k] === 1) continue;
+      tab.extra[k] = te[i]; tab.g[k] = tg[i]; tab.has[k] = 1;
+    }
+  }
+  return tab;
+}
+
+/** 第 0 周到第 last 周之间（不含 last）没有外部输入记录的周数。 */
+function exoMissingWeeks(tab: ExoTable | null, last: number): number {
+  if (last <= 0) return 0;
+  if (tab === null) return last;
+  let c = 0;
+  for (let k = 0; k < last; k++) if (k >= tab.n || tab.has[k] === 0) c++;
+  return c;
+}
+
+/** 世界步 k 的外部输入写进 out 并返回它；没有记录（k < 0、没有表、这一周没记）时返回 undefined（纯世界线）。不分配内存。 */
+function exoAt(tab: ExoTable | null, k: number, out: WorldExo): WorldExo | undefined {
+  if (tab === null || k < 0) return undefined;
+  const i = k < tab.n ? k : tab.n - 1;
+  if (tab.has[i] === 0) return undefined;
+  out.extraComputeRel = tab.extra[i];
+  const g = tab.g[i];
+  out.frontierG = Number.isNaN(g) ? null : g;
+  return out;
+}
+
+/** 第 a 周与第 b 周的外部输入是否逐位相同（都没有记录也算相同）。 */
+function sameExoAt(tab: ExoTable | null, a: number, b: number): boolean {
+  const x = exoAt(tab, a, CMP_EXO_A), y = exoAt(tab, b, CMP_EXO_B);
+  if (x === undefined || y === undefined) return x === y;
+  return Object.is(x.extraComputeRel, y.extraComputeRel) && Object.is(x.frontierG, y.frontierG);
+}
+
+/** 两张表在第 0 … last − 1 周是否逐位相同（增量缓存：旧计划的粒子只用到这几周）。 */
+function sameExoPrefix(a: ExoTable | null, b: ExoTable | null, last: number): boolean {
+  for (let k = 0; k < last; k++) {
+    const x = exoAt(a, k, CMP_EXO_A), y = exoAt(b, k, CMP_EXO_B);
+    if (x === undefined || y === undefined) { if (x !== y) return false; continue; }
+    if (!Object.is(x.extraComputeRel, y.extraComputeRel) || !Object.is(x.frontierG, y.frontierG)) return false;
+  }
+  return true;
+}
+
+/** 推进与记录用的共用对象（单线程；不分配）。 */
+const STEP_EXO: WorldExo = { extraComputeRel: 0, frontierG: null };
+const REC_EXO: WorldExo = { extraComputeRel: 0, frontierG: null };
+const CMP_EXO_A: WorldExo = { extraComputeRel: 0, frontierG: null };
+const CMP_EXO_B: WorldExo = { extraComputeRel: 0, frontierG: null };
+const REC_D: WorldDerived = createDerived();
+const NO_STEP_OPTS: StepOptions = {};
 
 /** 小数年 → 周序号；不在周边界上返回 −1。 */
 function weekOf(t: number): number {
@@ -465,7 +586,7 @@ function weekOf(t: number): number {
   return k >= 0 && Math.abs(x - k) < 1e-6 ? k : -1;
 }
 
-function predOf(o: Observation): number {
+function predOf(o: PanelObservation): number {
   switch (o.quantity) {
     case 'horizonHours': return PRED_HORIZON;
     case 'horizonDoublingDays': return PRED_DOUBLING;
@@ -473,6 +594,7 @@ function predOf(o: Observation): number {
     case 'labRevenueUSDPerYear': return PRED_REVENUE;
     case 'aiPowerGW': return PRED_POWER;
     case 'robotShipmentsPerYear': return o.tStart === undefined ? PRED_ROBOTS_POINT : PRED_ROBOTS;
+    case 'frontierFlopsPerWatt': return PRED_FPW;
     default: throw new Error(`信号面板不认识观测量 ${o.quantity}`);
   }
 }
@@ -493,7 +615,7 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
   const sorted = sortReadings(readings);
   const { obs, skipped } = convertReadings(sorted);
   const weekSet = new Set<number>();
-  const keep: { o: Observation; w: number; ws: number }[] = [];
+  const keep: { o: PanelObservation; w: number; ws: number }[] = [];
   for (const o of obs) {
     const w = weekOf(o.t), ws = o.tStart === undefined ? -1 : weekOf(o.tStart);
     if (w < 0 || (o.tStart !== undefined && (ws < 0 || ws >= w))) { skipped.push({ id: o.id, reason: '读数时刻不在世界层的周边界上（或窗口不合法）' }); continue; }
@@ -539,7 +661,8 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
     if (g.evMask !== 0) g.ids.push(`public-${g.week}`);
     used.push(...g.ids);
   }
-  return { weeks, groups, used, skipped, evWeek };
+  const exo = buildExoTable(sorted);
+  return { weeks, groups, used, skipped, evWeek, exo, exoMissing: exoMissingWeeks(exo, weeks.length > 0 ? weeks[weeks.length - 1] : 0) };
 }
 
 /** 一条世界线（粒子）对一个观测的模型读数。 */
@@ -552,6 +675,7 @@ function predictRec(rec: ArrayLike<number>, o: PlannedObs): number {
     case PRED_REVENUE: return labRevenueFromCogShare(rec[t + REC_COG]);
     case PRED_POWER: return rec[t + REC_P];
     case PRED_ROBOTS: return windowMeanRate(rec[s + REC_PROD], rec[t + REC_PROD]);
+    case PRED_FPW: return frontierFlopsPerWattFromEff(rec[t + REC_EFF]);
     default: return rec[t + REC_PROD];
   }
 }
@@ -584,24 +708,29 @@ interface Particle {
   lp0: number;
   /** 寒冬的公开状态（EV_WINTER_START、EV_WINTER_END 位）：每步按世界层的 inWinter 更新（与 events.ts 的 isWinter 同一口径）。 */
   ev: number;
-  /** 最近一步的有效算力 G，OOM（纯世界线里 G 不减，监管减速是否“本该已经触发”看它）。 */
-  lastG: number;
+  /**
+   * 已经看过的有效算力 G 的最大值，OOM（推进与记录里算出的 G）：监管减速是否“本该已经触发”看它。纯世界线里 G 不减，它就是最近
+   * 一次的 G（M5 P5 之前的 lastG）；带外部输入时 G 可以回落（玩家的在轨算力减少），所以取最大值。没看过为 −∞。
+   */
+  maxG: number;
+  /** 寒冬状态已经看到第几周（推进过的最后一步、或记录过的那一周；没有为 −1）。精确移动里寒冬“已走过的部分”到这一周的时刻为止。 */
+  kSeen: number;
 }
 
 function newParticle(z: Float64Array): Particle {
   let q = 0;
   for (let j = 0; j < z.length; j++) q += z[j] * z[j];
   const p = paramsFromLatent(z);
-  return { z, p, s: initWorld(p), rec: [], ll: [], lp0: -0.5 * q, ev: 0, lastG: 0 };
+  return { z, p, s: initWorld(p), rec: [], ll: [], lp0: -0.5 * q, ev: 0, maxG: -Infinity, kSeen: -1 };
 }
 
 /** 已知参数的世界线（检验里的“真”世界线），不带潜变量。 */
 function particleFromParams(p: WorldParams): Particle {
-  return { z: new Float64Array(0), p, s: initWorld(p), rec: [], ll: [], lp0: 0, ev: 0, lastG: 0 };
+  return { z: new Float64Array(0), p, s: initWorld(p), rec: [], ll: [], lp0: 0, ev: 0, maxG: -Infinity, kSeen: -1 };
 }
 
 function copyParticle(a: Particle): Particle {
-  return { z: a.z, p: a.p, s: cloneWorldState(a.s), rec: a.rec.slice(), ll: a.ll.slice(), lp0: a.lp0, ev: a.ev, lastG: a.lastG };
+  return { z: a.z, p: a.p, s: cloneWorldState(a.s), rec: a.rec.slice(), ll: a.ll.slice(), lp0: a.lp0, ev: a.ev, maxG: a.maxG, kSeen: a.kSeen };
 }
 
 const P0_GW_START = DEFAULT_WORLD_START.p0GW;
@@ -609,46 +738,84 @@ const P0_GW_START = DEFAULT_WORLD_START.p0GW;
 /** stepParticle 算出的公开状态位：推进前（第 k 周）已经公开的事件。模块内共用，不分配。 */
 let STEP_BITS = 0;
 
-/**
- * 推进粒子一周，并算出第 k 周（推进前已走 k 步）公开的事件状态，写进 STEP_BITS：
- * 监管减速与里程碑看推进前的状态（events.ts 在世界层步进后的第二天检查，第 k 周公开的是前 k 步的结果）；
- * 寒冬看这一步的 inWinter（它就是 events.isWinter 在第 k 周的值：t_k 落在寒冬里且前 k 步还没到研发自动化）。
- */
-function stepParticle(pt: Particle): WorldDerived {
-  const s = pt.s, ms = s.ms;
-  const pre = (s.govUntil !== null ? EV_GOV : 0) | (ms.AR !== undefined ? EV_AR : 0) | (ms.AGI !== undefined ? EV_AGI : 0) | (ms.COG50 !== undefined ? EV_COG50 : 0);
-  const d = stepWorldInPlace(s, pt.p);
-  pt.lastG = d.G;
-  if (d.inWinter) pt.ev |= EV_WINTER_START;
+/** 第 k 周（已走 k 步的状态）已经公开的监管减速与里程碑位（events.ts 在世界层步进后的第二天检查，第 k 周公开的是前 k 步的结果）。 */
+function preBits(s: WorldState): number {
+  const ms = s.ms;
+  return (s.govUntil !== null ? EV_GOV : 0) | (ms.AR !== undefined ? EV_AR : 0) | (ms.AGI !== undefined ? EV_AGI : 0) | (ms.COG50 !== undefined ? EV_COG50 : 0);
+}
+
+/** 按第 k 周的 inWinter 更新寒冬的公开状态（同一周看两次结果相同）。 */
+function seeWinter(pt: Particle, inWinter: boolean, k: number, G: number): void {
+  if (inWinter) pt.ev |= EV_WINTER_START;
   else if ((pt.ev & EV_WINTER_START) !== 0) pt.ev |= EV_WINTER_END;
+  if (G > pt.maxG) pt.maxG = G;
+  pt.kSeen = k;
+}
+
+/**
+ * 推进粒子一周（第 k 步喂外部输入时间线的第 k 周，M5 P5），并算出第 k 周（推进前已走 k 步）公开的事件状态，写进 STEP_BITS：
+ * 监管减速与里程碑看推进前的状态；寒冬看这一步的 inWinter（它就是 events.isWinter 在第 k 周的值：t_k 落在寒冬里且前 k 步还没到研发自动化）。
+ */
+function stepParticle(pt: Particle, tab: ExoTable | null): WorldDerived {
+  const s = pt.s, k = s.k;
+  const pre = preBits(s);
+  const d = stepWorldInPlace(s, pt.p, exoAt(tab, k, STEP_EXO));
+  seeWinter(pt, d.inWinter, k, d.G);
   STEP_BITS = pre | pt.ev;
   return d;
 }
 
-/** 把粒子推进到记录了第 row 个记录周为止（返回推进的周数）。记录的量与 observeWorld 在同一时刻的读数相同。 */
-function advanceTo(pt: Particle, weeks: readonly number[], row: number): number {
+/** 记一行：d 是第 k 周状态的推导量，bits 是第 k 周的公开状态位，eff 是第 k 周状态的 eff。 */
+function pushRec(pt: Particle, d: WorldDerived, bits: number, eff: number): void {
+  pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, bits, eff);
+}
+
+/**
+ * 不推进，记下粒子现在这一周（第 k 周）的读数：游戏里第 k 周的读数是 observeWorld(第 k 周的状态, 第 k − 1 步喂的外部输入)
+ * （tick.stepWorldWeek 推进之后用同一个 EXO 读），所以这里用时间线的第 k − 1 周（第 0 周没有）。
+ */
+function recordNow(pt: Particle, tab: ExoTable | null, stats: SignalPanelStats | null): void {
+  const s = pt.s, k = s.k;
+  const d = deriveWorld(s, pt.p, exoAt(tab, k - 1, REC_EXO), NO_STEP_OPTS, REC_D);
+  seeWinter(pt, d.inWinter, k, d.G);
+  pushRec(pt, d, preBits(s) | pt.ev, s.eff);
+  if (stats) stats.recordDerives++;
+}
+
+/**
+ * 把粒子推进到记录了第 row 个记录周为止（返回推进的周数）。记录的量与游戏在同一时刻的读数相同（observeWorld 同一个 deriveWorld）。
+ * M5 P5：记录的那一周不往后推（那一步要用的外部输入可能还在下一组读数里）；粒子停在最后一个记录周。还要接着往后走、且下一步的
+ * 外部输入与记录用的相同（纯世界线总是如此）时，记录直接取这一步的推导量（与单独推导逐位相同，省一次推导）。
+ */
+function advanceTo(pt: Particle, plan: Plan, row: number, stats: SignalPanelStats | null = null): number {
+  const weeks = plan.weeks, tab = plan.exo;
   let n = 0;
   while (pt.rec.length <= row * REC_W) {
-    const want = weeks[pt.rec.length / REC_W];
-    const k = pt.s.k;
-    if (k > want) throw new Error('信号面板：粒子已经推进过了要记录的周');
-    const d = stepParticle(pt);
-    n++;
-    if (k === want) pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, STEP_BITS);
+    const r = pt.rec.length / REC_W, want = weeks[r];
+    while (pt.s.k < want) { stepParticle(pt, tab); n++; }
+    if (pt.s.k !== want) throw new Error('信号面板：粒子已经推进过了要记录的周');
+    if (r < row && sameExoAt(tab, want - 1, want)) {
+      const eff = pt.s.eff;
+      const d = stepParticle(pt, tab);
+      n++;
+      pushRec(pt, d, STEP_BITS, eff);
+    } else recordNow(pt, tab, stats);
   }
   return n;
 }
 
 /**
  * 一条世界线的公开事件（检验里造“真”世界线的日志用）：推进到第 lastWeek 周，记下每种事件第一次公开的周序号。
- * 与粒子用同一个 stepParticle，所以口径一致；游戏里由 sim/selectors.signalPanelInput 从日志对应的状态还原。
+ * 与粒子用同一个 stepParticle，所以口径一致；游戏里由 sim/selectors.signalPanelInput 读 events.publicWeeks（宣布时登记）。
+ * readings 给出时按其中的外部输入时间线推进（M5 P5；测试与诊断用：真参数加游戏的时间线应逐周复现游戏的公开事件）。
  */
-export function publicEventsOfWorld(p: WorldParams, lastWeek: number): PublicWorldEvent[] {
+export function publicEventsOfWorld(p: WorldParams, lastWeek: number, readings: readonly SignalReading[] | null = null): PublicWorldEvent[] {
   const pt = particleFromParams(p);
+  const tab = readings ? buildExoTable(sortReadings(readings)) : null;
   const out: PublicWorldEvent[] = [];
   let seen = 0;
   for (let k = 0; k <= lastWeek && seen !== EV_ALL; k++) {
-    stepParticle(pt);
+    stepParticle(pt, tab);
     const fresh = STEP_BITS & ~seen;
     if (fresh === 0) continue;
     for (const kind of PUBLIC_EVENT_KINDS) if ((fresh & EV_BIT[kind]) !== 0) out.push({ kind, week: k });
@@ -681,13 +848,13 @@ interface SmcState {
 }
 
 function emptyPlan(): Plan {
-  return { weeks: [], groups: [], used: [], skipped: [], evWeek: null };
+  return { weeks: [], groups: [], used: [], skipped: [], evWeek: null, exo: null, exoMissing: 0 };
 }
 
 function emptyStats(particles: number): SignalPanelStats {
   return {
     particles, groups: 0, temperSteps: 0, resamples: 0, moveRounds: 0, proposals: 0, accepted: 0, earlyRejected: 0,
-    freeProposals: 0, freeAccepted: 0, freeRefreshes: 0, simulatedWeeks: 0,
+    freeProposals: 0, freeAccepted: 0, freeRefreshes: 0, simulatedWeeks: 0, recordDerives: 0,
     localProposals: 0, localAccepted: 0, localDecorrelation: 0, moveCalls: 0, movesCapped: 0, movedFracSum: 0, stepMul: 1,
   };
 }
@@ -806,11 +973,11 @@ function freeSweep(st: SmcState): void {
         }
       }
     }
-    // 2. 寒冬（这条粒子上还没开始过）
+    // 2. 寒冬（这条粒子上还没开始过）：已经看过的最后一周 kSeen 的时刻为止都不在寒冬里（M5 P5 之前粒子在记录周之后还多走一步，
+    //    那时用的是 k − 1；现在粒子停在记录周、记录时已看过这一周的 inWinter，两者是同一个时刻）
     let wantWinter: boolean | null = null, tLim = -Infinity;
     if ((pt.ev & EV_WINTER_START) === 0) {
-      const k = pt.s.k;
-      if (k > 0) tLim = T0 + (k - 1) / STEPS_PER_YEAR;
+      if (pt.kSeen >= 0) tLim = T0 + pt.kSeen / STEPS_PER_YEAR;
       const tAR = pt.s.ms.AR;
       if (tAR !== undefined && tAR < tLim) tLim = tAR;
       const fLim = Math.min(1, Math.max(0, (tLim - WINTER_START.min) / (WINTER_START.max - WINTER_START.min)));
@@ -829,10 +996,12 @@ function freeSweep(st: SmcState): void {
       }
       changed = true;
     }
-    // 3. 监管减速（这条粒子上还没触发）
+    // 3. 监管减速（这条粒子上还没触发）。M5 P5：粒子停在记录周、还没走这一步；开关打开且看过的 G 已到触发线时，这一步就会触发
+    //    （M5 P5 之前粒子已走过这一步、govUntil 已设上），照旧不动。纯世界线里与之前逐位相同。
     let govMustBeOff = false, govRefreshed = false;
-    if (pt.s.govUntil === null) {
-      govMustBeOff = pt.s.k > 0 && pt.lastG >= p.G_AR - GOV_TRIGGER_OOM;
+    const govThr = p.G_AR - GOV_TRIGGER_OOM;
+    if (pt.s.govUntil === null && !(p.gov && pt.maxG >= govThr)) {
+      govMustBeOff = pt.kSeen >= 0 && pt.maxG >= govThr;
       const u = rng.next(), g1 = gauss(rng), g2 = gauss(rng);
       z[J_GOV] = govMustBeOff ? normQuantile(GOV.prob + (1 - GOV.prob) * u) : g1;
       z[J_GOV_LEN] = g2;
@@ -848,7 +1017,7 @@ function freeSweep(st: SmcState): void {
     if (govRefreshed) stats.freeRefreshes++;
     let qq = 0;
     for (let j = 0; j < z.length; j++) qq += z[j] * z[j];
-    pop[i] = { z, p: q, s: pt.s, rec: pt.rec, ll: pt.ll, lp0: -0.5 * qq, ev: pt.ev, lastG: pt.lastG };
+    pop[i] = { z, p: q, s: pt.s, rec: pt.rec, ll: pt.ll, lp0: -0.5 * qq, ev: pt.ev, maxG: pt.maxG, kSeen: pt.kSeen };
   }
 }
 
@@ -1002,7 +1171,7 @@ function moveParticles(st: SmcState, g: number, beta: number): void {
       const prop = newParticle(z);
       let ok = true;
       for (let h = 0; h <= g; h++) {
-        st.stats.simulatedWeeks += advanceTo(prop, plan.weeks, plan.groups[h].row);
+        st.stats.simulatedWeeks += advanceTo(prop, plan, plan.groups[h].row, st.stats);
         const l = groupLogLik(prop.rec, plan.groups[h]);
         prop.ll.push(l);
         if (st.dropped.has(h)) continue;
@@ -1044,7 +1213,7 @@ function addGroup(st: SmcState, g: number): void {
   const { n, plan, tuning: tu } = st;
   const grp = plan.groups[g];
   for (const pt of st.pop) {
-    st.stats.simulatedWeeks += advanceTo(pt, plan.weeks, grp.row);
+    st.stats.simulatedWeeks += advanceTo(pt, plan, grp.row, st.stats);
     pt.ll[g] = groupLogLik(pt.rec, grp);
   }
   let maxInc = -Infinity;
@@ -1091,14 +1260,17 @@ function addGroup(st: SmcState, g: number): void {
 const BISECTION_STEPS = 50;
 const MIN_BETA_STEP = 1e-6;
 
-/** 新读数是否以已处理的读数为前缀（逐位比较）。 */
+/** 新读数是否以已处理的读数为前缀（逐位比较；M5 P5 起含每瓦算力与外部输入时间线）。 */
 function sameReading(a: SignalReading, b: SignalReading): boolean {
-  if (a.day !== b.day || !Object.is(a.t, b.t)) return false;
-  for (const k of SIGNAL_KINDS) if (!Object.is(a.values[k], b.values[k]) || !Object.is(a.logSd[k], b.logSd[k])) return false;
+  if (a.day !== b.day || !Object.is(a.t, b.t) || a.exo !== b.exo) return false;
+  for (const k of ALL_SIGNAL_KINDS) if (!Object.is(a.values[k], b.values[k]) || !Object.is(a.logSd[k], b.logSd[k])) return false;
   return true;
 }
 
-/** 旧计划是否是新计划的前缀：记录周、各组（周、读数条数、公开事件的状态位）逐个相同。 */
+/**
+ * 旧计划是否是新计划的前缀：记录周、各组（周、读数条数、公开事件的状态位）逐个相同；（M5 P5）旧计划的粒子用到的外部输入
+ * （第 0 周到最后一个记录周之前）逐位相同。
+ */
 function isPrefixPlan(a: Plan, b: Plan): boolean {
   if (a.weeks.length > b.weeks.length || a.groups.length > b.groups.length) return false;
   for (let i = 0; i < a.weeks.length; i++) if (a.weeks[i] !== b.weeks[i]) return false;
@@ -1106,7 +1278,7 @@ function isPrefixPlan(a: Plan, b: Plan): boolean {
     const x = a.groups[i], y = b.groups[i];
     if (x.week !== y.week || x.obs.length !== y.obs.length || x.evBits !== y.evBits || x.evMask !== y.evMask) return false;
   }
-  return true;
+  return sameExoPrefix(a.exo, b.exo, a.weeks.length > 0 ? a.weeks[a.weeks.length - 1] : 0);
 }
 
 let CACHE: SmcState | null = null;
@@ -1166,7 +1338,7 @@ export function winterTakesEffect(p: WorldParams, started: boolean, tAR: number)
  * 轨迹相同，只算一次。推算在三个里程碑都发生后停下：监管减速在 G 到 G_AR − GOV_TRIGGER_OOM 时触发，不晚于研发自动化，
  * 所以停下时它触发与否已经定了。
  */
-function projectParticles(pop: readonly Particle[], horizonT: number): Projection {
+function projectParticles(pop: readonly Particle[], horizonT: number, tab: ExoTable | null): Projection {
   const ms: Record<string, Float64Array> = {};
   for (const k of PANEL_MILESTONES) ms[k] = new Float64Array(pop.length);
   const winterEff = new Uint8Array(pop.length), govEff = new Uint8Array(pop.length);
@@ -1183,7 +1355,8 @@ function projectParticles(pop: readonly Particle[], horizonT: number): Projectio
     const done = (): boolean => PANEL_MILESTONES.every((k) => s.ms[k] !== undefined);
     if (!done() && s.t < horizonT) {
       s = cloneWorldState(pt.s);
-      while (s.t < horizonT && !done()) stepWorldInPlace(s, pt.p);
+      // M5 P5：外部输入按时间线；最后一组读数之后沿用最后一周的值（exoAt）
+      while (s.t < horizonT && !done()) stepWorldInPlace(s, pt.p, exoAt(tab, s.k, STEP_EXO));
     }
     for (const k of PANEL_MILESTONES) ms[k][i] = s.ms[k] ?? Infinity;
     winterEff[i] = winterTakesEffect(pt.p, (pt.ev & EV_WINTER_START) !== 0, s.ms.AR ?? Infinity) ? 1 : 0;
@@ -1243,7 +1416,7 @@ function summarize(st: SmcState, horizonT: number, knownUpTo: number): Summary {
     for (const k of PUBLIC_EVENT_KINDS) { const ew = st.plan.evWeek[k]; if (ew !== undefined && ew <= knownUpTo) evDone[k] = ew; }
   }
   const known = knownFromEvents(evDone);
-  const proj = projectParticles(st.pop, horizonT);
+  const proj = projectParticles(st.pop, horizonT, st.plan.exo);
   const ms = proj.ms;
   let pWinterFlag = 0, pGovFlag = 0;
   for (const k of PANEL_SWITCHES) {
@@ -1312,6 +1485,7 @@ export function signalPosterior(
   const used = st.plan.groups.flatMap((g, i) => (st.dropped.has(i) ? [] : g.ids));
   return {
     intervals, ess, lowEss: ess < Math.max(ESS_WARN_MIN, ESS_WARN_FRACTION * st.n), used, skipped, stats: { ...st.stats },
+    exoMissingWeeks: st.plan.exoMissing,
   };
 }
 
@@ -1321,6 +1495,32 @@ export function signalPosteriorSamples(
 ): { params: WorldParams[]; weights: Float64Array; stats: SignalPanelStats } {
   const st = runSmc(seed, readings, events, opts);
   return { params: st.pop.map((pt) => pt.p), weights: weightsFromLogLik(st.logw), stats: { ...st.stats } };
+}
+
+/**
+ * 测试与诊断（M5 P5）：参数 p 的世界线在各组读数那一周的模型真值（面板似然里用的同一个预测，与 sim/signals.trueSignalValues 同口径；
+ * 算力租金没有）。useExo = true 时按读数里的外部输入时间线推进（真参数应逐位复现游戏的真值），false 时按纯世界线。
+ * 按读数的游戏日给出。
+ */
+export function modelSignalValues(
+  p: WorldParams, readings: readonly SignalReading[], useExo = true,
+): { day: number; values: Partial<Record<AnySignalKind, number>> }[] {
+  const plan = buildPlan(readings, null, SIGNAL_PANEL_EVENT_EPS);
+  if (!useExo) plan.exo = null;
+  const pt = particleFromParams(p);
+  const byDay = new Map<number, Partial<Record<AnySignalKind, number>>>();
+  for (const g of plan.groups) {
+    advanceTo(pt, plan, g.row);
+    g.obs.forEach((o, j) => {
+      const m = /^signal-(-?\d+)-(\w+)$/.exec(g.ids[j]);
+      if (!m) return;
+      const day = Number(m[1]);
+      let v = byDay.get(day);
+      if (!v) { v = {}; byDay.set(day, v); }
+      v[m[2] as AnySignalKind] = predictRec(pt.rec, o);
+    });
+  }
+  return [...byDay.entries()].sort((a, b) => a[0] - b[0]).map(([day, values]) => ({ day, values }));
 }
 
 /** freeSweepSelfCheck 的计数。 */
@@ -1354,7 +1554,7 @@ export function freeSweepSelfCheck(
     out.changed++;
     if (pt.p.stall !== old.p.stall) out.stallMoved++;
     const fresh = particleFromParams(pt.p);
-    if (last >= 0) advanceTo(fresh, st.plan.weeks, st.plan.groups[last].row);
+    if (last >= 0) advanceTo(fresh, st.plan, st.plan.groups[last].row);
     let same = fresh.rec.length === old.rec.length && fresh.rec.every((v, j) => Object.is(v, old.rec[j]));
     for (let h = 0; h <= last && same; h++) same = Object.is(groupLogLik(fresh.rec, st.plan.groups[h]), old.ll[h]);
     if (!same) out.mismatched++;
@@ -1434,7 +1634,10 @@ export interface CoverageOptions extends SignalPanelOptions {
   onWorld?: (r: CoverageWorld) => void;
 }
 
-/** 一条“真”世界线的季度读数：与游戏同一套生成函数（sim/signals.ts），噪声抽 'signals' 流；算力租金不进似然，真值给 1 只为同样消耗随机数。 */
+/**
+ * 一条“真”世界线的季度读数：与游戏同一套生成函数（sim/signals.ts），噪声抽 'signals' 流（每瓦算力抽 'signalsFpw' 流，M5 P5）；
+ * 算力租金不进似然，真值给 1 只为同样消耗随机数。纯世界线，读数不带外部输入时间线。
+ */
 export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: number): { readings: SignalReading[]; state: WorldState } {
   const streams = createStreams(noiseSeed);
   const s = initWorld(p);
@@ -1445,7 +1648,10 @@ export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: n
   for (let q = 1; q <= quarters; q++) {
     for (let k = 0; k < weeksPerQuarter; k++) stepWorldInPlace(s, p);
     const o = observeWorld(s, p);
-    const truth = { t: o.t, horizonHours: o.horizonHours, researchSpeedup: o.researchSpeedup, aiPowerGW: o.aiPowerGW, aCog: o.aCog, robotProductionPerYear: o.robotProduction, computeRentUsdPerWYear: 1 };
+    const truth = {
+      t: o.t, horizonHours: o.horizonHours, researchSpeedup: o.researchSpeedup, aiPowerGW: o.aiPowerGW, aCog: o.aCog, robotProductionPerYear: o.robotProduction,
+      computeRentUsdPerWYear: 1, frontierFlopsPerWatt: frontierFlopsPerWattFromEff(s.eff),
+    };
     readings.push(makeSignalReading(streams, q * SIGNAL_INTERVAL_DAYS, o.t, trueSignalValues(truth, prev), 1));
     prev = { t: o.t, horizonHours: o.horizonHours, robotProductionPerYear: o.robotProduction };
   }
@@ -1560,7 +1766,7 @@ export function coverageCheck(worlds: number, seed: number, years: number, opts:
       const nG = st.groupsDone;
       const llSum = (ll: readonly number[]): number => { let a = 0; for (let h = 0; h < nG; h++) if (!st.dropped.has(h)) a += ll[h]; return a; };
       for (let h = truthPt.ll.length; h < nG; h++) {
-        advanceTo(truthPt, st.plan.weeks, st.plan.groups[h].row);
+        advanceTo(truthPt, st.plan, st.plan.groups[h].row);
         truthPt.ll.push(groupLogLik(truthPt.rec, st.plan.groups[h]));
       }
       const tLL = llSum(truthPt.ll), tLP = tLL + truthLP0;

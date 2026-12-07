@@ -16,10 +16,12 @@ import { createRng, gauss, logn } from './rng';
  * M4 新增：orbit（壳层碰撞级联、太阳风暴）、optimus（Optimus 召回）都在用（阶段二起）；lunar（月面事件）至今没人抽（预留）。
  * M4-M（第 6 版存档）：marketShock（季度市场快照的持续性冲击，markets.ts；每季度抽固定个数，与玩家的选择无关）。
  * M5 地基（第 7 版存档）：replication（深空自复制每轮用时的随机波动，replication.ts；每开一轮恰好抽一个高斯，阶段四以前没人抽）。
+ * M5 P5（第 7 版存档，同一版迁移补）：signalsFpw（季度读数“前沿芯片每瓦算力”的噪声，signals.ts；每组读数恰好抽一个高斯。
+ *   与 'signals' 分开，所以已有各信号的读数逐位不变）。
  */
 export const STREAM_IDS = [
   'world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight',
-  'orbit', 'optimus', 'lunar', 'marketShock', 'replication',
+  'orbit', 'optimus', 'lunar', 'marketShock', 'replication', 'signalsFpw',
 ] as const;
 export type StreamId = (typeof STREAM_IDS)[number];
 /** 各流的当前状态（有符号 32 位整数）。 */

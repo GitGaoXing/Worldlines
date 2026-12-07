@@ -80,7 +80,7 @@ describe('芯片：外购到货', () => {
   it('库存能效按瓦数加权', () => {
     const s = fresh();
     s.chips.inventoryW = 100; s.chips.inventoryFlopsPerJ = 1e12;
-    s.world.state.eff = 1; // 新到货能效 = H100 × 10
+    s.signals.fpwPublic = START.engineering.chipEfficiencyH100.value * 10; // 新到货能效 = H100 × 10（M5 P5 W-22：读公开的每瓦算力，不读 world.state.eff）
     s.finance.pools.spacex = 1e15;
     stepChips(s);
     const w = s.chips.deliveredTodayW;

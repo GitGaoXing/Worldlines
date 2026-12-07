@@ -285,23 +285,28 @@ describe('阶段二整段推进（不变量全开）', () => {
   it('自然进入阶段二（参考世界线种子 1）：阶段一造的卫星第二天就全可卖，入口前后算力收入没有悬崖，头一年回传带宽都不封顶', { timeout: 120_000 }, () => {
     const s = createInitialState(1, { worldLine: 'reference' });
     const rev: number[] = []; // 每天推进后的算力收入（年化）
+    // 按芯片代际折算的收入（× 公开每瓦算力）：M5 P5（W-22）起服务收入里的芯片代际读季度读数 signals.fpwPublic，每季度跳一次（参考线种子 1
+    // 入口前 10 天跳了 +17%，服务收入跟着跌）；这条测试守的是 M4 进阶段二时回传带宽封顶的断崖，不是季度读数的台阶，所以 28 天窗口按代际折算后比。
+    const revVintage: number[] = [];
     const revenue = (x: GameState): number => x.compute.rent.leasePerYear + x.compute.rent.spotPerYear + x.compute.serve.revenuePerYear;
-    while (s.phase.current < 2 && s.day < 12 * DAYS_PER_YEAR) { advance(s, 1, { policy: defaultPolicy }); rev.push(revenue(s)); }
+    const push = (): void => { rev.push(revenue(s)); revVintage.push(revenue(s) * s.signals.fpwPublic); };
+    while (s.phase.current < 2 && s.day < 12 * DAYS_PER_YEAR) { advance(s, 1, { policy: defaultPolicy }); push(); }
     expect(s.phase.current).toBe(2);
     const entry = rev.length; // 之后的每一天都按阶段二算
     advance(s, 1, { policy: defaultPolicy, ctx: { checkInvariants: true } });
-    rev.push(revenue(s));
+    push();
     const o = s.orbital.metrics;
     expect(o.flops).toBeGreaterThan(0);
     expect(o.sellableFlops).toBe(o.flops);
     expect(o.backhaulBps / BACKHAUL_BITS_PER_FLOP).toBeGreaterThan(10 * o.flops);
     for (let i = 0; i < DAYS_PER_YEAR; i++) {
       advance(s, 1, { policy: defaultPolicy, ctx: { checkInvariants: true } });
-      rev.push(revenue(s));
+      push();
       expect(s.compute.backhaulLimited).toBe(false);
     }
-    const avg = (a: number, b: number): number => rev.slice(a, b).reduce((x, y) => x + y, 0) / (b - a);
-    expect(avg(entry, entry + 28)).toBeGreaterThan(0.9 * avg(entry - 28, entry));
+    const avg = (a: number, b: number, xs: readonly number[] = rev): number => xs.slice(a, b).reduce((x, y) => x + y, 0) / (b - a);
+    expect(rev[entry]).toBeGreaterThan(0.9 * rev[entry - 1]); // 入口那一天本身没有断崖
+    expect(avg(entry, entry + 28, revVintage)).toBeGreaterThan(0.9 * avg(entry - 28, entry, revVintage));
     expect(avg(entry + 91, entry + 182)).toBeGreaterThan(0.9 * avg(entry - 28, entry));
   });
 });

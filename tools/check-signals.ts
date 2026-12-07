@@ -580,6 +580,9 @@ function reportCost(results: readonly WorldRec[], nY: number, particles: number)
     `计算量：每条世界线 ${nY} 年推进世界层 ${(weeks / 1e6).toFixed(2)} 百万周`
       + (Number.isFinite(base) && nY === DEFAULT_YEARS ? `（修复前同种子 ${(base / 1e6).toFixed(2)} 百万周，倍数 ${(weeks / base).toFixed(2)}）` : '')
       + `；单条 CPU ${meanOf((r) => r.secs).toFixed(1)} 秒（参考）`,
+    // M5 P5：记录周不再多推一步，改成单独算一次推导量（约半步），这里另记，折成周数便于与 R-46 的口径对照
+    `  记录周单独推导 ${(meanOf((r) => last(r).recordDerives ?? 0) / 1e6).toFixed(3)} 百万次/条（每次约半步；折合后 ${((weeks + 0.5 * meanOf((r) => last(r).recordDerives ?? 0)) / 1e6).toFixed(2)} 百万周`
+      + (Number.isFinite(base) && nY === DEFAULT_YEARS ? `，倍数 ${((weeks + 0.5 * meanOf((r) => last(r).recordDerives ?? 0)) / base).toFixed(2)}` : '') + '）',
     `  每组回火 ${(sumStats('temperSteps') / Math.max(1, sumStats('groups'))).toFixed(2)} 步；MH 提议 ${(sumStats('proposals') / n).toFixed(0)} 次/条，`
       + `接受率 ${pct(sumStats('accepted') / Math.max(1, sumStats('proposals')))}（自回归 ${pct(sumStats('localAccepted') / Math.max(1, sumStats('localProposals')))}），`
       + `提前拒绝 ${pct(sumStats('earlyRejected') / Math.max(1, sumStats('proposals')))}；撞墙脊移动接受率 ${pct(sumStats('freeAccepted') / Math.max(1, sumStats('freeProposals')))}`,

@@ -21,6 +21,8 @@ import { stepChips } from '../src/sim/chips';
 import type { Decision, DecisionKind } from '../src/sim/events';
 import { checkInvariants, findJsonHazard } from '../src/sim/invariants';
 import { padFaaCap } from '../src/sim/launch';
+import { reconstructPublicWeeks } from '../src/sim/selectors';
+import { frontierFlopsPerWattFromEff } from '../src/forecast/calibrate';
 import { initLunar, moonMassShare, playerSpacePowerW, stepLunar } from '../src/sim/lunar';
 import { snapshotFromReading } from '../src/sim/markets';
 import { initOptimus, stepOptimus } from '../src/sim/optimus';
@@ -50,7 +52,7 @@ function withoutDerivedStubs(s: GameState): J {
 }
 
 /** 动态键的表（键是科技节点 id，随进度变）：只比“是对象”，不比键。 */
-const DYNAMIC_KEY_PATHS = new Set(['tech.progress', 'tech.doneDay']);
+const DYNAMIC_KEY_PATHS = new Set(['tech.progress', 'tech.doneDay', 'events.publicWeeks']);   // M5 P5：publicWeeks 的键是已公开的事件
 
 /**
  * 两个状态的形状差异：只比对象的键与值的类别（对象 / 数组 / 标量的 typeof）；任一边是 null 的不比（可空字段）；
@@ -223,7 +225,7 @@ describe('M4 地基：随机流与流速', () => {
   it('新随机流只往后加（M4 地基：orbit、optimus、lunar；M4-M：marketShock），第 4 版的 14 条流顺序与种子不变', () => {
     const v4 = ['world', 'projects', 'launch', 'grid', 'signals', 'events', 'market', 'merger', 'release', 'lease', 'grokBonus', 'eta', 'tech', 'oversight'];
     expect(STREAM_IDS.slice(0, v4.length)).toEqual(v4);
-    expect(STREAM_IDS.slice(v4.length)).toEqual(['orbit', 'optimus', 'lunar', 'marketShock', 'replication']); // M5 地基：replication
+    expect(STREAM_IDS.slice(v4.length)).toEqual(['orbit', 'optimus', 'lunar', 'marketShock', 'replication', 'signalsFpw']); // M5 地基：replication；M5 P5：signalsFpw
     const r = createStreams(99);
     for (const id of STREAM_IDS) expect(r[id], id).toBe(deriveStreamSeed(99, id));
   });
@@ -266,7 +268,9 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     // ② 第 5 版新加的字段（含每颗卫星规格里新加的键）与当前代码同一局第 800 天的值相同（桩字段另比；在轨比功率是按机队算的读数，
     //    两条历史累加的顺序不同，末位会差，比到 1e-9）。形状与当前代码相同。
     const fresh = freshAt800();
-    expect(shapeDiff(m, fresh)).toEqual([]);
+    // M5 P5：读数的 exo 与每瓦算力是可选项，P5 之前出的读数没有（面板跳过、按纯世界线推那几周），只在当前代码这一局里有
+    const p5Optional = /^signals\.readings\[0\]\.(exo|values\.frontierFlopsPerWatt|logSd\.frontierFlopsPerWatt)：只在后者$/;
+    expect(shapeDiff(m, fresh).filter((d) => !p5Optional.test(d))).toEqual([]);
     // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch，6 → 7 按当前节点表重算科技缓存，这两个键跟着变
     expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual([
       'companies.optimus', 'companies.targets.optimusPerYear', 'schema', 'tech.effects.alignmentRiskRate', 'tech.effects.safetyResearch',
@@ -276,9 +280,16 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     const snap = ['markets.snapshot', 'markets.shock', 'markets.shockVar', 'rng.marketShock'];
     // 先验 v1.3：6 → 7 给旧世界线补 σ_R = 1（存档那一局是在 v1.2 下抽的，研究投入是柯布-道格拉斯），没存过档的一局是新抽的，另比
     const sigR = 'world.params.sigR';
-    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && p !== sigR && p !== 'run' && !snap.includes(p))   // run：D5c 的 sidekick.lastSnapDay 随游戏天数维护，新开局的值不同
+    // M5 P5：6 → 7 补每瓦算力的流（派生种子；没存过档的一局抽过）、公开事件的登记周数（由存档的世界层状态还原）、外部输入时间线（从空串记起）、
+    // 公开每瓦算力（W-22：置为存档当时的真值，没存过档的一局是读数的累计最大值），另比
+    const p5 = ['rng.signalsFpw', 'events.publicWeeks', 'signals.exoPending', 'signals.fpwPublic'];
+    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && p !== sigR && p !== 'run' && !snap.includes(p) && !p5.includes(p))   // run：D5c 的 sidekick.lastSnapDay 随游戏天数维护，新开局的值不同
     ).toEqual([]);
     expect(m.world.params.sigR).toBe(1);
+    expect(m.rng.signalsFpw).toBe(deriveStreamSeed(42, 'signalsFpw'));
+    expect(m.events.publicWeeks).toEqual(reconstructPublicWeeks(m));
+    expect(m.signals.exoPending).toBe('');
+    expect(m.signals.fpwPublic).toBe(frontierFlopsPerWattFromEff(m.world.state.eff));
     expect(m.markets.snapshot).toEqual(snapshotFromReading(m.world.reading, m.day));
     expect(m.markets.shock.every((z) => z === 0)).toBe(true);
     expect(m.markets.shockVar.every((v) => v === 0)).toBe(true);

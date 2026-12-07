@@ -244,7 +244,7 @@ describe('M5 地基：新切片的初值与随机流', () => {
       'orbit', 'optimus', 'lunar', 'marketShock',
     ];
     expect(STREAM_IDS.slice(0, v6.length)).toEqual(v6);
-    expect(STREAM_IDS.slice(v6.length)).toEqual(['replication']);
+    expect(STREAM_IDS.slice(v6.length)).toEqual(['replication', 'signalsFpw']); // M5 P5：signalsFpw（每瓦算力读数的噪声）接在后面
     const r = createStreams(99);
     for (const id of STREAM_IDS) expect(r[id], id).toBe(deriveStreamSeed(99, id));
     for (const id of v6) expect(r.replication, id).not.toBe(r[id as keyof typeof r]);

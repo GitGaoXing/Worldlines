@@ -240,7 +240,8 @@ describe('芯片能效：上限按 START 的 CMOS 常数与当天世界的能效
 
   it('世界的能效越过 CMOS 上限以后这一项为 1（不越过上限，也不倒退）；0 级时为 1', () => {
     const s = chipState();
-    s.world.state.eff = Math.log10(START.engineering.chipEfficiencyCmosHeadroom.value) + 0.1;
+    // M5 P5（W-22）：世界的能效读数是公开的每瓦算力（季度读数的累计最大值），不读 world.state.eff
+    s.signals.fpwPublic = START.engineering.chipEfficiencyH100.value * Math.pow(10, Math.log10(START.engineering.chipEfficiencyCmosHeadroom.value) + 0.1);
     expect(chipEfficiencyRepeatMul(s, worldChipFlopsPerJ(s))).toBe(1);
     const row = selectResearchTab(s).repeatables.find((r) => r.id === 'chipEfficiencyIteration')!;
     expect(row.atLimit).toBe(true);

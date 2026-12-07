@@ -171,9 +171,9 @@ describe('信号面板', () => {
     expect(winter / n).toBeCloseTo(0.25, 1);
   });
 
-  it('读数 → 观测：每组 6 条（算力租金不进），窗口类带 tStart = t − 1/4，logSd 取读数里记的', () => {
+  it('读数 → 观测：每组 7 条（算力租金不进；M5 P5 起多一条每瓦算力），窗口类带 tStart = t − 1/4，logSd 取读数里记的', () => {
     const obs = readingsToObservations(readings.slice(0, 2));
-    expect(obs.length).toBe(12);
+    expect(obs.length).toBe(14);
     const d = obs.find((o) => o.quantity === 'horizonDoublingDays')!;
     expect(d.tStart).toBe(readings[0].t - SIGNAL_INTERVAL_YEARS);
     expect(obs.find((o) => o.quantity === 'labRevenueUSDPerYear')!.value).toBe(readings[0].values.aiServiceRevenue);
@@ -195,7 +195,7 @@ describe('信号面板', () => {
     const post1 = signalPosterior(11, readings.slice(0, 4), null, opts);
     const post4 = signalPosterior(11, readings, null, opts);
     const get = (r: { intervals: ParamInterval[] }, k: string): ParamInterval => r.intervals.find((x) => x.key === k)!;
-    expect(post4.used.length).toBe(16 * 6);
+    expect(post4.used.length).toBe(16 * 7); // M5 P5：每组多一条每瓦算力
     expect(post4.skipped.filter((x) => x.id.endsWith('computeRentUsdPerWYear')).length).toBe(16);
     expect(post4.ess).toBeGreaterThan(50);
     // 四年的季度读数能明显定住的几个参数（实测 w4/w0 约 0.2–0.4）；gRob、aR0、psiMax 这类只收窄到七八成，不在这里要求

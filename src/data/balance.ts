@@ -2147,3 +2147,14 @@ export const POLICY_BELT_CHIP_RAMP = 1;
 export const POLICY_BRAIN_GROW_SHARE = 0.5;
 /** 阶段四至六的“纯等倍增”（bottleneck.deepSpaceBottleneck 的 'replication'）：这一轮的已知修正不超过它且没有停摆（设计 9.2 的值）。 */
 export const DEEPSPACE_PURE_WAIT_MULT = 1.05;
+
+// ---- M5-P：信号面板的三项修补（signals.ts 的每瓦算力读数；包 P5，调度方 Q-15）----
+
+/**
+ * 季度读数「前沿芯片每瓦算力」（signals.ts 的 frontierFlopsPerWatt = H100 × 10^world.state.eff，不含玩家的科技倍数）的对数标准差
+ * （自然对数）。**自行决定**，游戏性常数，不是现实数据：每瓦算力在现实里是公开的规格数据，所以噪声取得小；它只代表“世界前沿”
+ * 这个口径本身的含糊（不同芯片、精度、稀疏度的折算）。游戏里的芯片能效（建造页、研究页、服务能力）读的是这些读数的累计最大值
+ * signals.fpwPublic（调度方 W-22），不再逐日读世界层的 eff。和别的信号一样乘科技与
+ * Neuralink 的噪声倍数（signals.signalNoiseMultiplier；仪器 E5 不覆盖这一种）。噪声从 'signalsFpw' 流抽（random.ts），已有各信号的读数逐位不变。
+ */
+export const SIGNAL_FPW_LOG_SD = 0.02;
