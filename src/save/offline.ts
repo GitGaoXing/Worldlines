@@ -143,6 +143,26 @@ export function offlineDaysFor(elapsedMs: number, phase = 1): number {
   return (elapsedMs / MS_PER_MINUTE) * offlineDaysPerMinute(phase);
 }
 
+/**
+ * 离线推进没用掉的现实毫秒（纯函数，G7 从 advanceOffline 抽出来好单测）。
+ * - 跨阶段停下（'phase'）：上限以内还没补的那段（含不满一天的零头）退回：(capped ? maxDays : owedDays) − daysStepped；
+ * - 补完（'days'）且没被上限截断：只退不满一天的零头 owedDays − wholeDays；
+ * - 被决策或上限截断：不退（0）。
+ * 折算按离线开始时的流速 daysPerMinute（游戏日 / 现实分钟）；没有剩余天数时为 0。
+ */
+export function offlineLeftoverMs(
+  stoppedBy: StopReason, capped: boolean, owedDays: number, wholeDays: number, maxDays: number, daysStepped: number, daysPerMinuteAtStart: number,
+): number {
+  const leftoverDays = stoppedBy === 'phase' ? (capped ? maxDays : owedDays) - daysStepped
+    : stoppedBy === 'days' && !capped ? owedDays - wholeDays : 0;
+  return leftoverDays > 0 ? (leftoverDays / daysPerMinuteAtStart) * MS_PER_MINUTE : 0;
+}
+
+/** 界面层要攒到下次的离线毫秒：只有跨阶段停下才攒（存档时间往前挪这么多），其余清零。 */
+export function carriedOfflineMsFrom(report: Pick<OfflineReport, 'stoppedBy' | 'leftoverMs'> | null): number {
+  return report !== null && report.stoppedBy === 'phase' ? Math.max(0, report.leftoverMs) : 0;
+}
+
 function summarizeLog(entries: readonly LogEntry[]): { highlights: LogEntry[]; counts: Record<string, number> } {
   const counts: Record<string, number> = {};
   for (const e of entries) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
@@ -184,15 +204,13 @@ export function advanceOffline(s: GameState, elapsedMs: number, opts: OfflineOpt
   const r = advance(s, requested, { ctx: opts.ctx, stopAtPhase: phaseAtStart + 1 });
   const after = snapshot(s);
   // 跨阶段停下：上限以内还没补的那段（含不满一天的零头）退回；补完：只退零头；被决策或上限截断：不退
-  const leftoverDays = r.stoppedBy === 'phase' ? (capped ? maxDays : owed) - r.daysStepped
-    : r.stoppedBy === 'days' && !capped ? owed - whole : 0;
   const log = s.events.log.filter((e) => e.seq > lastSeq);
   const sum = summarizeLog(log);
   return {
     ...base,
     daysStepped: r.daysStepped,
     stoppedBy: r.stoppedBy,
-    leftoverMs: leftoverDays > 0 ? (leftoverDays / rate) * MS_PER_MINUTE : 0,
+    leftoverMs: offlineLeftoverMs(r.stoppedBy, capped, owed, whole, maxDays, r.daysStepped, rate),
     phaseNote: r.stoppedBy === 'phase' ? `跨入${phaseName(s.phase.current)}，流速变了，剩下的时间留到下次。` : null,
     toDay: s.day,
     cashDeltaUsd: after.cash - before.cash,

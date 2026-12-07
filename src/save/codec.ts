@@ -17,10 +17,11 @@ import { techCacheFor } from '../sim/tech';
 import { observeWorld, type WorldState } from '../sim/world';
 import { WORLD_C0_FLOPS } from '../sim/tick';
 import { padFaaCap } from '../sim/launch';
-import { initOptimus, optimusUnitCostUsd, seedBuiltByYear } from '../sim/optimus';
+import { initOptimus, optimusUnitCostUsd, seedBuiltByYear, START_LINE_ID } from '../sim/optimus';
 import { initLunar } from '../sim/lunar';
 import { initDepot, initGrowth, initMassDay, shellDoseRadPerYear } from '../sim/orbital';
 import { initSps } from '../sim/sps';
+import { PHASE_ONE_MODULE_ID } from '../sim/chips';
 import type { RngStreams } from '../sim/random';
 
 export const SAVE_FORMAT = 'ems-save';
@@ -243,7 +244,7 @@ function migrate4to5(o: Json): Json {
   const optimus = initOptimus(ctx);
   if (co !== undefined && co !== null) {
     const perYear = co.perYear as number, stock = co.stock as number;
-    optimus.lines = [{ id: 'ol0', capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear, prepaid: false }];
+    optimus.lines = [{ id: START_LINE_ID, capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear, prepaid: false }];
     optimus.perYear = perYear;
     optimus.targetPerYear = typeof target === 'number' ? target : null;
     optimus.stock = { factory: stock, external: 0, lunar: 0, idle: 0 };
@@ -295,7 +296,7 @@ function migrate4to5(o: Json): Json {
   const tf = chips.terafab as Json;
   const modules = tf.built === true
     ? [{
-      id: 'tf0', wafersPerMonth: 0, capacityWPerYear: tf.capacityWPerYear, onlineDay: typeof tf.onlineDay === 'number' ? tf.onlineDay : 0, yieldFactor: tf.yieldFactor,
+      id: PHASE_ONE_MODULE_ID, wafersPerMonth: 0, capacityWPerYear: tf.capacityWPerYear, onlineDay: typeof tf.onlineDay === 'number' ? tf.onlineDay : 0, yieldFactor: tf.yieldFactor,
       // M4-B：一期镜像的爬坡进度由良率反推（chips.syncPhaseOneModule 同式）；一期不开 'terafabYield' 决策（asked = true）。
       rampProgress: ((tf.yieldFactor as number) - TERAFAB_YIELD_START) / (1 - TERAFAB_YIELD_START), boosted: false, asked: true,
     }]

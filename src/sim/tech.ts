@@ -127,9 +127,16 @@ export function techUnlocked(s: GameState, flag: TechFlag): boolean {
   return s.tech.flags[flag];
 }
 
+/** id → 节点定义（首次用到时建，TECH_NODES 是常量表；重复 id 取第一个，与 find 相同）。每天查很多次，不再线性扫表（G7）。 */
+let nodeIndex: Map<string, TechNodeDef> | null = null;
+
 /** 节点定义（不存在返回 undefined）。 */
 export function techNode(id: string): TechNodeDef | undefined {
-  return TECH_NODES.find((n) => n.id === id);
+  if (nodeIndex === null) {
+    nodeIndex = new Map();
+    for (const n of TECH_NODES) if (!nodeIndex.has(n.id)) nodeIndex.set(n.id, n);
+  }
+  return nodeIndex.get(id);
 }
 
 /**
@@ -212,6 +219,13 @@ export function recomputeTechEffects(s: GameState): void {
 export function activatePreResearch(s: GameState): void {
   const t = s.tech;
   if (t.preResearched.length === 0) return;
+  // 每天都会调：先不分配地查有没有到阶段的节点，没有就直接返回（G7：原来每天新分配两个数组）
+  let any = false;
+  for (const id of t.preResearched) {
+    const n = techNode(id);
+    if (n !== undefined && n.phase <= s.phase.current) { any = true; break; }
+  }
+  if (!any) return;
   const ready: TechNodeDef[] = [];
   const rest: string[] = [];
   for (const id of t.preResearched) {

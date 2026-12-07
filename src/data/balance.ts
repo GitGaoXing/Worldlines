@@ -19,7 +19,10 @@ export const DAYS_PER_QUARTER = DAYS_PER_YEAR / 4;
 export const BASE_DAYS_PER_MINUTE = DAYS_PER_YEAR / 12;
 /** 可选倍速（PLAN：×1、×4、×16；第二局起 ×64）。 */
 export const SPEED_MULTIPLIERS = [1, 4, 16] as const;
-/** 第二局起开放的额外倍速。 */
+/**
+ * 第二局起开放的额外倍速。
+ * @deprecated 没有读者：M5 预留（还没有“第二局”的流程，界面只读 SPEED_MULTIPLIERS）。按规则只追加不删。
+ */
 export const SPEED_MULTIPLIER_META = 64;
 
 // ============================================================================
@@ -53,11 +56,20 @@ export const PHASE2_OPTIMUS_PER_YEAR = 1e6;
 export const PHASE3_SPACE_POWER_W = 10e12;
 /** 阶段三：近 364 天新增的在轨质量里来自月球的比例要达到多少（PLAN 只给了文字“过半”；M4 地基新增）。 */
 export const PHASE3_MOON_MASS_SHARE = 0.5;
-/** 阶段四：太空功率，W（K = 1.0）。 */
+/**
+ * 阶段四：太空功率，W（K = 1.0）。
+ * @deprecated 没有读者：阶段四以后的判定在 M5 才做（phases.ts 文件头），M5 预留。
+ */
 export const PHASE4_SPACE_POWER_W = 1e16;
-/** 阶段五：截获的太阳功率，W（太阳输出的 10%）。 */
+/**
+ * 阶段五：截获的太阳功率，W（太阳输出的 10%）。
+ * @deprecated 没有读者：阶段五的判定在 M5 才做，M5 预留。
+ */
 export const PHASE5_CAPTURED_W = 3.8e25;
-/** 终点：卡尔达舍夫指数。 */
+/**
+ * 终点：卡尔达舍夫指数。
+ * @deprecated 没有读者：终局画面在 M5 才做，M5 预留。
+ */
 export const FINAL_KARDASHEV = 2.0;
 
 /** 节奏目标：各阶段的目标用时（分钟，按基础流速，不含暂停）。PLAN「节奏目标」。 */
@@ -86,7 +98,10 @@ export type SlipClass = 'routine' | 'mature' | 'novel';
 export const SLIP_ROUTINE_RANGE: readonly [number, number] = [1.1, 1.8];
 /** 拖期系数的下限（不会比计划更快）。 */
 export const SLIP_FLOOR = 1.0;
-/** 进度过半之后，公开的工期区间才明显收窄（PLAN「区间收窄」）。 */
+/**
+ * 进度过半之后，公开的工期区间才明显收窄（PLAN「区间收窄」）。
+ * @deprecated 只有下面的 ETA_STAGE_FIRST 别名引用它，代码里没人直接读；分级收窄以 ETA_STAGE_* 为准。
+ */
 export const ETA_NARROW_AFTER_PROGRESS = 0.5;
 /**
  * 公开工期区间的分级收窄（设定值）。公开进度 q = 已完成工作日 / 计划工期 每越过一个门槛进一级：
@@ -336,7 +351,10 @@ export const DIFFUSION_LAMBDA = 1.0;
 export const GROK_GAP_SOFTWARE_SHARE = 0.5;
 /** 落后前沿时的价格折扣：每落后 1 个量级，价格乘这个数。 */
 export const PRICE_FACTOR_PER_OOM_BEHIND = 0.5;
-/** 车队和机器人数据把通用机器人门槛对自己降低的最大量级（PLAN「协同机制」数据飞轮）。 */
+/**
+ * 车队和机器人数据把通用机器人门槛对自己降低的最大量级（PLAN「协同机制」数据飞轮）。
+ * @deprecated 没有读者：门槛目前不随车队数据下降（M4 的 Optimus 能力系数只看玩家自己的 G）。没有排进 M5 的计划，留着备查。
+ */
 export const DATA_FLYWHEEL_MAX_OOM = 0.5;
 /** 租约到期时续约的价格倍数，都相对当时的现货价：renew = 按现货价续约；raise = 租户能接受的溢价（“要求维持高价”的接受概率见 compute.ts）。 */
 export const LEASE_RENEW_PRICE_FACTORS = { renew: 1.0, raise: 1.3 } as const;
@@ -766,6 +784,7 @@ export const TECH_WORK_PY = { XS: 800, S: 2000, M: 4500, L: 9000, XL: 20000, XXL
  */
 export const TECH_SET = {
   launchFailureMul: 0.5,         // 可靠度研究：Starship 失败概率减半
+  /** @deprecated 节点表不再读它（data/tech.ts 现算同名局部量，由 PAD_TURNAROUND_DAYS_MULTIDAILY 推出）；按规则只追加不删。 */
   padMultiDailyMul: 0.44,        // 一天多次发射：周转再缩到约 0.44 倍（与快速周转累计约 0.25 倍）
   starlinkLaserMul: 1.15, starlinkMeshMul: 1.1, starlinkPhasedArrayMul: 1.3,
   chipVolumeMul: 1.1, chipYieldMul: 1.15, chipLeadingMul: 1.25,
@@ -776,8 +795,10 @@ export const TECH_SET = {
   evalsSlots: 1, interpretabilitySlots: 1, auditSlots: 2,
   tunnelQueueMul: 0.9, utilityTunnelQueueMul: 0.85, storageQueueMul: 0.8, gridStorageQueueMul: 0.85,
   millionLineBusCostMul: 0.85,
+  /** @deprecated 没人读：回传的节点效果改成了容量 ×2（backhaulCapacityMul，M4-G），平台成本打折的设定作废。 */
   backhaulBusCostMul: 0.9,       // 在轨算力回传：卫星平台复用 Starlink 的产线，平台成本打九折
   lockedPlaceholderMul: 0.8,     // 阶段三以后的占位节点：先给一个温和的数，M4 起按阶段再定
+  /** @deprecated 没人读：月面质量投射器节点只用来解锁项目（lunarMassDriver），不带飞行成本乘数，这个占位值没有兑现。 */
   massDriverFlightCostMul: 0.5,  // 月面质量投射器（锁定占位，M4 再定）
   reversibleComputeMul: 2,       // 可逆计算（锁定占位，D 级，M5 再定）
   backhaulCapacityMul: 2,        // （M4-G，设计 5.3 的名字，按调度方要求放在这张表里）在轨算力回传：Starlink 激光网容量 ×2，取代上面的 backhaulBusCostMul
@@ -1147,6 +1168,13 @@ export const JOBS_TO_GROK_STAFF_OPEX_SHARE = 0.15;
 export const JOBS_TO_GROK_SLIP_GAIN = 0.05;
 export const JOBS_TO_GROK_MIN_COG_SHARE = 0.5;
 export const JOBS_TO_GROK_INCIDENT_SEVERITY = 1;
+
+/**
+ * Optimus 缺口原因的判据（optimus.optimusShortfallReason，只给界面读）。G7 从字面量搬来，值不变，只是不再是魔法数。
+ * 年产低于各线合计的这个比例以上才算有缺口（容忍浮点与每日平滑的小差）；地面可用的芯片功率低于这一天需要量的这个比例，才说“芯片见底”，否则说“钱不够”。
+ */
+export const OPTIMUS_SHORTFALL_TOLERANCE = 0.999;
+export const OPTIMUS_SHORTFALL_CHIP_EMPTY_SHARE = 0.01;
 
 // ---- M4-M：世界层读数的信息边界——季度市场快照（markets.ts；调度方 R-21）----
 // 全部是游戏性常数（不是现实数据，也不是世界线先验）。世界一侧的市场与前沿读数每季度取一次快照，乘上持续性冲击，整季度不变；

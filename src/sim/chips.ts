@@ -67,6 +67,11 @@ import type { ActionResult, ChipsAction } from './actions';
 import type { Decision } from './events';
 import type { GameState, InitContext } from './state';
 
+/** 第 0 号模块（一期的镜像）的 id。散落各处的 'tf0' 字面量统一走这里（G7）。 */
+export const PHASE_ONE_MODULE_ID = 'tf0';
+/** 这个模块 id 是不是一期的镜像（它的产能在 c.terafab 单体字段里，不能重复计）。 */
+export function isPhaseOneModuleId(id: string): boolean { return id === PHASE_ONE_MODULE_ID; }
+
 /** （M4）Terafab 的一个模块。id 'tf0' 是一期的镜像（片/月 = 0，只当标记）；其余模块的 id 就是项目 id。 */
 export interface TerafabModule {
   id: string;
@@ -199,7 +204,7 @@ export function terafabOutputWPerYear(c: ChipsState): number {
   const base = c.terafab.built ? c.terafab.capacityWPerYear * c.terafab.yieldFactor : 0;
   const ms = c.modules;
   let extra = 0;
-  for (let i = 0; i < ms.length; i++) if (ms[i].id !== 'tf0') extra += ms[i].capacityWPerYear * ms[i].yieldFactor;
+  for (let i = 0; i < ms.length; i++) if (!isPhaseOneModuleId(ms[i].id)) extra += ms[i].capacityWPerYear * ms[i].yieldFactor;
   return extra > 0 ? base + extra : base;
 }
 
@@ -247,7 +252,7 @@ export function terafabPaused(c: ChipsState): boolean {
 /** 第 0 号模块 = 一期的镜像。 */
 function phaseOneModule(c: ChipsState): TerafabModule | null {
   const m = c.modules.length > 0 ? c.modules[0] : null;
-  return m !== null && m.id === 'tf0' ? m : null;
+  return m !== null && isPhaseOneModuleId(m.id) ? m : null;
 }
 
 /** 公共库存（没有预留给任何目的地），W。 */
@@ -356,7 +361,7 @@ function syncPhaseOneModule(c: ChipsState): void {
   const tf = c.terafab;
   let m = phaseOneModule(c);
   if (m === null) {
-    m = { id: 'tf0', wafersPerMonth: 0, capacityWPerYear: 0, onlineDay: tf.onlineDay ?? 0, yieldFactor: 0, rampProgress: 0, boosted: false, asked: true };
+    m = { id: PHASE_ONE_MODULE_ID, wafersPerMonth: 0, capacityWPerYear: 0, onlineDay: tf.onlineDay ?? 0, yieldFactor: 0, rampProgress: 0, boosted: false, asked: true };
     c.modules.unshift(m);
   }
   m.capacityWPerYear = tf.capacityWPerYear;
@@ -375,7 +380,7 @@ function stepModules(s: GameState): void {
     const perDay = 1 / (TERAFAB_RAMP_DAYS * techEffect(s, 'terafabRamp'));
     for (let i = 0; i < ms.length; i++) {
       const m = ms[i];
-      if (m.id === 'tf0' || m.rampProgress >= 1) continue;
+      if (isPhaseOneModuleId(m.id) || m.rampProgress >= 1) continue;
       const p = m.rampProgress + (m.boosted ? perDay * TERAFAB_YIELD_BOOST_SPEEDUP : perDay);
       m.rampProgress = p < 1 ? p : 1;
       m.yieldFactor = TERAFAB_YIELD_START + (1 - TERAFAB_YIELD_START) * m.rampProgress;

@@ -12,7 +12,7 @@ import { useEffect, useReducer } from 'preact/hooks';
 import { createGameStore, type ChangeReason, type GameStore, type Speed, type ActionError } from './store';
 import { createSaveManager, type SaveManager } from '../../save/storage';
 import type { LoadResult } from '../../save/codec';
-import { advanceOffline, type OfflineReport } from '../../save/offline';
+import { advanceOffline, carriedOfflineMsFrom, type OfflineReport } from '../../save/offline';
 import type { GameState } from '../../sim/state';
 import * as selectors from '../../sim/selectors';
 
@@ -129,7 +129,7 @@ export function resumeWithOffline(): string | null {
   const err = adoptLoad(loaded);
   if (err) { offlineReport = null; return err; }
   // 跨阶段停下：没补完的那段现实时间留到下次（G 的交接：savedAt 往前挪 leftoverMs）
-  carriedOfflineMs = report !== null && report.stoppedBy === 'phase' ? Math.max(0, report.leftoverMs) : 0;
+  carriedOfflineMs = carriedOfflineMsFrom(report);
   saves.saveNow();
   return null;
 }

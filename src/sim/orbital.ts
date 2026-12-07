@@ -335,7 +335,7 @@ export interface OrbitalState {
   shells: Record<ShellId, { sats: number; debrisIndex: number }>;
   /** （M4）碰撞级联：是否进行中、到哪天（不在进行为 -1）、叠加的年损失率、哪个壳层（不在进行为 null）。 */
   kessler: { cascadeActive: boolean; untilDay: number; lossRatePerYear: number; shell: ShellId | null };
-  /** （M4-A）月球来源批次的移除质量，kg（月球质量链用；实现包 K 接上月面装配之前恒为 0）。 */
+  /** （M4-A）月球来源批次的移除质量，kg（月球质量链用；没有月面装配的局里恒为 0）。 */
   cumRemovedMoonKg: number;
   /** （M4-A）因壳层暂停交付（碰撞级联）或到了硬上限而扣下、暂不发射的卫星（launch 看不到；有空位或级联结束后放回 manifest）。 */
   held: ManifestItem[];

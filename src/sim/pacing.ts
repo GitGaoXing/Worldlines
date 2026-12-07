@@ -4,8 +4,8 @@
 // 乘法顺序与界面 store 现在的写法相同（基础 × 倍速 × 阶段倍数），换成这里的函数结果逐位不变；阶段一、倍速 1 时恰好等于
 // BASE_DAYS_PER_MINUTE（x × 1 精确）。
 //
-// 【调用点】地基包只建接口，不改调用方：界面的游戏循环（src/ui/game/store.ts）、离线推进（src/save/offline.ts，调度方 R-12：按离线开始时
-// 所在阶段的流速换算）和 tools/simulate.ts 的 runPhases 由 M4 实现包 G 接（runPhases 已经用这里的函数折算各阶段的分钟数）。
+// 【调用点】界面的游戏循环（src/ui/game/store.ts）、离线推进（src/save/offline.ts，调度方 R-12：按离线开始时所在阶段的流速换算）
+// 和 tools/simulate.ts 的 runPhases（用这里的函数折算各阶段的分钟数）。
 
 import { BASE_DAYS_PER_MINUTE, PHASE_SPEED_FACTOR } from '../data/balance';
 

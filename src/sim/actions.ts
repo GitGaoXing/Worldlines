@@ -54,7 +54,7 @@ export type LaunchAction = { type: 'setLaunchPlan'; starshipFlightsPerYear: numb
 export type OrbitalAction =
   | { type: 'setSatelliteDesign'; panelShare: number; radiatorShare: number; computeShare: number }
   | { type: 'setSatelliteProduction'; perYear: number }
-  // M4 地基新增（只有桩，M4 实现包 A 实现）：之后造的卫星用哪个壳层、哪个规格档；主动离轨一个在轨批次。
+  // M4-A：之后造的卫星用哪个壳层、哪个规格档（阶段二起）；主动离轨一个在轨批次。
   | { type: 'setSatelliteShell'; shell: ShellId }
   | { type: 'setSatelliteSizeClass'; sizeClass: SatSizeClass }
   | { type: 'deorbitCohort'; cohortId: string }
@@ -234,7 +234,7 @@ export const DECISION_HANDLERS: Readonly<Record<DecisionKind, DecisionHandler>> 
   regulatory: resolveEventDecision,
   worldMilestone: resolveEventDecision,
   alignmentIncident: resolveOversightDecision,
-  // M4 地基：桩（这几种决策还不会出现）。
+  // M4：壳层碰撞级联、太阳风暴（orbital）、Terafab 良率（chips）；阶段二起才会出现。
   kesslerCascade: resolveOrbitalDecision,
   solarStorm: resolveOrbitalDecision,
   terafabYield: resolveChipsDecision,

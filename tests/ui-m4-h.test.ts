@@ -90,6 +90,7 @@ describe('建造页：轨道、芯片、回传', () => {
     const t = fresh(2);
     t.ground.metrics.effectiveW = 1e9;
     t.orbital.metrics.effectiveW = 1e9; t.orbital.metrics.flops = 1e20; t.orbital.metrics.sellableFlops = 0;
+    t.compute.leases = [];   // G7：预览按合同租约算 rest（原来读 metrics.leasedW）；这里让租约列表和下一行的 leasedW = 0 一致
     t.compute.metrics.totalW = 2e9; t.compute.metrics.leasedW = 0; t.compute.metrics.serveW = 1e9; t.compute.serve.capacityPerYear = 1e10;
     t.compute.rent.spotCapW = 1e12;
     const p = previewComputeAlloc(t, { lease: 0.1, serve: 0.8, train: 0.1 });

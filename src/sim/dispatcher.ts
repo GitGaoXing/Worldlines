@@ -13,7 +13,7 @@
 // - 调度员发出的行动不进回放日志（ActionLogEntry）：重放时第 0 步会再算一遍、得到同样的行动。界面和自动玩家的日志只记玩家自己的行动。
 // - 自主程度（1–3）不影响这里做不做：“建议后执行”在 M3 也直接执行（设计决定）。它影响监督容量的占用和事故后果（oversight.ts）；
 //   “自动研究”域还决定越过研发自动化以后拿到多少研究提速（research.effectiveResearchMultiplier），那不在这里。
-//   “算力分配”域在 M3 不开放委托（oversight.domainUnavailableReason）；旧存档里已委托的照常轮到，它的域函数什么都不发。
+//   “算力分配”域要到阶段二才开放委托（oversight.domainUnavailableReason；M4-F）；阶段一就委托了的旧存档照常占格、照常轮到，阶段一它的规则不生效。
 //
 // 【所有权】不拥有切片。读 oversight.delegations；写只通过 applyAction（各模块的行动处理）和 oversight.markDelegationRun。
 // 决策事件和融资永远归玩家：DOMAIN_ACTION_TYPES 里没有 answerDecision、answerForecast、融资与关联交易，这里会把它们丢掉。

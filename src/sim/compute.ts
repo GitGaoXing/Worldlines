@@ -253,27 +253,46 @@ export function recordServeMirror(s: GameState, revenuePerYear: number, marketCa
   sv.capacityPerYear = capacityPerYear;
 }
 
+/** splitCompute 的结果（W）。 */
+export interface ComputeSplit {
+  /** 合同租约占用（回传封顶砍过以后的值）。 */
+  leasedW: number;
+  spotW: number;
+  serveW: number;
+  trainW: number;
+  /** 现货出租超出市场容量、回流给服务与训练的功率（回传封顶之前）。 */
+  overflowW: number;
+  /** 回传带宽封顶砍下、转去训练的功率（已从 leasedW / spotW / serveW 里扣掉）；没封顶为 0。 */
+  cutW: number;
+  limited: boolean;
+}
+
+/** summarizeCompute 每天复用的结果对象（热路径不分配）；只在 summarizeCompute 里读写。 */
+const SUMMARY_SPLIT: ComputeSplit = { leasedW: 0, spotW: 0, serveW: 0, trainW: 0, overflowW: 0, cutW: 0, limited: false };
+
+export function newComputeSplit(): ComputeSplit {
+  return { leasedW: 0, spotW: 0, serveW: 0, trainW: 0, overflowW: 0, cutW: 0, limited: false };
+}
+
 /**
- * 重算 metrics（不分配内存）：总量来自 ground 与 orbital；合同租约先占（不超过总量），剩下的按 alloc 分给现货、服务、训练，
- * 现货超出市场容量的部分按 serve : train 回流。阶段 ≥ 2 再按回传带宽封顶（M4-F，见文件头）。
+ * 算力三分（模拟层 summarizeCompute 与界面预览 selectors.previewComputeAlloc 共用，G7 抽出）：合同租约先占（不超过总量），
+ * 剩下的按 alloc 分给现货、服务、训练，现货超出市场容量的部分按 serve : train 回流；阶段 ≥ 2 再按回传带宽封顶
+ * （可卖功率按 租约 → 现货 → 服务 填，先砍服务、再砍现货、最后砍租约，砍下的转训练）。
+ * 结果写进 out 并返回它（不分配内存）。totalW、contractedW、capW 由调用方给：模拟层用现算的值，预览用现有读数。
  */
-export function summarizeCompute(s: GameState): void {
-  const c = s.compute, m = c.metrics;
-  const totalW = s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW;
-  const totalFlops = s.ground.metrics.flops + s.orbital.metrics.flops;
-  const contracted = activeLeasedW(c);
-  let leased = totalW < contracted ? totalW : contracted;
+export function splitCompute(
+  s: GameState, totalW: number, contractedW: number, al: { lease: number; serve: number; train: number }, capW: number, out: ComputeSplit,
+): ComputeSplit {
+  let leased = totalW < contractedW ? totalW : contractedW;
   const rest = totalW - leased;
-  const al = c.alloc;
   const spotWant = rest * al.lease;
-  const cap = spotCapW(s);
-  let spotW = spotWant < cap ? spotWant : cap;
+  let spotW = spotWant < capW ? spotWant : capW;
   const overflow = spotWant - spotW;
   const st = al.serve + al.train;
   let serveW = rest * al.serve + (st > 0 ? (overflow * al.serve) / st : 0);
   let trainW = Math.max(0, rest - spotW - serveW);
   // M4-F：回传带宽封顶（阶段 ≥ 2）。可卖功率按 租约 → 现货 → 服务 填，填不下的转训练。
-  let limited = false, soldFlops = 0;
+  let limited = false, cut = 0;
   if (s.phase.current >= 2) {
     const g = s.ground.metrics, o = s.orbital.metrics;
     if (o.sellableFlops < o.flops) {
@@ -283,20 +302,40 @@ export function summarizeCompute(s: GameState): void {
         const cutServe = over < serveW ? over : serveW; serveW -= cutServe; over -= cutServe;
         const cutSpot = over < spotW ? over : spotW; spotW -= cutSpot; over -= cutSpot;
         const cutLease = over < leased ? over : leased; leased -= cutLease;
-        trainW += cutServe + cutSpot + cutLease;
+        cut = cutServe + cutSpot + cutLease;
+        trainW += cut;
       }
     }
-    const orbSoldW = leased + spotW + serveW - g.effectiveW; // 地面先卖
+  }
+  out.leasedW = leased; out.spotW = spotW; out.serveW = serveW; out.trainW = trainW;
+  out.overflowW = overflow; out.cutW = cut; out.limited = limited;
+  return out;
+}
+
+/**
+ * 重算 metrics（不分配内存）：总量来自 ground 与 orbital；合同租约先占（不超过总量），剩下的按 alloc 分给现货、服务、训练，
+ * 现货超出市场容量的部分按 serve : train 回流。阶段 ≥ 2 再按回传带宽封顶（M4-F，见文件头）。
+ */
+export function summarizeCompute(s: GameState): void {
+  const c = s.compute, m = c.metrics;
+  const totalW = s.ground.metrics.effectiveW + s.orbital.metrics.effectiveW;
+  const totalFlops = s.ground.metrics.flops + s.orbital.metrics.flops;
+  const cap = spotCapW(s);
+  const sp = splitCompute(s, totalW, activeLeasedW(c), c.alloc, cap, SUMMARY_SPLIT);
+  let soldFlops = 0;
+  if (s.phase.current >= 2) {
+    const g = s.ground.metrics, o = s.orbital.metrics;
+    const orbSoldW = sp.leasedW + sp.spotW + sp.serveW - g.effectiveW; // 地面先卖
     if (orbSoldW > 0 && o.effectiveW > 0) {
       const f = orbSoldW * (o.flops / o.effectiveW);
       soldFlops = f < o.sellableFlops ? f : o.sellableFlops;
     }
   }
   const fpj = totalW > 0 ? totalFlops / totalW : 0;
-  m.totalW = totalW; m.totalFlops = totalFlops; m.leasedW = leased; m.spotW = spotW; m.serveW = serveW; m.trainW = trainW;
-  m.serveFlops = serveW * fpj; m.trainFlops = trainW * fpj;
+  m.totalW = totalW; m.totalFlops = totalFlops; m.leasedW = sp.leasedW; m.spotW = sp.spotW; m.serveW = sp.serveW; m.trainW = sp.trainW;
+  m.serveFlops = sp.serveW * fpj; m.trainFlops = sp.trainW * fpj;
   c.rent.spotCapW = cap;
-  c.backhaulLimited = limited; c.soldFlops = soldFlops;
+  c.backhaulLimited = sp.limited; c.soldFlops = soldFlops;
 }
 
 // ============================================================================

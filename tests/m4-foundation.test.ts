@@ -363,7 +363,7 @@ describe('M4 地基：存档 3 → 4 → 5（fixture）与冻结的 3 → 4', ()
   });
 });
 
-describe('M4 地基：新行动与新决策种类（桩）', () => {
+describe('M4 地基：新行动与新决策种类', () => {
   const stubs: Action[] = [
     { type: 'setSatelliteShell', shell: 'dawnDusk' },
     { type: 'setSatelliteSizeClass', sizeClass: 'heavy' },
@@ -397,7 +397,7 @@ describe('M4 地基：新行动与新决策种类（桩）', () => {
     expect(json(s)).toBe(before);
   });
 
-  it('新决策已注册到所属模块的处理函数；桩接受选项、不改状态（地基里不会出现；M4-C 实现了 optimusRecall，见 tests/m4-optimus.test.ts）', () => {
+  it('新决策已注册到所属模块的处理函数；处理函数都已接上所属模块（orbital、chips、optimus；各自的行为见 tests/m4-orbital、m4-chips、m4-optimus）', () => {
     expect(DECISION_HANDLERS.optimusRecall).toBeTypeOf('function');
     const kinds: DecisionKind[] = ['kesslerCascade', 'solarStorm', 'terafabYield'];
     const s = createInitialState(2);

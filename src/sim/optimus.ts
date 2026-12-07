@@ -3,13 +3,13 @@
 // 【所有权】切片 state.optimus。只有本文件改写它。M4-C 起 Optimus 的产量、存量、目标只在这里推进（companies 里不再有 Optimus）。
 // 读：projects（completedToday：optimusLine 完工 → 新产线；在建项目的日费用 → 人手需求；hiringBoost）、chips（阶段二起领机载芯片）、
 //     grok.G（能力系数：只用玩家自己的 G 和参考世界线的公开门槛，不读隐藏的 G_ROB / G_AGI，见设计第 9 节）、lunar.base.built
-//     （月面部署的前提，M4 实现包 D 维护）、launch.costPerKg / cislunarMultiplier（运上月面的运费）、tech（optimusLineCap、optimusLabor、
+//     （月面部署的前提，lunar.ts 维护）、launch.costPerKg / cislunarMultiplier（运上月面的运费）、tech（optimusLineCap、optimusLabor、
 //     optimusRecallRate，阶段二起才认）。
 // 写：只写 state.optimus。花钱只通过 economy.trySpend：开局产线 ol0 扩产的资本开支（Tesla，'projects'）、阶段二起多造的单位成本（Tesla，'opex'：
 //     经营成本，不和在建项目抢资本额度，R-23），
 //     运上月面的运费（SpaceX，'projects'）；芯片只通过 chips.takeChips('ground')；信誉只通过 projects.adjustCredibility；
 //     决策只通过 events.openDecision（'optimusRecall'）；日志只通过 events.logEvent（kind 'company'）。
-//     月面那份（stock.lunar）由 lunar.ts 只读镜像到 lunar.optimusOnMoon（M4 实现包 D；镜像相等的不变量也归 D）。
+//     月面那份（stock.lunar）由 lunar.ts 只读镜像到 lunar.optimusOnMoon（lunar.ts 管；镜像相等的不变量也在那边）。
 // 随机流：'optimus'（召回：阶段二起每天判定一次，出事时再抽严重度）。阶段一一个数也不抽。
 //
 // 【阶段一与 M3 逐位相同】
@@ -61,7 +61,7 @@ import {
   OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_FIRST_UNIT_COST_USD, OPTIMUS_LEARNING_RATE,
   OPTIMUS_LINE_START_SHARE, OPTIMUS_MASS_KG, OPTIMUS_MAX_DAILY_DROP_KEEP, OPTIMUS_MAX_LINES, OPTIMUS_PERSON_YEARS_PER_UNIT, OPTIMUS_RECALL_CREDIBILITY_LOSS,
   OPTIMUS_RECALL_HALT_DAYS, OPTIMUS_RECALL_P_PER_DOUBLING, OPTIMUS_RECALL_SEVERITY_MIN, OPTIMUS_RECALL_SHIP_CAP_FACTOR, OPTIMUS_RECALL_SHIP_DAYS,
-  OPTIMUS_WRIGHT_REF_UNITS, PROJECT_LABOUR_PERSON_YEARS_PER_USD,
+  OPTIMUS_SHORTFALL_CHIP_EMPTY_SHARE, OPTIMUS_SHORTFALL_TOLERANCE, OPTIMUS_WRIGHT_REF_UNITS, PROJECT_LABOUR_PERSON_YEARS_PER_USD,
 } from '../data/balance';
 import { ROBOT_LIFETIME } from '../data/priors';
 import { START } from '../data/start2027';
@@ -79,6 +79,9 @@ import type { ActionResult, OptimusAction } from './actions';
 import type { Project } from './projects';
 import type { Decision, DecisionDraft } from './events';
 import type { GameState, InitContext } from './state';
+
+/** 开局产线的 id（M3 的那条线；迁移存档与新开局都用它）。 */
+export const START_LINE_ID = 'ol0';
 
 /** 一条 Optimus 产线。 */
 export interface OptimusLine {
@@ -147,7 +150,7 @@ export function initOptimus(_ctx: InitContext): OptimusState {
   const builtByYear: number[] = [];
   for (let i = 0; i < RING_YEARS; i++) builtByYear.push(0);
   return {
-    lines: [{ id: 'ol0', capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear, prepaid: false }],
+    lines: [{ id: START_LINE_ID, capacityPerYear: OPTIMUS_CAPACITY_PER_YEAR, onlineDay: 0, perYear, prepaid: false }],
     perYear,
     targetPerYear: null,
     deployment: { factory: 1, external: 0, lunar: 0, idle: 0 },
@@ -342,9 +345,9 @@ export function optimusShortfallReason(s: GameState): 'recall' | 'chips' | 'cash
   let gross = 0;
   for (let i = 0; i < o.lines.length; i++) gross += o.lines[i].perYear;
   if (o.recall.active && o.recall.mode === 'halt') return gross > 0 ? 'recall' : null;
-  if (s.phase.current < 2 || !(o.perYear < gross * 0.999)) return null;
+  if (s.phase.current < 2 || !(o.perYear < gross * OPTIMUS_SHORTFALL_TOLERANCE)) return null;
   const wNeed = (extraPerYear(s, gross) / DAYS_PER_YEAR) * OPTIMUS_CHIP_W_PER_UNIT;
-  return availableChipsW(s.chips, 'ground') < wNeed * 0.01 ? 'chips' : 'cash';
+  return availableChipsW(s.chips, 'ground') < wNeed * OPTIMUS_SHORTFALL_CHIP_EMPTY_SHARE ? 'chips' : 'cash';
 }
 
 /** 年龄环与退役（见文件头）：年初取出 10 年前那一批定今年每天的退役数；当天造的记进今年那一格；按比例从四处扣。 */

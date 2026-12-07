@@ -3,7 +3,7 @@
 // 【所有权】切片 state.phase。已接入阶段一 → 二、二 → 三、三 → 四的判定（M4 地基）；阶段四以后的门槛在 M5 补（数值已在 balance）。
 // 读：launch.starship（复飞、加注）、orbital.metrics（在轨有效功率）、optimus.perYear（Optimus 年产）、
 //     lunar.moonMassShare / playerSpacePowerW（阶段三：新增在轨质量来自月球的比例、太空功率）。
-// M4 地基里 optimus.perYear 和月面的量还是桩（停在初值），所以阶段二、三的判定接上了但不会因它们达标（实现包 C、D 接上后生效）。
+// 阶段二、三的判定已读真实的 optimus.perYear 和月面的量（M4-C、M4-D 起由 optimus.ts、lunar.ts 维护）。
 
 import {
   PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, PHASE2_OPTIMUS_PER_YEAR, PHASE2_ORBITAL_COMPUTE_W,

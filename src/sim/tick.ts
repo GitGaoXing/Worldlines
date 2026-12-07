@@ -9,10 +9,10 @@
 //    2  companies.stepCompanies   汽车/储能/Robotaxi、Starlink、Optimus、Neuralink、Boring 的经营现金流；合并审查期
 //    3  projects.stepProjects     拨款、推进、完工（写 completedToday）、承诺到期 → 信誉
 //    4  chips.stepChips           外购到货、Terafab 产出
-//    4b optimus.stepOptimus       （M4）Optimus 产线与部署、劳动供给（在 5/6 之前：工厂 Optimus 当天就提高产能）。地基：空操作
+//    4b optimus.stepOptimus       （M4）Optimus 产线与部署、劳动供给（在 5/6 之前：工厂 Optimus 当天就提高产能）。阶段一只推进年产与累计
 //    5  ground.stepGround         并网排队、新机房、装芯片
 //    6  launch.stepLaunch         飞行、复用、加注；写 launch.today（读昨天收盘的 orbital.manifest）
-//    6b lunar.stepLunar           （M4）月面工业（发射之后：地球来的物资先到；orbital 之前：月面物料当天进装配）。地基：空操作
+//    6b lunar.stepLunar           （M4）月面工业（发射之后：地球来的物资先到；orbital 之前：月面物料当天进装配）。阶段三才有实质动作
 //    7  orbital.stepOrbital       入轨记账、退化、造星进 manifest
 //    8  compute.stepCompute       算力合计与三分、租金、服务收入（M3 起服务收入移交 markets）
 //    8b markets.stepMarkets       （M3）六个市场的上限、玩家可卖份额、服务收入

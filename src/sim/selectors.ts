@@ -36,9 +36,9 @@ import {
   padCapAt, padFaaCap, padTurnaroundDays, starshipCostPerKgFrom, starshipFailureP, starshipFleetFlightsPerYear, starshipFlightRate, starshipFlightsPerYearCap,
   starshipStartCostInputs, verifiedReuses,
 } from './launch';
-import { availableChipsW, chipPurchasePaused, purchaseCapacityWPerYear, terafabOutputWPerYear, terafabRunWPerYear } from './chips';
+import { availableChipsW, chipPurchasePaused, isPhaseOneModuleId, purchaseCapacityWPerYear, terafabOutputWPerYear, terafabRunWPerYear } from './chips';
 import { selfPowerCapWPerYear } from './ground';
-import { sellableW, spotUsdPerWYear } from './compute';
+import { activeLeasedW, newComputeSplit, sellableW, splitCompute, spotUsdPerWYear } from './compute';
 import { isWinter } from './events';
 import { HISTORY_COLUMNS, type HistoryColumn } from './history';
 import type { Decision, LogEntry } from './events';
@@ -95,7 +95,7 @@ import {
   optimusLineBlockedReason, optimusLineCapPerYear, optimusStockTotal, recallMarketCapFactor, type RecallMode,
 } from './optimus';
 import {
-  OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_LINE_START_SHARE, OPTIMUS_MAX_LINES, OPTIMUS_RECALL_SHIP_CAP_FACTOR,
+  LUNAR_POLAR_POWER_CAP_W, OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_LINE_START_SHARE, OPTIMUS_MAX_LINES, OPTIMUS_RECALL_SHIP_CAP_FACTOR,
 } from '../data/balance';
 
 // M4 二波 H2：SPS 的读数（只读，不改 sim 行为）
@@ -661,12 +661,12 @@ const SIZE_SPECS: Partial<Record<ProjectTemplateId, SizeSpec>> = {
   regolithSolarPlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
   regolithRadiatorPlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
   regolithStructurePlant: { unit: 'kg/年', def: 1e8, min: 1e7, max: 1e10, step: 1e7 },
-  lunarSolarField: { unit: 'W', def: 1e9, min: 1e8, max: 1e11, step: 1e8 },
+  lunarSolarField: { unit: 'W', def: LUNAR_POLAR_POWER_CAP_W, min: 1e8, max: 1e11, step: 1e8 },   // 默认 = 极地上限（G7：原来写死 1e9）
   lunarStorage: { unit: 'Wh', def: 1e11, min: 1e10, max: 1e13, step: 1e10 },
   massDriver: { unit: '台', def: 1, min: 1, max: 40, step: 1 },
   optimusLine: { unit: '台/年', def: 1e5, min: 1e4, max: OPTIMUS_CAPACITY_PER_YEAR, step: 1e4 },
   // M4-L 合并时补（调度方）：整流天线按直流输出 W；默认 5 GW，约 1978 年参考系统一座整流天线（单星并网 5 GW）
-  rectenna: { unit: 'W', def: 5e9, min: 1e9, max: 1e12, step: 1e9 },
+  rectenna: { unit: 'W', def: START.engineering.spsGridPowerPerSatellite.value, min: 1e9, max: 1e12, step: 1e9 },   // 默认读 START（G7：原来写死 5e9）
 };
 
 /** 立项的阻碍（不含“规模”相关的）：见 ProjectTemplateView.blocked。 */
@@ -1321,9 +1321,9 @@ function selectChips(s: GameState): ChipsView {
     purchasePaused: chipPurchasePaused(c), terafabRunWPerYear: terafabRunWPerYear(c),
     orbitalStarved: s.orbital.lineCapacityPerYear > 0 && c.split.orbital <= 0,
     modules: c.modules.map((m) => ({
-      id: m.id, phaseOne: m.id === 'tf0', wafersPerMonth: m.wafersPerMonth,
-      capacityWPerYear: m.id === 'tf0' ? c.terafab.capacityWPerYear : m.capacityWPerYear,
-      outputWPerYear: (m.id === 'tf0' ? c.terafab.capacityWPerYear : m.capacityWPerYear) * m.yieldFactor,
+      id: m.id, phaseOne: isPhaseOneModuleId(m.id), wafersPerMonth: m.wafersPerMonth,
+      capacityWPerYear: isPhaseOneModuleId(m.id) ? c.terafab.capacityWPerYear : m.capacityWPerYear,
+      outputWPerYear: (isPhaseOneModuleId(m.id) ? c.terafab.capacityWPerYear : m.capacityWPerYear) * m.yieldFactor,
       yieldFactor: m.yieldFactor, rampProgress: m.rampProgress, boosted: m.boosted, onlineDay: m.onlineDay,
     })),
     modulesBuilding: s.projects.list.filter((p) => p.template === 'terafabModule' && p.status === 'active').length,
@@ -1518,38 +1518,15 @@ export interface ComputeAllocPreview {
   backhaulLimited: boolean;
 }
 
-/** 算力三分的预览（与 compute.summarizeCompute 同一套分法）。 */
+/** 算力三分的预览（分法由 compute.splitCompute 与 summarizeCompute 共用；合同租约按现有租约算，回传封顶砍到租约时 rest 不偏大）。 */
 export function previewComputeAlloc(s: GameState, a: { lease: number; serve: number; train: number }): ComputeAllocPreview {
   const c = s.compute, m = c.metrics;
-  const rest = Math.max(0, m.totalW - m.leasedW);
-  const want = rest * a.lease;
-  const cap = c.rent.spotCapW;
-  const spotW = Math.min(want, cap);
-  const overflow = want - spotW;
-  const st = a.serve + a.train;
-  let serveW = rest * a.serve + (st > 0 ? (overflow * a.serve) / st : 0);
-  let trainW = Math.max(0, rest - spotW - serveW);
+  const sp = splitCompute(s, m.totalW, activeLeasedW(c), a, c.rent.spotCapW, newComputeSplit());
   const perW = m.serveW > 0 ? c.serve.capacityPerYear / m.serveW : 0;
-  // M4-F：与 compute.summarizeCompute 同一顺序截断（可卖功率 = 地面 + 在轨 × 可卖比例；租约 → 现货 → 服务填，先砍服务、再砍现货、最后砍租约）
-  let cut = 0;
-  let spotOut = spotW;
-  if (s.phase.current >= 2) {
-    const g = s.ground.metrics, o = s.orbital.metrics;
-    if (o.sellableFlops < o.flops) {
-      let over = m.leasedW + spotOut + serveW - (g.effectiveW + o.effectiveW * (o.sellableFlops / o.flops));
-      if (over > 0) {
-        const cutServe = Math.min(over, serveW); serveW -= cutServe; over -= cutServe;
-        const cutSpot = Math.min(over, spotOut); spotOut -= cutSpot; over -= cutSpot;
-        const cutLease = Math.min(over, m.leasedW);
-        cut = cutServe + cutSpot + cutLease;
-        trainW += cut;
-      }
-    }
-  }
   return {
-    spotW: spotOut, serveW, trainW, spotRevenuePerYear: spotOut * spotUsdPerWYear(s),
-    serveRevenuePerYear: Math.min(serveW * perW, c.serve.marketCapPerYear), spotOverflowW: overflow,
-    backhaulCutW: cut, backhaulLimited: cut > 0,
+    spotW: sp.spotW, serveW: sp.serveW, trainW: sp.trainW, spotRevenuePerYear: sp.spotW * spotUsdPerWYear(s),
+    serveRevenuePerYear: Math.min(sp.serveW * perW, c.serve.marketCapPerYear), spotOverflowW: sp.overflowW,
+    backhaulCutW: sp.cutW, backhaulLimited: sp.limited,
   };
 }
 

@@ -86,7 +86,7 @@ function SatelliteCard({ v }: { v: BuildTabView }) {
       {v.chips.orbitalStarved && <Hint>在轨的芯片份额是 0：卫星产线领不到芯片，一颗也造不出来。到下面「芯片」里给在轨分一些。</Hint>}
       {v.launchShareZero && v.lineCapacityPerYear > 0 && <Hint>算力卫星的运力份额是 0：造好的星会一直等在地面。到发射页签调运力份额。</Hint>}
       <ValueList label="在轨机队">
-        <ValueRow label="在轨卫星" text={`${formatNumber(v.fleet.satellites)} 颗`} detail={waitingText(v)} />
+        <ValueRow label="在轨卫星" text={`${formatNumber(Math.round(v.fleet.satellites))} 颗`} detail={waitingText(v)} />
         <ValueRow label="在轨有效功率" text={formatPower(v.fleet.effectiveW)} detail={`发电 ${formatPower(v.fleet.powerW)} · 散热 ${formatPower(v.fleet.heatW)} · 芯片 ${formatPower(v.fleet.chipW)}`} />
         <ValueRow label="在轨算力" text={formatFlops(v.fleet.flops)} />
       </ValueList>

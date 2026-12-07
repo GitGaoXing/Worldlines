@@ -9,33 +9,13 @@ import { applyAction } from '../src/sim/actions';
 import { checkInvariants, findJsonHazard } from '../src/sim/invariants';
 import { checkLunarInvariants, LUNAR_PLANT_DAILY_GROWTH_MAX } from '../src/sim/lunar';
 import { currentSatTech, initGrowth, kitStructureKg, moonKitSpec } from '../src/sim/orbital';
-import { defaultPolicy, type Policy } from '../src/sim/policy';
+import { defaultPolicy } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { techEffect } from '../src/sim/tech';
 import { advance, stepDayInPlace } from '../src/sim/tick';
 import { deserializeState, serializeState } from '../src/save/codec';
 import { advanceOffline } from '../src/save/offline';
-
-/**
- * 驱动策略：阶段三回到 M4-I-b 以前的默认策略（阶段一、二与默认策略逐位相同；与 m4-moon-assembly.test.ts 同一个）——
- *   去掉 I-b 的月面行动（月面与整流天线立项、SPS 年建造量、月面 Optimus 部署）：I-b 的默认策略把月面物料先给 SPS、自己立基地与产线，
- *   计算套件就不造了；
- *   卫星年产跟到产线能力（I-b 以前的规则；I-b 改成跟着发射走，进阶段三时整星积压大就停产）。
- * 这里测的是 K 的计算套件装配与两条质量链，月面设施由测试自己摆，物料全给计算套件。
- */
-const LUNAR_TEMPLATES: ReadonlySet<string> = new Set<ProjectTemplateId>([
-  'lunarBase', 'lunarSolarField', 'regolithSolarPlant', 'regolithRadiatorPlant', 'regolithStructurePlant', 'massDriver', 'lunarShelterTunnel',
-  'lunarStorage', 'rectenna',
-]);
-const kitPolicy: Policy = (s) => {
-  const out = defaultPolicy(s);
-  if (s.phase.current < 3) return out;
-  const keep = out.filter((a) => a.type !== 'setSpsBuildRate' && a.type !== 'setOptimusDeployment' && a.type !== 'setSatelliteProduction'
-    && !(a.type === 'startProject' && LUNAR_TEMPLATES.has(a.template)));
-  const o = s.orbital;
-  if (o.lineCapacityPerYear > 0 && o.productionPerYear < o.lineCapacityPerYear) keep.push({ type: 'setSatelliteProduction', perYear: o.lineCapacityPerYear });
-  return keep;
-};
+import { kitPolicy } from './helpers/kitPolicy';
 
 /** 待决的决策按默认选项回答（stepDayInPlace 不许有待决决策）。 */
 function answerPending(s: GameState): void {

@@ -149,7 +149,7 @@ import { TECH_NODES, type TechBonusKey, type TechEffectKey, type TechNodeDef } f
 import type { Action } from './actions';
 import { analyzeBottleneck, phaseWait, type PhaseWaitKey } from './bottleneck';
 import { dayToYear } from './calendar';
-import { moduleCapacityWPerYear, purchaseCapacityWPerYear, terafabModuleCostUsd, terafabOutputWPerYear } from './chips';
+import { isPhaseOneModuleId, moduleCapacityWPerYear, purchaseCapacityWPerYear, terafabModuleCostUsd, terafabOutputWPerYear } from './chips';
 import {
   activeLeasedW, leaseRaiseTerms, sellableW, serveUsdPerFlopsYear, spotBaseUsdPerWYear, spotUsdPerFlopsYear, trainShadowUsdPerFlopsYear,
 } from './compute';
@@ -176,7 +176,7 @@ import { SPS_ETA_GRID, SPS_ETA_GROUND, SPS_ETA_SPACE, SPS_KIT_KG_PER_W, SPS_NEED
 import { createRng } from './rng';
 import type { ForecastQuestion } from './signals';
 import type { GameState } from './state';
-import { techEffect, techPreResearchable, techProjectLock, techUnlocked } from './tech';
+import { techEffect, techNode, techPreResearchable, techProjectLock, techUnlocked } from './tech';
 import { horizonHours, initWorld, stepWorldInPlace, type MilestoneKey, type MilestoneRecord } from './world';
 import {
   DELEGATION_DOMAINS, MAX_AUTONOMY, auditCostUsd, autoResearchSlots, capacityWithGovernance, domainSlots, domainSlotsAt, governanceBudgetForCapacity,
@@ -217,6 +217,8 @@ interface View {
   isBinding: boolean;
   util: Record<GroupConstraint, number>;
   active: Project[];
+  /** desiredResearchQueue 在这个 View 上的结果（一次策略调用里状态不变，算一次就够；见 wantedResearchQueue）。 */
+  researchQueue: string[] | null;
 }
 
 function makeView(s: GameState): View {
@@ -235,6 +237,7 @@ function makeView(s: GameState): View {
     cashRich: cashRatio < POLICY_CASH_RICH_UTIL && cash > POLICY_CASH_RICH_DAYS * budgetDaily,
     binding: b.group.binding, isBinding: b.group.isBinding, util,
     active: s.projects.list.filter((p) => p.status === 'active'),
+    researchQueue: null,
   };
 }
 
@@ -631,7 +634,7 @@ function launchPacedProduction3(s: GameState): { perYear: number; kits: number }
   if (!(m > 0)) return { perYear: o.lineCapacityPerYear, kits: 0 };
   const lc = L.manifest.lunarCargo ?? 0;
   const moonKg = Math.min(s.lunar.pressure.demand, s.lunar.pressure.supply);
-  const spsW = Math.min(o.sps.buildRateWPerYear, moonKg * (1 - LUNAR_DRIVER_LOSS_SHARE) / SPS_MOON_KG_PER_W);
+  const spsW = Math.min(o.sps.buildRateWPerYear, moonKgToSpsW(moonKg));
   const flights = Math.min(starshipFlightsPerYearCap(s), starshipFleetFlightsPerYear(s));
   const kgPerYear = Math.max(0, flights * L.payloadClassKg.orbitalCompute * (1 - lc) - spsW * SPS_KIT_KG_PER_W);
   const wantKg = kgPerYear + ((kgPerYear * POLICY_P2_BACKLOG_DAYS) / DAYS_PER_YEAR - manifestKg(o)) / POLICY_P2_BACKLOG_CLEAR_YEARS;
@@ -843,7 +846,7 @@ function plannedChipNeedWPerYear(v: View): number {
 function plannedChipSupplyWPerYear(v: View): number {
   const c = v.s.chips;
   let w = purchaseCapacityWPerYear(c) + (c.terafab.built ? c.terafab.capacityWPerYear : 0);
-  for (const m of c.modules) if (m.id !== 'tf0') w += m.capacityWPerYear;
+  for (const m of c.modules) if (!isPhaseOneModuleId(m.id)) w += m.capacityWPerYear;
   for (const p of activeOf(v, 'terafabModule')) w += moduleCapacityWPerYear(p.size);
   return w;
 }
@@ -911,6 +914,10 @@ const DRIVER_KG_PER_YEAR = START.engineering.massDriverThroughput.value;
 const DRIVER_W = START.engineering.massDriverPower.value;
 /** SPS 每瓦发电要的月面物料合计，kg/W（sps.SPS_NEED_PER_W 三类之和）。 */
 const SPS_MOON_KG_PER_W = SPS_NEED_PER_W.panel + SPS_NEED_PER_W.radiator + SPS_NEED_PER_W.structure;
+/** 月面投射器每年抛上来的物料（kg/年）能撑起多少 SPS 年建造量，W/年：扣掉投射损耗，再按每瓦要的月面物料折算。 */
+function moonKgToSpsW(kgPerYear: number): number {
+  return (kgPerYear * (1 - LUNAR_DRIVER_LOSS_SHARE)) / SPS_MOON_KG_PER_W;
+}
 /** 掩体全覆盖时的剂量因子（lunar.ts 的式子取覆盖率 1）：规划可用率用。 */
 const DOSE_FACTOR_SHELTERED = 1 - LUNAR_DOSE_LOSS * (1 - LUNAR_SHELTER_SHIELD_MAX);
 /** 三条月壤产线的模板，和它们在 SPS_NEED_PER_W 里对应的一类物料。 */
@@ -1006,7 +1013,7 @@ function lunarPowerNeedW(plants: number, driversW: number): number {
 
 /** SPS 年建造量，W/年：投射器（已有 + 在建）额定吞吐扣掉投射损失能造的 SPS × POLICY_P3_SPS_RATE_HEADROOM（建造量高于来料时只按来料造）。 */
 function spsBuildRateWanted(lp: LunarPlan): number {
-  return (lp.driversKgPerYear * (1 - LUNAR_DRIVER_LOSS_SHARE)) / SPS_MOON_KG_PER_W * POLICY_P3_SPS_RATE_HEADROOM;
+  return moonKgToSpsW(lp.driversKgPerYear) * POLICY_P3_SPS_RATE_HEADROOM;
 }
 
 /** 立项（规模够 PROJECT_MIN_COST_USD、没被科技锁住、同模板在建不超过 POLICY_P3_MAX_CONCURRENT 时）。返回是否发出。 */
@@ -1082,7 +1089,7 @@ function rectennas(v: View, out: Action[], broke: boolean): void {
   const sp = s.orbital.sps, m = sp.metrics;
   // 这几年能新造的 SPS = min(年建造量 × 年数, 月面这几年产出的物料能造的)（年建造量按投射器的额定吞吐定，月夜、可用率打折后造不满）
   const kg = moonOutputKg(lunarPlan(v), POLICY_P3_RECTENNA_LEAD_YEARS * DAYS_PER_YEAR);
-  const newW = Math.min(sp.buildRateWPerYear * POLICY_P3_RECTENNA_LEAD_YEARS, (kg * (1 - LUNAR_DRIVER_LOSS_SHARE)) / SPS_MOON_KG_PER_W);
+  const newW = Math.min(sp.buildRateWPerYear * POLICY_P3_RECTENNA_LEAD_YEARS, moonKgToSpsW(kg));
   const genW = m.generationW + m.kitsInTransitW + m.kitsInDepotW + newW;
   const beamDcW = genW * SPS_GEO_ECLIPSE_AVAILABILITY * SPS_ETA_SPACE * SPS_ETA_GROUND;
   const selfW = Math.max(0, s.ground.metrics.effectiveW - START.spacex.computePower.value);
@@ -1311,7 +1318,7 @@ function researchRank(n: TechNodeDef, needs: readonly ResearchNeed[]): { need: n
  */
 function researchInProgress(s: GameState): TechNodeDef | null {
   for (const id of s.tech.queue) {
-    const n = TECH_NODES.find((x) => x.id === id);
+    const n = techNode(id);
     if (n && techPreResearchable(s, n)) return (s.tech.progress[id] ?? 0) > 0 && !s.tech.done.includes(id) ? n : null;
   }
   return null;
@@ -1327,6 +1334,12 @@ const unlocksAProject = (n: TechNodeDef): boolean => n.unlocksProject !== undefi
  * 阶段一里当前阶段那组的顺序与 M3 相同。
  */
 function desiredResearchQueue(v: View): string[] {
+  // 同一个 View（一次策略调用）里状态不变，researchSpend、autoResearch、研发自动化的询问各算一遍会得到同一个队列：只算一次
+  if (v.researchQueue === null) v.researchQueue = computeDesiredResearchQueue(v);
+  return v.researchQueue;
+}
+
+function computeDesiredResearchQueue(v: View): string[] {
   const s = v.s, t = s.tech, phase = s.phase.current;
   const have = (id: string): boolean => t.done.includes(id) || t.preResearched.includes(id);
   const cand = new Map<string, TechNodeDef>();

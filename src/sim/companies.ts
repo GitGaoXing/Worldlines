@@ -40,7 +40,7 @@
 // - 薪酬方案 12 档：解锁档数 = min(达到的市值门槛数, 达到的经营目标数)（经营目标是 4 个产品目标 + 8 个 EBITDA 门槛的池子）。
 //   新解锁时 adjustCredibility(+COMP_TIER_CREDIBILITY_GAIN)，记日志。第 11、12 档的 CEO 继任条件 M2 不建模。
 // - 合并：选“合并”时从 'merger' 流按 MERGER_REVIEW_DAYS 抽审查期（隐藏）；期满调 economy.mergePools，status = 'merged'，记日志。
-// - 人手压力 labour：M2 只做占位。
+// - 人手压力 labour：M2 的占位，M4-I 起没有读者（人手看 optimus.labour），字段只为存档形状保留。
 
 import {
   COMP_TIER_CREDIBILITY_GAIN, CYBERCAB_CAPEX_PER_UNIT_YEAR, DAYS_PER_YEAR, GROK_RESEARCH_USD_PER_YEAR_START, FSD_PRICE_USD_PER_MONTH, FSD_SUBSCRIBER_GROWTH_PER_YEAR,
@@ -102,7 +102,7 @@ export interface CompaniesState {
     tunnelingMPerWeek: number;
     /** 已运营隧道，m。 */
     tunnelM: number;
-    /** （M4）月面掘进速度，m/周（M4 实现包 D 维护；地基为 0）。 */
+    /** （M4）月面掘进速度，m/周（M4-D 起由 lunar.ts 维护；阶段一为 0）。 */
     lunarTunnelMPerWeek: number;
   };
   /** 各单元的扩张目标（setUnitTarget），单位同对应字段；null = 维持。Optimus 的目标在 state.optimus.targetPerYear（M4-C）。 */
@@ -111,7 +111,10 @@ export interface CompaniesState {
     merger: { status: MergerStatus; decidedDay: number | null; /** 【隐藏】审查期结束日。 */ reviewEndDay: number | null };
     compTiersUnlocked: number;
   };
-  /** 人手压力（人年/年）。M2 占位。 */
+  /**
+   * 人手压力（人年/年）。
+   * @deprecated M2 的占位，没有读者了（bottleneck 与项目推进读 optimus.labour，M4-I 起）。存档形状不能改，字段留着，值不再有意义。
+   */
   labour: Pressure;
 }
 

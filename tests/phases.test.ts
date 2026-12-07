@@ -1,5 +1,5 @@
 // 阶段门槛（src/sim/phases.ts）：阶段一的三项条件、达成后进入阶段二并记日志；阶段二、三的判定在 M4 地基接上
-// （读 optimus、lunar 切片，现在是桩，停在初值不会达标）；阶段四以后只显示、还不判定。
+// （读 optimus、lunar 切片；这里的测试直接改切片的量）；阶段四以后只显示、还不判定。
 import { describe, expect, it } from 'vitest';
 import {
   PHASE1_ORBITAL_COMPUTE_W, PHASE1_ORBITAL_REFUELS, PHASE1_SHIP_REFLIGHTS, PHASE2_OPTIMUS_PER_YEAR, PHASE2_ORBITAL_COMPUTE_W,
@@ -54,7 +54,7 @@ describe('阶段一 → 二', () => {
 });
 
 describe('阶段二以后', () => {
-  it('阶段二 → 三：在轨算力 + Optimus 年产（读 optimus 切片，现在是桩，停在初值不达标）', () => {
+  it('阶段二 → 三：在轨算力 + Optimus 年产（读 optimus 切片；两样都到才进，缺一不进）', () => {
     const s = fresh();
     meetPhase1(s);
     stepPhases(s);
@@ -89,7 +89,7 @@ describe('阶段二以后', () => {
     expect(s.phase.current).toBe(3);
     expect(selectPhase(s).judged).toBe(true);
     expect(phaseThresholds(s).map((t) => t.key)).toEqual(['moonShare', 'spaceW']);
-    // 月面切片是桩：份额 0，不推进
+    // 这里没推进月面切片：份额 0
     expect(moonMassShare(s)).toBe(0);
     s.orbital.metrics.powerW = PHASE3_SPACE_POWER_W;
     expect(playerSpacePowerW(s)).toBe(PHASE3_SPACE_POWER_W);

@@ -27,7 +27,7 @@
 //   tech        tech.ts            （M3）科技树：研发人力、研究速度、节点进度、效果键 / 加成 / 解锁标志的缓存
 //   oversight   oversight.ts       （M3）监督容量、对齐风险、调度员的委托（第 0 步的代做在 dispatcher.ts，不拥有切片）
 //   signals     signals.ts         （M3）季度信号读数（带噪声）、年终预测题
-//   optimus     optimus.ts         （M4）Optimus 产线、按部署位置的存量、劳动供给、召回（地基为桩：产量仍由 companies 推进）
+//   optimus     optimus.ts         （M4）Optimus 产线、按部署位置的存量、劳动供给、召回（M4-C 起产量由它推进，阶段一照 M3 的式子）
 //   lunar       lunar.ts           （M4）月面基地、掩体、月壤产线、质量投射器、遥操作 / 自主、月夜、阶段三的质量窗口
 //   events      events.ts          待决事件、决策队列、事件日志、排程
 //   phase       phases.ts          当前阶段、各阶段进入日
