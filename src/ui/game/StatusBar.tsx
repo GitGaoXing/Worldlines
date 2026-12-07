@@ -3,7 +3,7 @@
 
 import { SegmentedControl } from '../components/Segmented';
 import { ProgressBar } from '../components/Basics';
-import { selectOversightBadge, selectPhase, selectStatusBar } from '../../sim/selectors';
+import { selectDeepSpaceBadge, selectOversightBadge, selectPhase, selectStatusBar } from '../../sim/selectors';
 import { phaseName } from '../../sim/phases';
 import { formatKardashev, formatPower, formatFlops, formatPct, formatUsd } from '../format';
 import { formatCredibility, formatDaysLeft, formatGrokGap, formatPace, formatProgressPair } from './units';
@@ -24,6 +24,7 @@ export function formatSlots(x: number): string {
 export function StatusBar({ onMenu }: { onMenu: () => void }) {
   const bar = useGame(selectStatusBar);
   const ov = useGame(selectOversightBadge);
+  const deep = useGame(selectDeepSpaceBadge);
   const meta = useGameMeta();
   if (!bar) return null;
   const blocked = bar.blockedByDecision;
@@ -75,10 +76,19 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
       {/* 瓶颈读数独占一行：三种说法都比一格宽（390 宽度下一格约 100 px），挤在一格里会被截断 */}
       <dl class="hud__metrics hud__metrics--1">
         <div class={`hud__metric hud__metric--inline${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
-          <dt>{bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : bar.bottleneck.waitingLabel ? '没有资源在卡 · 门槛在等' : '最紧一环'}</dt>
+          <dt>{(deep ? '地球侧' : '') + (bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : bar.bottleneck.waitingLabel ? '没有资源在卡 · 门槛在等' : '最紧一环')}</dt>
           <dd>{bar.bottleneck.isBinding || !bar.bottleneck.waitingLabel ? bar.bottleneck.label : bar.bottleneck.waitingLabel}</dd>
         </div>
       </dl>
+      {/* 阶段四至六：深空的主瓶颈（八种之一）；整条瓶颈行已读全局最紧一环，这里补深空自己的 */}
+      {deep && deep.bottleneckLabel && (
+        <dl class="hud__metrics hud__metrics--1">
+          <div class="hud__metric hud__metric--inline">
+            <dt>深空主瓶颈 · {deep.phaseName}</dt>
+            <dd>{deep.bottleneckLabel}</dd>
+          </div>
+        </dl>
+      )}
       {/* 监督占用：解锁调度员、有委托或有对齐风险时才出现；风险到事故阈值标红，占用超出容量或有无人看管的占用标黄 */}
       {ov && (
         <dl class="hud__metrics hud__metrics--1">

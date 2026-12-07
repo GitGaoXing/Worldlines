@@ -6,12 +6,13 @@
 import { Card, Disclosure } from '../components/Basics';
 import { Tag } from '../components/Tag';
 import type { ParamInterval, SignalPanelResult } from '../../forecast/signalPanel';
-import { signalPanelInput, type SignalReadingView, type SignalValueView } from '../../sim/selectors';
+import { selectFpwSignal, signalPanelInput, type FpwSignalView, type SignalReadingView, type SignalValueView } from '../../sim/selectors';
 import type { SignalKind } from '../../sim/signals';
 import { SIGNAL_DOUBLING_DAYS_CAP, SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL } from '../../data/balance';
 import { W_PER_GW } from '../../data/priors';
 import { formatGameDate } from '../../sim/calendar';
-import { formatHours, formatNumber, formatPct, formatPower, formatUsd, formatYearMonth } from '../format';
+import { formatFlops, formatHours, formatNumber, formatPct, formatPower, formatUsd, formatYearMonth } from '../format';
+import { EXTRA_SIGNAL_LABELS } from '../../sim/signals';
 import { paramInfo } from '../forecast/labels';
 import { Hint } from './controls';
 import { useGame } from './session';
@@ -105,7 +106,12 @@ function IntervalRows({ items }: { items: ParamInterval[] }) {
   );
 }
 
-function ReadingGrid({ r }: { r: SignalReadingView }) {
+/** 前沿芯片每瓦算力读数（P5 的 EXTRA_SIGNAL_KINDS；旧存档的读数没有这一项）写成文字。 */
+export function formatFpw(v: number | null): string {
+  return v !== null && v > 0 ? `${formatFlops(v)}/W` : '—';
+}
+
+function ReadingGrid({ r, fpw }: { r: SignalReadingView; fpw?: number | null }) {
   return (
     <dl class="sig-grid">
       {r.values.map((x) => (
@@ -114,6 +120,12 @@ function ReadingGrid({ r }: { r: SignalReadingView }) {
           <dd class="num">{formatReading(x)}{DISPLAY_ONLY.has(x.kind) ? '（只显示）' : ''}</dd>
         </div>
       ))}
+      {fpw !== undefined && (
+        <div class="sig-grid__row" key="frontierFlopsPerWatt">
+          <dt>{EXTRA_SIGNAL_LABELS.frontierFlopsPerWatt.label}</dt>
+          <dd class="num">{formatFpw(fpw)}</dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -161,6 +173,12 @@ function StatusLine({ snap, readingCount }: { snap: SignalPanelSnapshot; reading
   );
 }
 
+/** 面板没有记到玩家外部输入的周数（P5 的 exoMissingWeeks）：> 0 时给提示，否则 null。 */
+export function exoMissingText(weeks: number | undefined): string | null {
+  if (weeks === undefined || !(weeks > 0)) return null;
+  return `有 ${weeks} 周没有记下你的在轨算力和 Grok 的进度（旧存档读档之前，或太早的读数已经丢掉）：面板按没有你参与的世界推这几周，区间会略偏。`;
+}
+
 function ResultBlock({ result }: { result: SignalPanelResult }) {
   const ms = result.intervals.filter((x) => x.kind === 'milestone');
   const sw = result.intervals.filter((x) => x.kind === 'switch');
@@ -187,7 +205,17 @@ function ResultBlock({ result }: { result: SignalPanelResult }) {
         <p class="fineprint">已按日志里公开的世界线事件校正（投资寒冬开始与结束、监管减速开始、研发自动化、AGI、认知工作过半）：已经发生的按日志写；推断按每次季度读数那天日志里有没有算，两次读数之间公开的事件从下一次读数起计入。</p>
       )}
       {others.length > 0 && <p class="fineprint">有 {others.length} 个读数没有用上：{otherSkips.join('；')}。</p>}
+      {exoMissingText(result.exoMissingWeeks) && <p class="fineprint">{exoMissingText(result.exoMissingWeeks)}</p>}
     </>
+  );
+}
+
+/** 最新读数里的“前沿芯片每瓦算力”一行：读数本身，加游戏里用的公开值（累计最大值，每季度跳一次）。 */
+function FpwRow({ f, latestDay }: { f: FpwSignalView; latestDay: number }) {
+  const r = f.readings.find((x) => x.day === latestDay);
+  return (
+    <ValueRow label={f.label} text={formatFpw(r ? r.value : null)}
+      detail={`游戏里的芯片能效按历次读数的最大值 ${formatFpw(f.publicValue)}（每季度更新一次，下次约 ${f.nextDateText}）；这一项进推断`} />
   );
 }
 
@@ -201,8 +229,10 @@ export interface SignalPanelProps {
 export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalPanelProps) {
   const input = useGame(signalPanelInput);
   const snap = useSignalPanel(input ? input.seed : null, input ? input.readings : null, input ? input.events : null);
+  const fpw = useGame(selectFpwSignal);
   const latest = readings[0];
   const older = readings.slice(1);
+  const fpwAt = (day: number): number | null | undefined => (fpw ? (fpw.readings.find((x) => x.day === day)?.value ?? null) : undefined);
   return (
     <Card title="信号面板" subtitle={`每个季度一组带噪声的公开读数。面板对几百条候选世界线按读数加权，给出隐藏参数和关键里程碑的 ${INTERVAL_PCT}% 区间；读数越多，区间越窄。`} level={3}>
       <StatusLine snap={snap} readingCount={readingCount} />
@@ -214,9 +244,10 @@ export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalP
             {latest.values.map((x) => (
               <ValueRow key={x.kind} label={x.label} text={formatReading(x)} detail={DISPLAY_ONLY.has(x.kind) ? '只显示，不进推断' : undefined} />
             ))}
+            {fpw && <FpwRow f={fpw} latestDay={latest.day} />}
           </ValueList>
         ) : (
-          <p class="fineprint">还没有读数：每个季度末出一组（时间跨度、翻倍天数、研发提速、AI 服务收入、AI 用电、算力租金、机器人出货量）。</p>
+          <p class="fineprint">还没有读数：每个季度末出一组（时间跨度、翻倍天数、研发提速、AI 服务收入、AI 用电、算力租金、机器人出货量、前沿芯片每瓦算力）。</p>
         )}
         {older.length > 0 && (
           <Disclosure summary={`更早的读数（${older.length} 组）`}>
@@ -224,7 +255,7 @@ export function SignalPanel({ readings, readingCount, noiseMultiplier }: SignalP
               {older.map((r) => (
                 <li class="sig-reading" key={r.day}>
                   <span class="sig-reading__date">{r.dateText}</span>
-                  <ReadingGrid r={r} />
+                  <ReadingGrid r={r} fpw={fpwAt(r.day)} />
                 </li>
               ))}
             </ul>

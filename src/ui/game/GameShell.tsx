@@ -6,7 +6,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Tabs, TabPanel } from '../components/Segmented';
 import { Card } from '../components/Basics';
 import { navigate } from '../router';
-import { gameStore, saves, useGameMeta } from './session';
+import { gameStore, saves, useGame, useGameMeta } from './session';
 import { startLoop } from './loop';
 import { StatusBar, PhaseProgress } from './StatusBar';
 import { DecisionSheet } from './DecisionSheet';
@@ -22,13 +22,17 @@ import { ResearchTab } from './ResearchTab';
 import { WorldTab } from './WorldTab';
 import { OptimusTab } from './OptimusTab';
 import { MoonTab } from './MoonTab';
+import { DeepSpaceTab } from './DeepSpaceTab';
+import { selectDeepSpaceBadge } from '../../sim/selectors';
 
-export type GameTab = 'company' | 'launch' | 'build' | 'optimus' | 'research' | 'moon' | 'world' | 'data';
+export type GameTab = 'company' | 'launch' | 'build' | 'optimus' | 'research' | 'moon' | 'deepspace' | 'world' | 'data';
 
 interface TabSpec {
   value: GameTab;
   label: string;
   title: string;
+  /** 从哪个阶段起出现在底栏（没写 = 一直在）。 */
+  minPhase?: number;
   /** 还没做的部分（M3 起），按 PLAN.md「UI/UX」。 */
   later?: string[];
 }
@@ -40,6 +44,7 @@ export const GAME_TABS: TabSpec[] = [
   { value: 'optimus', label: '机器人', title: 'Optimus' },
   { value: 'research', label: '研究', title: '研究' },
   { value: 'moon', label: '月面', title: '月面' },
+  { value: 'deepspace', label: '深空', title: '深空', minPhase: 4 },
   { value: 'world', label: '世界', title: '世界' },
   { value: 'data', label: '数据', title: '数据', later: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'] },
 ];
@@ -60,6 +65,7 @@ function TabContent({ spec }: { spec: TabSpec }) {
     case 'build': return <BuildTab />;
     case 'optimus': return <OptimusTab />;
     case 'moon': return <MoonTab />;
+    case 'deepspace': return <DeepSpaceTab />;
     case 'research': return <ResearchTab />;
     case 'world': return <WorldTab />;
     case 'data': return <DataTab />;
@@ -92,6 +98,10 @@ export function GameShell({ tab }: { tab: GameTab }) {
   const [menuOpen, setMenuOpen] = useState(false);
   useGameLifecycle(meta.hasGame);
   const spec = GAME_TABS.find((t) => t.value === tab) ?? GAME_TABS[0];
+  // 阶段四起底栏多一个“深空”页签，角标写主瓶颈（阶段名在状态栏）；当前正停在深空页签时它一直在
+  const deep = useGame(selectDeepSpaceBadge);
+  const phase = deep ? deep.phase : 1;
+  const barTabs = GAME_TABS.filter((t) => (t.minPhase ?? 0) <= phase || t.value === spec.value);
 
   if (!meta.hasGame) {
     return (
@@ -123,7 +133,7 @@ export function GameShell({ tab }: { tab: GameTab }) {
       <nav class="game__tabbar" aria-label="游戏页签">
         <Tabs
           variant="bottom" idPrefix="game" label="游戏页签" active={spec.value}
-          tabs={GAME_TABS.map((t) => ({ value: t.value, label: t.label }))}
+          tabs={barTabs.map((t) => ({ value: t.value, label: t.label, badge: t.value === 'deepspace' && deep ? deep.bottleneckLabel || undefined : undefined }))}
           onChange={(v) => navigate(`/game/${v}`)}
         />
       </nav>

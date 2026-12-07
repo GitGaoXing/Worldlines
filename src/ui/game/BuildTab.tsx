@@ -5,7 +5,7 @@
 import { Card } from '../components/Basics';
 import { CHIP_INVENTORY_MAX_DAYS } from '../../data/balance';
 import {
-  previewChipOrder, previewComputeAlloc, previewSatDesign, selectBuildTab, type BuildTabView, type SatDesignView,
+  previewChipOrder, previewComputeAlloc, previewSatDesign, selectBuildTab, selectFpwSignal, type BuildTabView, type SatDesignView,
 } from '../../sim/selectors';
 import { SAT_CONSTRAINT_LABELS, UTILIZATION_STUCK } from '../../sim/bottleneck';
 import { formatGameDate } from '../../sim/calendar';
@@ -45,7 +45,7 @@ function SatSpecRows({ d }: { d: SatDesignView }) {
         <span class="spec__label">单星有效功率</span>
         <span class="spec__value num">{formatPower(d.effectiveW)}</span>
       </div>
-      <p class="fineprint">有效功率 = 三项里最小的那个（卡在{SAT_CONSTRAINT_LABELS[d.binding]}）。整星 {formatMetric(d.massKg, 'kg')}（比功率 {formatNumber(d.specificPowerWPerKg)} W/kg），平台另占一部分质量；芯片能效 {formatFlops(d.flopsPerJ)}/W。</p>
+      <p class="fineprint">有效功率 = 三项里最小的那个（卡在{SAT_CONSTRAINT_LABELS[d.binding]}）。整星 {formatMetric(d.massKg, 'kg')}（比功率 {formatNumber(d.specificPowerWPerKg)} W/kg），平台另占一部分质量；芯片能效 {formatFlops(d.flopsPerJ)}/W（按最新季度读数）。</p>
     </div>
   );
 }
@@ -122,6 +122,7 @@ function GroundCard({ v }: { v: BuildTabView }) {
 }
 
 function ChipsCard({ v }: { v: BuildTabView }) {
+  const fpw = useGame(selectFpwSignal);
   const s = gameStore.state;
   if (!s) return null;
   const c = v.chips;
@@ -138,7 +139,10 @@ function ChipsCard({ v }: { v: BuildTabView }) {
           detail={c.terafabBuilt && c.terafabRunWPerYear < c.terafabOutputWPerYear
             ? `按需减产：库存已够 ${CHIP_INVENTORY_MAX_DAYS} 天的到货量，只补领走的部分（产能 ${formatPower(c.terafabOutputWPerYear)}/年）` : undefined}
           tone={!c.terafabBuilt ? 'muted' : c.terafabRunWPerYear < c.terafabOutputWPerYear ? 'default' : 'good'} />
-        <ValueRow label="能效" text={`${formatFlops(c.flopsPerJ)}/W`} detail="随世界的芯片进步提高" />
+        <ValueRow label="能效" text={`${formatFlops(c.flopsPerJ)}/W`}
+          detail={fpw
+            ? `按最新季度读数${fpw.latestDateText ? `（${fpw.latestDateText}）` : '（还没有读数，用起点值）'}：每季度跳一次，不逐日变化；下次约 ${fpw.nextDateText}`
+            : '随世界的芯片进步提高'} />
       </ValueList>
       <DraftSlider label="外购年订单" value={c.orderWPerYear} min={0} max={orderMax} step={CHIP_ORDER_STEP_W}
         format={(w) => `${formatPower(w)}/年`}

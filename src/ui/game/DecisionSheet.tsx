@@ -6,23 +6,28 @@
 // 收起时内容不卸载，所以预测题滑杆上填的概率回来还在。待决期间能做哪些操作由 store 的规则决定，这里不碰。
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { selectPendingDecision } from '../../sim/selectors';
+import { selectPendingDecision, selectPendingQuestion, type PendingQuestionView } from '../../sim/selectors';
 import type { DecisionKind } from '../../sim/events';
 import { formatGameDate } from '../../sim/calendar';
 import { gameStore, useGame, useOfflineReport } from './session';
 import { ForecastAnswer } from './ForecastSheet';
+import { DecisionContext } from './deepspace/DecisionContext';
 
 export const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
   merger: '合并', board: '董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
   forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
   kesslerCascade: '轨道碰撞', solarStorm: '太阳风暴', terafabYield: 'Terafab 良率', optimusRecall: 'Optimus 召回',
-  // M5 地基 F5 只补标签（类型要求；文案由 H5 定）
-  ending: '结局', vitaminOrder: '配套订单', defectRunaway: '缺陷失控', swarmCollision: '群内碰撞', layerPlan: '计算层规划',
-  matterSource: '物质来源', frontierWarning: '前沿预警', spaceTreaty: '太空条约', mercuryOutcry: '水星舆论', alignmentBrink: '对齐边缘',
+  // M5（H5a 定稿）：阶段四至六与结局的决策
+  ending: '结局', vitaminOrder: '地球配套', defectRunaway: '缺陷失控', swarmCollision: '戴森群碰撞', layerPlan: '计算层规划',
+  matterSource: '第二物质来源', frontierWarning: '前沿预警', spaceTreaty: '采矿条约', mercuryOutcry: '拆水星的舆论', alignmentBrink: '对齐临界',
 };
+
+/** 预测题按题型分标签（年终里程碑题、复制题、参数题）。 */
+const QUESTION_KIND_LABELS: Readonly<Record<PendingQuestionView['kind'], string>> = { milestone: '年终预测题', cycle: '复制题', param: '参数题' };
 
 export function DecisionSheet() {
   const d = useGame(selectPendingDecision);
+  const pq = useGame(selectPendingQuestion);
   const ref = useRef<HTMLDialogElement>(null);
   const headRef = useRef<HTMLHeadingElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +79,7 @@ export function DecisionSheet() {
           <div class="sheet__grip" aria-hidden="true" />
           <header class="decision__head">
             <p class="decision__meta">
-              <span class="chip chip--accent">{KIND_LABELS[d.kind]}</span>
+              <span class="chip chip--accent">{d.kind === 'forecastQuestion' && pq ? QUESTION_KIND_LABELS[pq.kind] : KIND_LABELS[d.kind]}</span>
               <span class="num">{formatGameDate(d.openedDay)}</span>
               <span>时间已停</span>
             </p>
@@ -83,6 +88,7 @@ export function DecisionSheet() {
           {d.kind === 'forecastQuestion'
             ? <ForecastAnswer key={d.id} decisionId={d.id} />
             : <p class="decision__body" id="decision-body">{d.body}</p>}
+          {d.kind !== 'forecastQuestion' && <DecisionContext kind={d.kind} />}
           <ul class="decision__options" aria-label="选项">
             {d.options.map((o) => (
               <li>

@@ -190,7 +190,8 @@
 }
 .disclosure__summary::-webkit-details-marker { display: none; }
 .disclosure__chevron { color: var(--text-2); transition: transform var(--dur-base) var(--ease); flex: none; }
-.disclosure[open] .disclosure__chevron { transform: rotate(180deg); }
+/* 只转自己的箭头：折叠里套折叠时（深空页签），外层展开不该带着里层的箭头一起转 */
+.disclosure[open] > .disclosure__summary > .disclosure__chevron { transform: rotate(180deg); }
 .disclosure__body { display: grid; gap: var(--sp-3); padding-bottom: var(--sp-4); }
 
 /* ---- ProgressBar */

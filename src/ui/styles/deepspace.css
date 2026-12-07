@@ -1,0 +1,70 @@
+/* deepspace.css — 局内界面（M5 H5a）：深空页签、复制题快选、前沿预警拆分、监督卡的风险条与实时数据流。
+   窄屏优先（390 宽一列）：不靠横向滚动；数值与说明在窄屏上自己折行。沿用 tokens.css 的令牌。 */
+
+/* ---- 深空页签 */
+.ds-tab > * { min-width: 0; }
+.ds-sum { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; font-weight: var(--fw-bold); }
+.ds-body { display: grid; gap: var(--sp-3); min-width: 0; }
+.ds-body > * { min-width: 0; }
+.ds-gate { display: grid; gap: var(--sp-2); }
+
+/* 一轮的后验卡：一句话 + 区间条 */
+.ds-cycle { display: grid; gap: var(--sp-2); }
+.ds-cycle__line { font-size: var(--fs-md); font-weight: var(--fw-medium); line-height: 1.45; overflow-wrap: anywhere; }
+.ds-ibar { position: relative; height: 10px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+.ds-ibar__band { position: absolute; top: 0; bottom: 0; background: color-mix(in oklab, var(--accent) 45%, transparent); }
+.ds-ibar__mark { position: absolute; top: -1px; bottom: -1px; width: 3px; margin-left: -1px; background: var(--text-1); border-radius: 2px; }
+
+/* 舰队设置、发货、航线 */
+.ds-plan__verify { display: grid; gap: var(--sp-2); }
+.ds-plan__label { font-size: var(--fs-sm); color: var(--text-2); }
+.ds-ship { padding: var(--sp-2) 0; }
+.ds-ship__btn { justify-self: start; }
+.ds-route { display: grid; gap: var(--sp-2); }
+.ds-locked { font-size: var(--fs-xs); color: var(--text-2); }
+
+/* 计算层 */
+.ds-layerlist { list-style: none; display: grid; gap: var(--sp-3); }
+.ds-layer { display: grid; gap: 4px; }
+.ds-layer__head { display: flex; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; font-size: var(--fs-sm); }
+.ds-layers__btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+/* ---- 复制题与参数题的快选：五档按钮一排（390 宽每档约 60 px，够触控） */
+.qpick { display: grid; gap: var(--sp-2); }
+.qpick__row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.qpick__btn {
+  min-height: var(--touch); border-radius: var(--r-md); border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-1);
+  font-size: var(--fs-md); font-weight: var(--fw-medium);
+}
+.qpick__btn.is-on { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 22%, var(--surface-1)); font-weight: var(--fw-bold); }
+.qpick__hint { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.5; }
+
+/* ---- 前沿预警：差距拆成两格 */
+.fw-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.fw-split__cell { display: grid; gap: 2px; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); }
+.fw-split__cell.is-bad { border-color: color-mix(in oklab, var(--warn) 70%, transparent); }
+.fw-split__label { font-size: var(--fs-xs); color: var(--text-2); }
+.fw-split__value { font-size: var(--fs-lg, 18px); font-weight: var(--fw-bold); }
+.fw-streak { font-size: var(--fs-sm); line-height: 1.5; }
+.dctx { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0; min-width: 0; }
+
+/* ---- 监督卡：风险条与区间 */
+.risk { display: grid; gap: var(--sp-2); min-width: 0; }
+.risk__bar { position: relative; height: 12px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+.risk__fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--good); }
+.risk--yellow .risk__fill { background: #d6b13a; }
+.risk--orange .risk__fill { background: var(--warn); }
+.risk--red .risk__fill { background: var(--critical); }
+.risk__tick { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text-2); opacity: 0.7; }
+.risk__label { display: flex; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; font-size: var(--fs-sm); }
+.risk__line { font-size: var(--fs-sm); line-height: 1.55; overflow-wrap: anywhere; }
+
+/* ---- Neuralink 4 级的实时数据流：每域一行，条的长度 = 这一方自己看不住的份额 */
+.stream { list-style: none; display: grid; gap: 6px; }
+.stream__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-2); align-items: baseline; font-size: var(--fs-sm); }
+.stream__name { min-width: 0; overflow-wrap: anywhere; }
+.stream__val { font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; }
+.stream__bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.stream__fill { height: 100%; background: var(--accent); }
+.stream__row.is-hot .stream__fill { background: var(--warn); }
+.stream__row.is-off { opacity: 0.55; }

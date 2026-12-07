@@ -5,10 +5,10 @@
 // 档位的好处：自动研究的档位决定越过研发自动化以后拿到多少提速（按数量级的份额，界面从视图里读，不写死）；其余业务域三档做的事
 // 一样，只差占格和出事的后果——“岗位交给 Grok、人力成本下降”不是业务域，在机器人页签单独设置。
 
-import { Card, ProgressBar } from '../components/Basics';
+import { Card, Disclosure, ProgressBar } from '../components/Basics';
 import { formatGameDate } from '../../sim/calendar';
 import {
-  previewDelegation, previewOversightBudget, previewResearchThrottle, selectOversight, selectResearchThrottle,
+  previewDelegation, previewExposureIf, selectDeepSpaceBadge, selectOversightDeep, type OversightDeepView, type RiskBand,previewOversightBudget, previewResearchThrottle, selectOversight, selectResearchThrottle,
   type AutoResearchEffectView, type DelegationDomainView, type OversightView, type ResearchThrottleView,
 } from '../../sim/selectors';
 import type { Autonomy } from '../../sim/oversight';
@@ -82,7 +82,13 @@ function DomainRow({ d }: { d: DelegationDomainView }) {
         : <p class="fineprint">{(r !== null ? RESEARCH_DETAIL : AUTONOMY_DETAIL)[d.autonomy]}</p>}
       {r !== null && !locked && <p class="fineprint">{researchShareText(r)}</p>}
       {d.lockedReason && d.autonomy === 0 && <p class="fineprint">{d.lockedReason}。</p>}
-      {d.lastRunDay !== null && d.autonomy > 0 && <p class="fineprint">调度员最近一次代做：{formatGameDate(d.lastRunDay)}。</p>}
+      {s && !locked && d.autonomy < 3 && (() => {
+        const dx = previewExposureIf(s, d.domain, 3) - previewExposureIf(s, d.domain, d.autonomy);
+        return Math.abs(dx) >= 0.0005
+          ? <p class="fineprint">委托到“{AUTONOMY_NAMES[3]}”会让看不住占比 {formatSigned(dx * 100, 1)} 个百分点。</p>
+          : null;
+      })()}
+      {d.lastRunDay !== null && d.autonomy > 0 &&<p class="fineprint">调度员最近一次代做：{formatGameDate(d.lastRunDay)}。</p>}
       {previews.some((p, i) => p !== null && p.overCapacity && AUTONOMY_LEVELS[i] > d.autonomy) && (
         <p class="fineprint deleg__warn">标橙的档位会让占用超出监督容量，超出的部分无人看管，对齐风险会上升。</p>
       )}
@@ -106,6 +112,102 @@ function CapacityBlock({ v }: { v: OversightView }) {
       </ValueList>
       {v.lostControl && <Hint>风险到了顶，已经失控。</Hint>}
       {!v.lostControl && v.used > v.capacity && <Hint>占用超过了监督容量：超出的部分无人看管，对齐风险每周都在涨。收回一些委托，或加治理预算。</Hint>}
+    </div>
+  );
+}
+
+const BAND_NAMES: Readonly<Record<RiskBand, string>> = { green: '安全区', yellow: '关注区', orange: '事故区', red: '临界区' };
+const BAND_HELP: Readonly<Record<RiskBand, string>> = {
+  green: '风险低，照常运转。',
+  yellow: '风险在爬，还没到出事故的线；该收的委托现在收最便宜。',
+  orange: '已过事故线：对齐事故会按概率发生，每一起都要你拍板。',
+  red: '已过临界线：再往上会触发“对齐临界”的决策，到 100% 即失控。',
+};
+
+function weeksText(w: number | null, never: string): string {
+  if (w === null) return never;
+  if (w <= 0) return '已经过了';
+  return w < 104 ? `约 ${Math.ceil(w)} 周` : `约 ${formatNumber(w / 52, 1)} 年`;
+}
+
+/** 风险条：填充 = 风险，两条刻度 = 事故线与临界线；颜色随区间。 */
+function RiskBar({ o }: { o: OversightDeepView }) {
+  const pct = (x: number) => `${Math.max(0, Math.min(1, x)) * 100}%`;
+  return (
+    <div class={`risk risk--${o.band}`}>
+      <div class="risk__label">
+        <span>对齐风险 <b class="num">{formatPct(o.risk)}</b> · {BAND_NAMES[o.band]}</span>
+        <span class="num">半年后约 {formatPct(o.riskInHalfYear)}</span>
+      </div>
+      <div class="risk__bar" role="img" aria-label={`对齐风险 ${formatPct(o.risk)}，事故线 ${formatPct(o.incidentRisk)}，临界线 ${formatPct(o.brinkRisk)}`}>
+        <div class="risk__fill" style={{ width: pct(o.risk) }} />
+        <div class="risk__tick" style={{ left: pct(o.incidentRisk) }} />
+        <div class="risk__tick" style={{ left: pct(o.brinkRisk) }} />
+      </div>
+      <p class="risk__line">{BAND_HELP[o.band]}</p>
+    </div>
+  );
+}
+
+/**
+ * Neuralink 4 级「纯数据流」：把各业务域看不住的份额画成实时的条，按对风险的贡献排序。
+ * 取舍：不另造一套操作，只是读数更密、更直观（谁在拖风险一眼看见）；操作仍在上面的委托按钮里。
+ * 4 级以前这块折叠成一张贡献表，不实时刷新感。
+ */
+function StreamList({ o }: { o: OversightDeepView }) {
+  const rows = [...o.rows].sort((a, b) => b.shareOfExposure - a.shareOfExposure);
+  const top = rows.length > 0 ? Math.max(rows[0].shareOfExposure, 1e-9) : 1;
+  return (
+    <ul class="stream" aria-label="各业务域的看不住份额（实时）">
+      {rows.map((r) => (
+        <li class={`stream__row${r.shareOfExposure > 0 && r.shareOfExposure >= top * 0.5 ? ' is-hot' : ''}${r.slots === 0 ? ' is-off' : ''}`}>
+          <span class="stream__name">{r.label}{r.stalled ? '（停工）' : ''}</span>
+          <span class="stream__val num">{formatSlots(r.slots)} 格 · 看不住 {formatPct(r.shareOfExposure, { decimals: 1 })}</span>
+          <div class="stream__bar"><div class="stream__fill" style={{ width: `${(r.shareOfExposure / top) * 100}%` }} /></div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 风险区间、能力与对齐的差距、半年投影、各域贡献。解锁调度员或已有风险时显示。 */
+function RiskBlock() {
+  const o = useGame(selectOversightDeep);
+  const deep = useGame(selectDeepSpaceBadge);
+  if (!o) return null;
+  const l4 = o.neuralinkLevel >= 4;
+  const sorted = [...o.rows].filter((r) => r.shareOfExposure > 0).sort((a, b) => b.shareOfExposure - a.shareOfExposure);
+  return (
+    <div class="ctl">
+      <h4 class="op__title">对齐风险的走向</h4>
+      <RiskBar o={o} />
+      <ValueList label="风险从哪来">
+        <ValueRow label="能力领先对齐" text={`${formatNumber(o.alignmentGapOOM, 1)} 个数量级`}
+          detail={`能力比研发自动化高 ${formatNumber(o.capabilityOOM, 1)} 个数量级；对齐每年追 ${formatPct(o.catchupPerYear)}`} />
+        <ValueRow label="看不住占比" text={formatPct(o.exposure, { decimals: 1 })} tone={o.exposure > o.symbiosisMax ? 'warn' : 'default'}
+          detail={`共生要求不超过 ${formatPct(o.symbiosisMax)}；最差一年均值 ${formatPct(o.worstYearShare, { decimals: 1 })}`} />
+        <ValueRow label="照现在长期会到" text={o.riskEquilibrium >= 1 ? '≥ 100%' : formatPct(o.riskEquilibrium)} tone={o.riskEquilibrium >= o.incidentRisk ? 'bad' : 'default'} detail="委托不变时的均衡值" />
+        <ValueRow label="到事故线" text={weeksText(o.weeksToIncident, '到不了')} detail={`${formatPct(o.incidentRisk)}`} />
+        <ValueRow label="到临界线" text={weeksText(o.weeksToBrink, '到不了')} detail={`${formatPct(o.brinkRisk)}`} />
+        <ValueRow label="到失控" text={weeksText(o.weeksToLoss, '到不了')} tone={o.weeksToLoss !== null ? 'bad' : 'default'} />
+      </ValueList>
+      {deep && o.deepSpace.lockedReason === null && o.deepSpace.autonomy > 0 && (
+        <p class="fineprint">深空作业占 {formatSlots(o.deepSpace.slots)} 格；深空舰队越大占格越多，委托档位在“深空”页签里调。</p>
+      )}
+      {l4 ? (
+        <Disclosure summary="Neuralink 4 级：实时数据流" defaultOpen>
+          <p class="fineprint">脑机接口直连后，每个业务域看不住的份额实时读出，条越长越拖风险；变橙的是占大头的几项。</p>
+          <StreamList o={o} />
+        </Disclosure>
+      ) : (
+        sorted.length > 0 && (
+          <Disclosure summary={`各业务域的贡献（前 ${Math.min(3, sorted.length)} 项）`}>
+            <ValueList label="看不住占比的构成">
+              {sorted.slice(0, 3).map((r) => <ValueRow label={r.label} text={formatPct(r.shareOfExposure, { decimals: 1 })} detail={`占 ${formatSlots(r.slots)} 格`} />)}
+            </ValueList>
+          </Disclosure>
+        )
+      )}
     </div>
   );
 }
@@ -185,6 +287,7 @@ export function OversightCard() {
     <Card title="调度员与监督" subtitle="把日常业务交给 Grok 代做，每个委托的业务域占用监督容量；占用超出容量，对齐风险就会上升。" level={3}>
       <p class="fineprint">融资、关联交易、决策事件和年终预测题永远由你亲自决定，不能委托。</p>
       <CapacityBlock v={v} />
+      {(v.dispatcherUnlocked || v.risk > 0) && <RiskBlock />}
       {v.dispatcherUnlocked && <p class="fineprint">{OTHER_DOMAINS_NOTE}</p>}
       <ul class="deleg-list" aria-label="业务域的委托">
         {v.domains.map((d) => <DomainRow d={d} />)}

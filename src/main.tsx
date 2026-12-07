@@ -6,6 +6,7 @@ import './ui/styles/components.css';
 import './ui/styles/charts.css';
 import './ui/styles/pages.css';
 import './ui/styles/game.css';
+import './ui/styles/deepspace.css';
 
 const root = document.getElementById('app');
 if (root) {

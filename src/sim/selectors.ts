@@ -2981,5 +2981,343 @@ export function selectAllViews(s: GameState): unknown[] {
     selectResearchTab(s), selectWorldTab(s), selectResearchThrottle(s), selectOptimusTab(s), selectLunarTab(s), selectOrbit(s), selectSps(s),
     selectPhase(s), selectScene(s), selectMeta(s), selectPendingDecision(s), selectEventLog(s), selectHistory(s),
     selectBelt(s),
+    selectDeepSpace(s), selectDeepSpaceBadge(s), selectFrontierWarning(s), selectFpwSignal(s), selectOversightDeep(s), selectPendingQuestion(s),
   ];
+}
+
+// ============================================================================
+// 【M5-H5a】局内界面：深空页签、前沿预警、每瓦算力读数、监督卡的深空与风险区间、复制题与参数题的题型。
+// 全部只读公开量：舰队与计算层经 beltPublicView / swarmPublicView / brainPublicView（没有一轮的结束日，没有世界线参数），
+// 对齐风险只读玩家自己的委托、容量和公开的能力读数（oversight 的纯查询）；前沿差距读季度市场快照。
+// ============================================================================
+
+import { deepSpaceBottleneck, DEEP_SPACE_CONSTRAINT_LABELS, type DeepSpaceConstraint } from './bottleneck';
+import { swarmPublicView, type SwarmPublicView } from './swarm';
+export type { SwarmPublicView };
+import { brainPublicView, chipMaxTempK, type BrainPublicView } from './brain';
+import {
+  alignmentCatchupPerYear, alignmentGapOOM, capabilityLeadOOM, deepSpaceLoad, deepSpaceLockedAutonomy, deepSpaceOpsKg, domainExposure, domainStalled,
+  effectiveAutonomy, exposureContributions, exposureShare, missProbability, riskAfterWeeks, riskEquilibrium, weeksUntilRisk,
+} from './oversight';
+import {
+  ALIGNMENT_BRINK_RISK, ALIGN_DOMAIN_WEIGHT, ALIGN_JOBS_AUTONOMY, BRAIN_LAYERS_MAX, DEEPSPACE_CYCLE_MULT_BY_AUTONOMY, DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY,
+  FINAL_COMPUTE_W, REPL_CYCLE_LOG_SD, SIDEKICK_LEAD_OOM, SIDEKICK_QUARTERS, SIGNAL_INTERVAL_DAYS, SYMBIOSIS_UNSUP_SHARE_MAX,
+} from '../data/balance';
+import { questionKind, EXTRA_SIGNAL_LABELS } from './signals';
+import { currentPosterior } from './replication';
+
+/** 深空作业这个业务域的委托读数。 */
+export interface DeepSpaceDelegationView {
+  /** 委托档、现在有效的档（含进行中各轮锁定的）、进行中各轮锁定的最高档。 */
+  autonomy: Autonomy;
+  effective: number;
+  locked: number;
+  /** 现在占几格、深空规模负荷倍数、深空质量（舰队 + 计算层），kg。 */
+  slots: number;
+  load: number;
+  opsKg: number;
+  /** 各档（下标 0–3）占几格、一轮的自主修正（≥ 1）、光延迟下限（看不住概率的下限）。 */
+  slotsByAutonomy: number[];
+  cycleMultByAutonomy: number[];
+  missFloorByAutonomy: number[];
+  stalled: boolean;
+  lockedReason: string | null;
+  /** 委托到最高档会让看不住占比多（负为少）多少（0–1 尺度；不能委托时为 null）。 */
+  exposureDeltaAtMax: number | null;
+}
+
+export interface BrainView extends BrainPublicView {
+  open: boolean;
+  /** 第 1 层最高温度（芯片最高工作温度），K；层数上限。 */
+  chipMaxTempK: number;
+  layersMax: number;
+  /** 规划里各层的温度（没规划为 null）。 */
+  planTempsK: number[] | null;
+  /** 终局门槛：经过计算层的功率与目标（W）、进度 0–1、第 1 层有没有超过芯片温度。 */
+  gate: { computeW: number; targetW: number; progress: number; chipsWithinLimit: boolean };
+  /** 回收水星舰队进计算层时最多回收多少（舰队现有质量），kg。 */
+  recyclableKg: number;
+  /** 第二物质来源的决策问过没有。 */
+  matterSourceAsked: boolean;
+}
+
+/** 小行星带、水星、套娃脑三段合在一起的深空视图（阶段四起的页签）。 */
+export interface DeepSpaceView {
+  day: number;
+  phase: number;
+  phaseText: string;
+  /** 阶段四至六今天的主瓶颈（阶段一至三为 null）。 */
+  bottleneck: { key: DeepSpaceConstraint | null; label: string };
+  /** 公开后验：一轮基准用时（天）与观测轮数；每轮用时的随机波动（对数标准差）。 */
+  posterior: { n: number; medianDays: number; lo80Days: number; hi80Days: number; cycleLogSd: number };
+  belt: BeltView;
+  mercury: SwarmPublicView;
+  brain: BrainView;
+  delegation: DeepSpaceDelegationView;
+}
+
+function deepSpaceDelegation(s: GameState): DeepSpaceDelegationView {
+  const dl = s.oversight.delegations.deepSpace;
+  const lockedReason = !techUnlocked(s, 'dispatcher') ? '先在研究页签研究“调度员”' : domainUnavailableReason(s, 'deepSpace');
+  return {
+    autonomy: dl.autonomy, effective: effectiveAutonomy(s, 'deepSpace'), locked: deepSpaceLockedAutonomy(s), slots: domainSlots(s, 'deepSpace'),
+    load: deepSpaceLoad(s), opsKg: deepSpaceOpsKg(s),
+    slotsByAutonomy: [0, 1, 2, 3].map((a) => domainSlotsAt(s, 'deepSpace', a)),
+    cycleMultByAutonomy: DEEPSPACE_CYCLE_MULT_BY_AUTONOMY.slice(), missFloorByAutonomy: DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY.slice(),
+    stalled: domainStalled(s, 'deepSpace'), lockedReason,
+    exposureDeltaAtMax: lockedReason === null ? previewExposureIf(s, 'deepSpace', MAX_AUTONOMY) - exposureShare(s) : null,
+  };
+}
+
+function brainView(s: GameState): BrainView {
+  const v = brainPublicView(s);
+  const layers = s.brain.layers;
+  return {
+    ...v, open: s.phase.current >= 6, chipMaxTempK: chipMaxTempK(s), layersMax: BRAIN_LAYERS_MAX,
+    planTempsK: s.brain.plan === null ? null : s.brain.plan.map((p) => p.tempK),
+    gate: {
+      computeW: v.metrics.computeW, targetW: FINAL_COMPUTE_W, progress: Math.min(1, v.metrics.computeW / FINAL_COMPUTE_W),
+      chipsWithinLimit: layers.length > 0 && layers[0].tempK <= chipMaxTempK(s),
+    },
+    recyclableKg: s.swarm.fleet.fleetKg, matterSourceAsked: s.brain.matterSourceAsked,
+  };
+}
+
+export function selectDeepSpace(s: GameState): DeepSpaceView {
+  const key = deepSpaceBottleneck(s);
+  const p = currentPosterior(s);
+  return {
+    day: s.day, phase: s.phase.current, phaseText: `${phaseName(s.phase.current)} · ${PHASE_LABELS[s.phase.current]}`,
+    bottleneck: { key, label: key === null ? '' : DEEP_SPACE_CONSTRAINT_LABELS[key] },
+    posterior: { n: p.n, medianDays: p.medianDays, lo80Days: p.lo80Days, hi80Days: p.hi80Days, cycleLogSd: REPL_CYCLE_LOG_SD },
+    belt: selectBelt(s), mercury: swarmPublicView(s), brain: brainView(s), delegation: deepSpaceDelegation(s),
+  };
+}
+
+/** 状态栏与页签栏在阶段四至六的“阶段名 + 主瓶颈”；阶段一至三为 null。 */
+export interface DeepSpaceBadgeView {
+  phase: number;
+  phaseName: string;
+  phaseLabel: string;
+  bottleneckKey: DeepSpaceConstraint | null;
+  bottleneckLabel: string;
+}
+
+export function selectDeepSpaceBadge(s: GameState): DeepSpaceBadgeView | null {
+  if (s.phase.current < 4) return null;
+  const key = deepSpaceBottleneck(s);
+  return {
+    phase: s.phase.current, phaseName: phaseName(s.phase.current), phaseLabel: PHASE_LABELS[s.phase.current],
+    bottleneckKey: key, bottleneckLabel: key === null ? '' : DEEP_SPACE_CONSTRAINT_LABELS[key],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 前沿预警（W-21）：差距拆成算力与软件两部分，连续落后的季度数
+// ---------------------------------------------------------------------------
+
+export interface FrontierWarningView {
+  /** 差距，OOM（负数 = 落后）；算力部分、软件部分。 */
+  gapOOM: number;
+  computeGapOOM: number;
+  softwareGapOOM: number;
+  /** 连续落后“预警量级”以上的季度数；转成承包商要的季度数；还剩几个季度。 */
+  streakQ: number;
+  quartersToSidekick: number;
+  quartersLeft: number;
+  /** 预警的量级线（个量级）。 */
+  leadOOM: number;
+  /** 软件差距已经 ≥ 0：落后全在算力上，“加研究预算”帮不上。 */
+  softwareOk: boolean;
+  /** 算力分配里出租的份额（“把出租的算力收回来训练”有没有东西可收）。 */
+  leaseShare: number;
+  researchUsdPerYear: number;
+}
+
+export function selectFrontierWarning(s: GameState): FrontierWarningView {
+  const g = grokPosition(s);
+  const streak = s.run.sidekick.streakQ;
+  return {
+    gapOOM: g.gapOOM, computeGapOOM: g.computeGapOOM, softwareGapOOM: g.softwareGapOOM, streakQ: streak, quartersToSidekick: SIDEKICK_QUARTERS,
+    quartersLeft: Math.max(0, SIDEKICK_QUARTERS - streak), leadOOM: SIDEKICK_LEAD_OOM, softwareOk: g.softwareGapOOM >= 0,
+    leaseShare: s.compute.alloc.lease, researchUsdPerYear: s.grok.researchUsdPerYear,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 前沿芯片每瓦算力（P5、W-22）：季度读数与游戏里用的累计最大值
+// ---------------------------------------------------------------------------
+
+export interface FpwReadingView {
+  day: number;
+  dateText: string;
+  /** 这一组读数里的每瓦算力，FLOP/s/W；旧存档的读数没有为 null。 */
+  value: number | null;
+}
+
+export interface FpwSignalView {
+  label: string;
+  unit: string;
+  /** 游戏里用的公开值（起点 H100 与历次读数的累计最大值），FLOP/s/W。 */
+  publicValue: number;
+  /** 最近一组读数的日期（还没有读数为 null）与下次读数的大致日期。 */
+  latestDay: number | null;
+  latestDateText: string | null;
+  nextDateText: string;
+  /** 最近的读数，最新的在前（与世界页签列出的组数一致）。 */
+  readings: FpwReadingView[];
+}
+
+export function selectFpwSignal(s: GameState): FpwSignalView {
+  const rs = s.signals.readings;
+  const readings: FpwReadingView[] = [];
+  for (let i = rs.length - 1; i >= 0 && readings.length < WORLD_TAB_READINGS; i--) {
+    const v = rs[i].values.frontierFlopsPerWatt;
+    readings.push({ day: rs[i].day, dateText: formatGameDate(rs[i].day), value: typeof v === 'number' && v > 0 ? v : null });
+  }
+  const last = rs.length > 0 ? rs[rs.length - 1].day : null;
+  return {
+    label: EXTRA_SIGNAL_LABELS.frontierFlopsPerWatt.label, unit: EXTRA_SIGNAL_LABELS.frontierFlopsPerWatt.unit, publicValue: s.signals.fpwPublic,
+    latestDay: last, latestDateText: last === null ? null : formatGameDate(last), nextDateText: formatGameDate((last ?? 0) + SIGNAL_INTERVAL_DAYS),
+    readings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 复制题与参数题的题型（快选用）
+// ---------------------------------------------------------------------------
+
+export interface PendingQuestionView {
+  decisionId: string;
+  kind: 'milestone' | 'cycle' | 'param';
+  /** 复制题：哪支舰队、第几轮、门槛天数；参数题：门槛年数。 */
+  fleet: 'belt' | 'mercury' | null;
+  cycleN: number | null;
+  thresholdDays: number | null;
+  thresholdYears: number | null;
+}
+
+export function selectPendingQuestion(s: GameState): PendingQuestionView | null {
+  const d = s.events.pending;
+  if (d === null || d.kind !== 'forecastQuestion') return null;
+  const q = s.signals.questions.find((x) => x.id === d.ref);
+  if (!q) return null;
+  const m = q.meta;
+  const cyc = m !== undefined && 'thresholdDays' in m ? m : null;
+  const par = m !== undefined && 'thresholdYears' in m ? m : null;
+  return {
+    decisionId: d.id, kind: questionKind(q), fleet: cyc ? cyc.fleet : null, cycleN: cyc ? cyc.n : null,
+    thresholdDays: cyc ? cyc.thresholdDays : null, thresholdYears: par ? par.thresholdYears : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 监督卡：能力、对齐落后、看不住占比（含各域贡献）、风险区间与投影、Neuralink 4 级的实时数据流
+// ---------------------------------------------------------------------------
+
+/** 风险区间（设计 B 3.3.1）：绿 < 0.3 ≤ 黄 < 事故线 ≤ 橙 < 临界线 ≤ 红。 */
+export type RiskBand = 'green' | 'yellow' | 'orange' | 'red';
+/** 绿与黄的分界（界面呈现的分区线，不是模拟层的量）。 */
+const RISK_BAND_YELLOW = 0.3;
+/** 失控的风险线（风险到 100% 即失控，oversight.lostControl）。 */
+const RISK_LOST_CONTROL = 1;
+/** 半年的周数（风险投影用；界面呈现）。 */
+const WEEKS_HALF_YEAR = 26;
+
+export interface ExposureRowView {
+  /** 业务域键，或 'jobs'（岗位交给 Grok）。 */
+  key: string;
+  label: string;
+  autonomy: number;
+  /** 现在占几格（停工为 0）。 */
+  slots: number;
+  /** 这一方自己看不住的份额 u_d（0–1）；停工或没委托为 0。 */
+  unsupervised: number;
+  /** 它占全部看不住占比的几成（0–1，各行相加 = 看不住占比）。 */
+  shareOfExposure: number;
+  stalled: boolean;
+}
+
+export interface OversightDeepView {
+  neuralinkLevel: number;
+  /** 能力超出研发自动化的量级 c；对齐落后能力的量级 Δ；对齐跟进速度 k（1/年）。 */
+  capabilityOOM: number;
+  alignmentGapOOM: number;
+  catchupPerYear: number;
+  /** 看不住占比（0–1）；共生要求的上限；任意 52 周窗口均值的历史最大。 */
+  exposure: number;
+  symbiosisMax: number;
+  worstYearShare: number;
+  /** 风险、均衡值（可 > 1）、区间、半年后的投影、到事故线与临界线还要几周（到不了为 null）。 */
+  risk: number;
+  riskEquilibrium: number;
+  band: RiskBand;
+  riskInHalfYear: number;
+  weeksToIncident: number | null;
+  weeksToBrink: number | null;
+  /** 到失控（风险 100%）还要几周；到不了为 null。 */
+  weeksToLoss: number | null;
+  incidentRisk: number;
+  brinkRisk: number;
+  rows: ExposureRowView[];
+  deepSpace: DeepSpaceDelegationView;
+}
+
+export function selectOversightDeep(s: GameState): OversightDeepView {
+  const o = s.oversight;
+  const share = exposureShare(s);
+  const contrib = exposureContributions(s);
+  let total = 0;
+  for (const c of contrib) total += c.weight;
+  const weightOf = (who: string): number => contrib.find((c) => c.who === who)?.weight ?? 0;
+  const rows: ExposureRowView[] = DELEGATION_DOMAINS.map((d): ExposureRowView => ({
+    key: d, label: DELEGATION_DOMAIN_LABELS[d], autonomy: o.delegations[d].autonomy, slots: domainSlots(s, d), unsupervised: domainExposure(s, d),
+    shareOfExposure: total > 0 ? (weightOf(d) / total) * share : 0, stalled: domainStalled(s, d),
+  }));
+  rows.push({
+    key: 'jobs', label: '岗位交给 Grok', autonomy: o.jobsToGrok.share > 0 ? ALIGN_JOBS_AUTONOMY : 0, slots: domainStalled(s, 'jobs') ? 0 : jobsToGrokSlots(s),
+    unsupervised: domainExposure(s, 'jobs'), shareOfExposure: total > 0 ? (weightOf('jobsToGrok') / total) * share : 0, stalled: domainStalled(s, 'jobs'),
+  });
+  const risk = o.risk;
+  const band: RiskBand = risk >= ALIGNMENT_BRINK_RISK ? 'red' : risk >= ALIGNMENT_INCIDENT_RISK ? 'orange' : risk >= RISK_BAND_YELLOW ? 'yellow' : 'green';
+  return {
+    neuralinkLevel: neuralinkLevel(s), capabilityOOM: capabilityLeadOOM(s), alignmentGapOOM: alignmentGapOOM(s), catchupPerYear: alignmentCatchupPerYear(s),
+    exposure: share, symbiosisMax: SYMBIOSIS_UNSUP_SHARE_MAX, worstYearShare: o.worstYearShare,
+    risk, riskEquilibrium: riskEquilibrium(s), band, riskInHalfYear: riskAfterWeeks(s, WEEKS_HALF_YEAR),
+    weeksToIncident: weeksUntilRisk(s, ALIGNMENT_INCIDENT_RISK), weeksToBrink: weeksUntilRisk(s, ALIGNMENT_BRINK_RISK),
+    weeksToLoss: weeksUntilRisk(s, RISK_LOST_CONTROL),
+    incidentRisk: ALIGNMENT_INCIDENT_RISK, brinkRisk: ALIGNMENT_BRINK_RISK, rows, deepSpace: deepSpaceDelegation(s),
+  };
+}
+
+/**
+ * 把业务域 d 改成自主档 a 之后的看不住占比（只读；与 oversight.exposureCore 同一条式子：覆盖率按改完的占用算，其余委托照现状）。
+ * 监督卡每个域旁边的“委托到 3 档会让看不住占比 +y%”读它与现在的差。
+ */
+export function previewExposureIf(s: GameState, d: DelegationDomain, autonomy: number): number {
+  const o = s.oversight;
+  const cap = oversightCapacity(s), used = oversightUsage(s);
+  const newA = d === 'deepSpace' ? Math.max(autonomy, deepSpaceLockedAutonomy(s)) : autonomy;
+  const usedAfter = Math.max(0, used - domainSlots(s, d) + (domainStalled(s, d) ? 0 : domainSlotsAt(s, d, newA)));
+  const cov = usedAfter > cap ? (cap > 0 ? cap / usedAfter : 0) : 1;
+  const gap = alignmentGapOOM(s);
+  let num = 0, den = ALIGN_DOMAIN_WEIGHT.jobs;
+  for (const x of DELEGATION_DOMAINS) {
+    const a = x === d ? newA : effectiveAutonomy(s, x);
+    let u = 0;
+    if (a > 0 && !domainStalled(s, x)) {
+      u = (1 - cov) + cov * missProbability(gap, a, x);
+      if (x === 'autoResearch') u *= o.researchThrottle;
+      u = u > 1 ? 1 : u < 0 ? 0 : u;
+    }
+    if (u > 0) num += ALIGN_DOMAIN_WEIGHT[x] * u;
+    if (u > 0 || domainUnavailableReason(s, x) === null) den += ALIGN_DOMAIN_WEIGHT[x];
+  }
+  const sh = o.jobsToGrok.share;
+  if (sh > 0 && !domainStalled(s, 'jobs')) {
+    const uj = ((1 - cov) + cov * missProbability(gap, ALIGN_JOBS_AUTONOMY, 'jobs')) * sh;
+    num += ALIGN_DOMAIN_WEIGHT.jobs * (uj > 1 ? 1 : uj);
+  }
+  const x = num / den;
+  return x > 0 ? (x < 1 ? x : 1) : 0;
 }

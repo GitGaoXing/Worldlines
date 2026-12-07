@@ -49,12 +49,12 @@ const FLAG_LABELS: Readonly<Record<TechFlag, string>> = {
   physUnstructuredMarket: '可以把 Optimus 卖进非结构化体力市场（阶段二起生效）',
   padCapMultiDaily: '发射台年上限的“一天多次”档（还要环评扩容项目）',
   spaceGradeChips: 'Terafab 可以产空间级（耐辐射）芯片',
-  neuralinkL4: 'Neuralink 4 级：人机共生结局的前提',
-  // M5 地基 F5 只补标签（类型要求；文案由 H5 定）
-  beltSeeds: '可以向小行星带发射自复制种子（阶段四起）',
-  powerBeaming: '可以从内侧向小行星带送电',
-  mercuryMining: '可以开采水星',
-  microFab: '小行星带可以建微型 Terafab 网络、就地造芯片',
+  neuralinkL4: 'Neuralink 4 级：监督容量与对齐跟进再升一档，监督卡变成实时数据流；是“人机共生”结局的前提之一',
+  // M5（H5a 定稿）：阶段四至六的解锁
+  beltSeeds: '可以向小行星带发射自复制种子（深空页签的“小行星带”）',
+  powerBeaming: '可以把内侧（SPS）的电送去小行星带，让舰队不缺电',
+  mercuryMining: '可以向水星发种子、开采水星，建戴森群（深空页签的“水星与戴森群”）',
+  microFab: '小行星带可以建微型 Terafab 网络：就地造芯片，不再进口地球配套',
 };
 
 /** 自动研究各档的名字（与公司页签监督面板的档位同名）。 */
@@ -362,7 +362,7 @@ function TreeCard({ v }: { v: ResearchTabView }) {
   const done = v.branches.reduce((a, b) => a + b.done, 0);
   const total = v.branches.reduce((a, b) => a + b.total, 0);
   return (
-    <Card title="科技树" subtitle="九个分支。字母是证据等级：效果数值有多可靠。标“锁定”的是阶段四以后的节点，现在还不能研究。" level={3}
+    <Card title="科技树" subtitle="九个分支。字母是证据等级：效果数值有多可靠。标“锁定”的节点现在还不能研究；其余的要到所属阶段才能研究（最多预研下一个阶段）。" level={3}
       actions={<Chip tone="neutral">{done} / {total}</Chip>}>
       {v.branches.map((b) => (
         <Disclosure key={b.branch} summary={`${b.label}　${b.done} / ${b.total}${b.researchable > 0 ? ` · 可研究 ${b.researchable}` : ''}`}>
