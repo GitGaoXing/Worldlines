@@ -1158,6 +1158,14 @@ export const OPTIMUS_MAX_LINES = 24;
 /** Optimus 防跌不变量（R-23）：没有停产整改时，当天年产不得低于前一天的这个比例（0.5 = 一天跌掉一半以上就报错）。设定值。 */
 export const OPTIMUS_MAX_DAILY_DROP_KEEP = 0.5;
 /**
+ * （M5 OPX）芯片断档的缓冲：阶段二起，地面芯片（自己的预留 + 公共库存）不够、年产会跌到前一天实际年产的这个比例以下时，
+ * 差的那部分芯片向别处借（份额为 0 时的公共库存、在轨的预留；chips.borrowChips），借到为止。前一天的年产已经含借来的那部分，
+ * 所以一次断供按每天 ×0.9 摊开（约 10 天走完，相当于产线手上约两周的零部件），不会一天砍掉一大截。
+ * 必须高于 OPTIMUS_MAX_DAILY_DROP_KEEP（R-23 的不变量门槛）。新增，没有原值；0.9 是设定值：
+ * 默认策略（戴森）在两条世界线上 Optimus 年产从来没有一天下降过，这条不会动它。
+ */
+export const OPTIMUS_CHIP_SHORTFALL_KEEP = 0.9;
+/**
  * 能力系数 = clamp((玩家 G − 参考世界线的结构化体力门槛) / OPTIMUS_CAPABILITY_RAMP_OOM + 1, OPTIMUS_CAPABILITY_FLOOR, 1)：
  * 玩家 Grok 追到参考门槛时为 1，每低一个量级降 1/RAMP，最低 FLOOR（设计 5.5 的 clamp((G − G_struct)/1, 0.25, 1)）。设定值。
  */

@@ -7,7 +7,8 @@
 //     optimusRecallRate，阶段二起才认）。
 // 写：只写 state.optimus。花钱只通过 economy.trySpend：开局产线 ol0 扩产的资本开支（Tesla，'projects'）、阶段二起多造的单位成本（Tesla，'opex'：
 //     经营成本，不和在建项目抢资本额度，R-23），
-//     运上月面的运费（SpaceX，'projects'）；芯片只通过 chips.takeChips('ground')；信誉只通过 projects.adjustCredibility；
+//     运上月面的运费（SpaceX，'projects'）；芯片只通过 chips.takeChips('ground')（芯片断档的缓冲另走 chips.borrowChips('ground')，M5 OPX）；
+//     信誉只通过 projects.adjustCredibility；
 //     决策只通过 events.openDecision（'optimusRecall'）；日志只通过 events.logEvent（kind 'company'）。
 //     月面那份（stock.lunar）由 lunar.ts 只读镜像到 lunar.optimusOnMoon（lunar.ts 管；镜像相等的不变量也在那边）。
 // 随机流：'optimus'（召回：阶段二起每天判定一次，出事时再抽严重度）。阶段一一个数也不抽。
@@ -29,6 +30,10 @@
 // - 停产整改（召回）期间：产线冻结、不爬坡，当天年产 0。
 // - 阶段二起，超出开局产量（START 2 万台/年，起点成本里已经有它）的部分每台要付单位成本（Wright 律）和 OPTIMUS_CHIP_W_PER_UNIT 的地面芯片；
 //   芯片或钱不够时只造得起的那部分（先看芯片够几成，再按这几成去要钱）。perYear = 当天实际年产。
+// - 芯片断档的缓冲（M5 OPX，R-23）：地面芯片不够、年产会跌到前一天实际年产 × OPTIMUS_CHIP_SHORTFALL_KEEP 以下时，差的芯片向别处借
+//   （份额为 0 时的公共库存、在轨的预留；chips.borrowChips），借到为止，借来的照样付单位成本。前一天的年产已含借来的部分，所以
+//   一次断供按天几何摊开（地面份额一次从 25% 调到 10%、外购暂停而 Terafab 接不上，都不再让年产一天砍掉一大截）；没跌到那条线时
+//   一瓦不借，与修前逐位相同（默认策略的 Optimus 年产从不下降，不受影响）。在轨的预留也空了时照旧只造得起的那部分。
 // - 单位成本 unitCostUsd = wrightCost(首台成本, (参照 + cumBuilt) / 参照, 学习率)（参照 = OPTIMUS_WRIGHT_REF_UNITS，开局时正好是首台成本）
 //   × Optimus 降本迭代那一项（M4 修复 G8：tech.optimusCostRepeatMul，下限 = START 的材料与制造下限 ÷ 当天的 Wright 成本；0 级时为 1）。
 //
@@ -59,14 +64,14 @@
 
 import {
   DAYS_PER_YEAR, LABOUR_HUMAN_PERSON_YEARS_PER_YEAR, LABOUR_MIN_FACTOR, OPTIMUS_CAPABILITY_FLOOR, OPTIMUS_CAPABILITY_RAMP_OOM,
-  OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_FIRST_UNIT_COST_USD, OPTIMUS_LEARNING_RATE,
+  OPTIMUS_CAPACITY_PER_YEAR, OPTIMUS_CAPEX_PER_UNIT_YEAR, OPTIMUS_CHIP_SHORTFALL_KEEP, OPTIMUS_CHIP_W_PER_UNIT, OPTIMUS_FIRST_UNIT_COST_USD, OPTIMUS_LEARNING_RATE,
   OPTIMUS_LINE_START_SHARE, OPTIMUS_MASS_KG, OPTIMUS_MAX_DAILY_DROP_KEEP, OPTIMUS_MAX_LINES, OPTIMUS_PERSON_YEARS_PER_UNIT, OPTIMUS_RECALL_CREDIBILITY_LOSS,
   OPTIMUS_RECALL_HALT_DAYS, OPTIMUS_RECALL_P_PER_DOUBLING, OPTIMUS_RECALL_SEVERITY_MIN, OPTIMUS_RECALL_SHIP_CAP_FACTOR, OPTIMUS_RECALL_SHIP_DAYS,
   OPTIMUS_SHORTFALL_CHIP_EMPTY_SHARE, OPTIMUS_SHORTFALL_TOLERANCE, OPTIMUS_WRIGHT_REF_UNITS, PROJECT_LABOUR_PERSON_YEARS_PER_USD,
 } from '../data/balance';
 import { ROBOT_LIFETIME } from '../data/priors';
 import { START } from '../data/start2027';
-import { availableChipsW, takeChips } from './chips';
+import { availableChipsW, borrowableChipsW, borrowChips, takeChips } from './chips';
 import { expand, rampOneDay } from './companies';
 import { trySpend } from './economy';
 import { logEvent, openDecision } from './events';
@@ -322,6 +327,9 @@ function rampLines(s: GameState): number {
 /**
  * 阶段二起超出开局产量的部分付单位成本和芯片（见文件头），返回当天实际年产（台/年）。
  * gross 是各产线能出的年产。先看芯片够几成，再按这几成去要钱；芯片按最后真正造的台数领。
+ * 芯片断档的缓冲（M5 OPX）：地面芯片不够、年产会跌到前一天实际年产（s.optimus.perYear，这时还没改写）× OPTIMUS_CHIP_SHORTFALL_KEEP
+ * 以下时，差的芯片向别处借（chips.borrowableChipsW / borrowChips），借到为止；借来的照样按台付单位成本。没跌到那条线时一瓦不借，
+ * 与修前逐位相同。
  */
 function payExtraProduction(s: GameState, gross: number): number {
   const extra = extraPerYear(s, gross);
@@ -329,12 +337,36 @@ function payExtraProduction(s: GameState, gross: number): number {
   const units = extra / DAYS_PER_YEAR;
   const wNeed = units * OPTIMUS_CHIP_W_PER_UNIT;
   const avail = availableChipsW(s.chips, 'ground');
-  const chipFrac = avail >= wNeed ? 1 : avail > 0 ? avail / wNeed : 0;
+  let chipFrac = avail >= wNeed ? 1 : avail > 0 ? avail / wNeed : 0;
+  let borrowW = 0;
+  if (chipFrac < 1) {
+    borrowW = shortfallBorrowW(s, gross, extra, wNeed, chipFrac);
+    if (borrowW > 0) { chipFrac += borrowW / wNeed; if (chipFrac > 1) chipFrac = 1; }
+  }
   const cost = units * chipFrac * s.optimus.unitCostUsd;
   const paid = cost > 0 ? trySpend(s, 'tesla', cost, 'opex') : 0;
   const frac = cost > 0 ? chipFrac * (paid / cost) : 0;
-  if (frac > 0) takeChips(s, 'ground', wNeed * frac);
+  if (frac > 0) {
+    const w = wNeed * frac;
+    const got = takeChips(s, 'ground', w);
+    if (borrowW > 0 && got < w) borrowChips(s, 'ground', w - got < borrowW ? w - got : borrowW);
+  }
   return gross - extra + extra * frac;
+}
+
+/**
+ * 芯片断档的缓冲（M5 OPX）：今天要借多少芯片（W）才能让年产不低于 min(前一天实际年产 × OPTIMUS_CHIP_SHORTFALL_KEEP, gross)，
+ * 不超过能借到的（chips.borrowableChipsW）；不用借时为 0。chipFrac 是地面芯片（自己的预留 + 公共库存）够的比例。
+ * 前一天的年产已经含借来的那部分，所以借的量按天几何递减：一次断供摊到约 1 / (1 − KEEP) 天，不会一天砍掉一大截（R-23）。
+ */
+function shortfallBorrowW(s: GameState, gross: number, extra: number, wNeed: number, chipFrac: number): number {
+  const floor = s.optimus.perYear * OPTIMUS_CHIP_SHORTFALL_KEEP;
+  const want = floor < gross ? floor : gross;
+  const wantFrac = (want - (gross - extra)) / extra;
+  if (!(wantFrac > chipFrac)) return 0;
+  const needW = wNeed * (wantFrac - chipFrac);
+  const can = borrowableChipsW(s.chips, 'ground');
+  return needW < can ? needW : can > 0 ? can : 0;
 }
 
 /**

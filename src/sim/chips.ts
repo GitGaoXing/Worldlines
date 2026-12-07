@@ -1,6 +1,7 @@
 // chips.ts — 芯片：外购配额、库存、每瓦算力、Terafab 自产。
 //
-// 【所有权】切片 state.chips。改写接口：takeChips（ground 装机、orbital 造星时领芯片，返回实际领到的瓦数）。
+// 【所有权】切片 state.chips。改写接口：takeChips（ground 装机、orbital 造星时领芯片，返回实际领到的瓦数）；
+// borrowChips（M5 OPX：只给 Optimus 芯片断档的缓冲，见 takeChips 的说明）。
 // 读：projects.completedToday（Terafab 一期完工 → 投产，良率爬坡）、signals.fpwPublic（公开的世界每瓦算力读数；M5 P5 W-22 起不读 world.state.eff）、
 // ground.sites 与 orbital 的设计和产线（只读，算芯片压力）。
 //
@@ -26,6 +27,7 @@
 //   不再另记成本；计入关联交易额度）。合并后两家共用一个池子：集团只付一次全部生产成本（Tesla 那份 + SpaceX 那份），
 //   不再有买断款，也不记关联供货。
 //   两家里任一家钱不够，按较小的那个比例少产（先用 spendable 算好比例再花，保证不会一家付了钱另一家没付）。
+//   （M5 OPX）合并后两笔出自同一个池子、同一份额度，不再各算比例：两笔都按全额去要，按两笔合计付到的比例出货。
 // - 分配：split 是新到芯片（外购和自产）在地面与在轨之间的优先份额。见 takeChips 的说明。M4 修复 G1：两项预留合计另以库存线的
 //   CHIP_RESERVE_MAX_LINE_SHARE 为上限（订单远低于配额时，按到货能力算的预留会比整条库存线还高，库存全压在在轨名下）。
 // - 压力 pressure（W/年）：demand = 地面机房（已建与在建）空着的机位 ÷ CHIP_DEMAND_HORIZON_YEARS − 库存折算
@@ -279,8 +281,10 @@ export function availableChipsW(c: ChipsState, dest: 'ground' | 'orbital'): numb
  * （配额 × 1.5 + Terafab 产能），和库存线（CHIP_INVENTORY_MAX_DAYS 天的计划到货量：按订单的外购 + Terafab 产能）× CHIP_RESERVE_MAX_LINE_SHARE
  * （M4 修复 G1 加的第二项；阶段一订单不低于配额，一直是第一项更小，与修前逐位相同）。
  * 领芯片时先扣自己的预留，不够再从公共库存拿；份额为 0 的目的地不能拿公共库存，只能拿自己剩下的预留
- * （改 split 时预留清零，所以份额为 0 的目的地一瓦也领不到）。另一个目的地的预留永远拿不到，所以
+ * （改 split 时预留清零，所以份额为 0 的目的地一瓦也领不到）。另一个目的地的预留用 takeChips 永远拿不到，所以
  * 份额各半时，先领的一方（tick 里地面排在在轨前面）再贪心也饿不死后领的一方。
+ * 唯一的例外是 Optimus 芯片断档的缓冲（M5 OPX，borrowChips）：只借到“年产一天最多降到前一天的 OPTIMUS_CHIP_SHORTFALL_KEEP”为止，
+ * 借的量随 Optimus 年产按天几何递减，饿不死另一方。
  */
 export function takeChips(s: GameState, dest: 'ground' | 'orbital', w: number): number {
   if (!(w > 0)) return 0;
@@ -294,6 +298,32 @@ export function takeChips(s: GameState, dest: 'ground' | 'orbital', w: number): 
     const free = c.inventoryW - t1 - c.reserved.ground - c.reserved.orbital;
     if (free > 0) got += rest < free ? rest : free;
   }
+  c.inventoryW -= got;
+  if (c.inventoryW < 0) c.inventoryW = 0;
+  c.cumInstalledW += got;
+  takeGrade(c, dest, got);
+  return got;
+}
+
+/** （M5 OPX）dest 在 availableChipsW 之外还能借到的芯片，W：份额为 0 时的公共库存 + 另一个目的地的预留（只给 Optimus 的断档缓冲用）。 */
+export function borrowableChipsW(c: ChipsState, dest: 'ground' | 'orbital'): number {
+  return c.reserved[dest === 'ground' ? 'orbital' : 'ground'] + (c.split[dest] > 0 ? 0 : freeInventoryW(c));
+}
+
+/**
+ * （M5 OPX）借芯片：在 takeChips 领完之后再最多拿 w 瓦——先拿份额为 0 时领不到的公共库存，再拿另一个目的地的预留；返回实际拿到的
+ * 瓦数，记入 cumInstalledW，等级照 takeGrade（去地面的先扣标准级，在轨要的空间级留给在轨）。只由 optimus.payExtraProduction 在
+ * 芯片断档的缓冲里调用（见 balance.ts 的 OPTIMUS_CHIP_SHORTFALL_KEEP），借多少由那边按“年产一天最多降到前一天的几成”算好。
+ */
+export function borrowChips(s: GameState, dest: 'ground' | 'orbital', w: number): number {
+  if (!(w > 0)) return 0;
+  const c = s.chips;
+  let got = 0;
+  if (!(c.split[dest] > 0)) { const free = freeInventoryW(c); got = w < free ? w : free; }
+  const other = dest === 'ground' ? 'orbital' : 'ground';
+  const rest = w - got;
+  if (rest > 0) { const r = c.reserved[other]; const t = rest < r ? rest : r; c.reserved[other] = r - t; got += t; }
+  if (!(got > 0)) return 0;
   c.inventoryW -= got;
   if (c.inventoryW < 0) c.inventoryW = 0;
   c.cumInstalledW += got;
@@ -492,17 +522,28 @@ export function stepChips(s: GameState): void {
     // SpaceX：自己那份生产成本 + 按成本价买下 Tesla 那份产出 = 全部成本；Tesla：自己那份生产成本（买断款再记回收入）。
     // 合并后同一个池子：只付一次全部成本（needT + needX = cost）。
     const needT = cost * tShare, needX = s.finance.merged ? cost - needT : cost;
-    const sx = spendable(s, 'spacex', 'chips'), st = spendable(s, 'tesla', 'chips');
-    let f = 1;
-    if (needX > 0 && sx < needX) f = sx / needX;
-    if (needT > 0 && st < needT && st / needT < f) f = st / needT;
-    if (f > 0) {
-      const paidT = trySpend(s, 'tesla', needT * f, 'chips');
-      const paidX = trySpend(s, 'spacex', needX * f, 'chips');
-      if (!s.finance.merged) creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
-      const fx = needX > 0 ? paidX / needX : 0;
-      const gotW = outW * (fx < f ? fx : f);
-      addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare);
+    if (s.finance.merged) {
+      // M5 OPX：合并后两笔花的是同一个池子、同一份额度，按两笔合计付到的比例出货，两笔都按全额去要（额度的需求读数记全额，与外购同）。
+      // 修前先用 spendable 各算一个比例：两笔看到的是同一份余额，余额不够全部成本时 Tesla 那笔先把余额花掉，SpaceX 那笔只付到零头，
+      // 产出却按 SpaceX 付到的比例算——钱花了、芯片没到（抽样线配角变体种子 7 第 2976 天：外购停了以后芯片额度 9,166 万美元
+      // 只换来 63.5 万 W，按成本价该到约 860 万 W；Optimus 一天从 39.8 万台/年跌到 11.2 万台/年）。付得起全部成本时与修前逐位相同。
+      const paidT = trySpend(s, 'tesla', needT, 'chips');
+      const paidX = trySpend(s, 'spacex', needX, 'chips');
+      const k = paidT >= needT && paidX >= needX ? 1 : cost > 0 ? (paidT + paidX) / cost : 0;
+      if (k > 0) { const gotW = outW * k; addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare); }
+    } else {
+      const sx = spendable(s, 'spacex', 'chips'), st = spendable(s, 'tesla', 'chips');
+      let f = 1;
+      if (needX > 0 && sx < needX) f = sx / needX;
+      if (needT > 0 && st < needT && st / needT < f) f = st / needT;
+      if (f > 0) {
+        const paidT = trySpend(s, 'tesla', needT * f, 'chips');
+        const paidX = trySpend(s, 'spacex', needX * f, 'chips');
+        creditRelatedSupply(s, 'tesla', paidT < paidX * tShare ? paidT : paidX * tShare, 'otherRevenue', 0);
+        const fx = needX > 0 ? paidX / needX : 0;
+        const gotW = outW * (fx < f ? fx : f);
+        addToInventory(c, gotW, c.flopsPerJ, gotW * spaceShare);
+      }
     }
   }
 

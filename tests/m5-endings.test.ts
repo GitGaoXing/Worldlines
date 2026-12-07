@@ -15,7 +15,7 @@ const EXPECTED: Record<VariantId, { day: number; phase: number }> = {
   dyson: { day: 17942, phase: 6 },   // DEN 合入后（阶段四起董事会、发布决策、风暴限频）从 17873 变成 17942
   symbiosis: { day: 24262, phase: 6 },
   runaway: { day: 2204, phase: 2 },
-  sidekick: { day: 5186, phase: 2 },
+  sidekick: { day: 5277, phase: 2 },  // M5 OPX（合并后 Terafab 按两笔合计付到的比例出货）后从 5186 变成 5277（晚一个季度）
 };
 
 describe('M5 I5b：四个策略变体走到各自的结局（参考线种子 1）', () => {
