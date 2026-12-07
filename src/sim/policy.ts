@@ -129,9 +129,17 @@
 //   · 能力目标（只在阶段二）：G 不低于结构化体力市场的参考门槛（markets.marketCalibration().refStructuredPhysG，Optimus 页签上的
 //     “Grok 能力系数”就按它算）+ POLICY_GROK_CAP_MARGIN_OOM，份额封顶在开局的训练份额 GROK_TRAIN_SHARE_START。能力系数低时
 //     每台 Optimus 干的活少，工厂的 Optimus 补不上人手，阶段二的人手瓶颈主要是它（W-16 的根因之一）。
-//   · 前沿目标（阶段二、三；阶段四起不管）：连续落后的季度数到了第一次前沿预警（streakQ ≥ POLICY_FRONTIER_STREAK_Q）时，季度快照的差距
-//     不低于 −(SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)，份额封顶 POLICY_GROK_TRAIN_FLOOR_MAX。差距回到线以内、下一次
+//   · 前沿目标（阶段二起，含阶段四至六——M5 I5b 延过去）：连续落后的季度数到了第一次前沿预警（streakQ ≥ POLICY_FRONTIER_STREAK_Q）时，
+//     季度快照的差距不低于 −(SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)，份额封顶 POLICY_GROK_TRAIN_FLOOR_MAX。差距回到线以内、下一次
 //     快照计数清零后下限就松开，分配回到边际价值的分法。前沿预警本身回答“知道了”（理由见 answerFor）。
+//     I5b：阶段四里深空算力还没起来（小行星带的芯片在门槛之后才造），地面与在轨算力大半出租，快线上差距会停在 −3.0 到 −3.4 之间
+//     连续 20 个季度（P5 后的抽样种子 3、7、14 判成配角）；同一条规则延到阶段四至六就够（训练份额 0.1 → 约 0.5 就追回 0.7 个量级）。
+//
+// 【M5 I5b：默认策略不研究 neuralinkL4；四个策略变体的旋钮】
+// - 研究队列不排 neuralinkL4（设计 14.1：戴森 = 默认策略“不研究 neuralinkL4”）。共生结局是要玩家有意去走的真结局：默认策略不该在
+//   监督恰好够干净的世界线上白拿它（P5 后的抽样种子 1、8、16 就是这样走到共生的），戴森变体也就等于默认策略本身。
+// - PolicyKnobs（policyVariants.ts 的四个变体用；默认值让默认策略逐位不变）：Neuralink 优先、自动研究最高档、岗位交给 Grok 的上限、
+//   安全研究的起步份额、委托的容量余量、看不住占比的上限、深空委托的目标档。见 PolicyKnobs 各字段的注释。
 // - 人手卡着时 Terafab 模块不加急（buildout，阶段二起）：加急多花 60% 的钱、多要 60% 的人手，只快 25%；人手不够时所有项目一起按
 //   供给 / 需求拖慢，加急反而拖慢别的项目。
 // - 阶段二起的 Terafab 模块按人手缩规模（terafabModules）：立完以后在建项目要的人手不超过现有人手的 POLICY_P2_TERAFAB_LABOUR_MAX 倍
@@ -393,7 +401,7 @@ function answerFor(v: View, d: Decision): string {
       // 对齐临界（D5a，D5b 3.8）：全面收回。失控不可挽回，研究提速与人力成本的节省等风险回落以后选档规则会再拿回来。
       return pick('recallAll');
     case 'frontierWarning':
-      // 前沿预警（M5 I5c，调度方 W-10）：知道了。追前沿的事由 computeAlloc 的训练下限（grokTrainFloorShare）做——预警的同一个
+      // 前沿预警（M5 I5c，调度方 W-10；I5b 起阶段四至六也一样）：知道了。追前沿的事由 computeAlloc 的训练下限（grokTrainFloorShare）做——预警的同一个
       // 计数（streakQ ≥ POLICY_FRONTIER_STREAK_Q）当天就把算力挪给训练，先挪边际价值低的那份。'train' 会把出租份额一次清零，
       // 哪怕出租比服务值钱，而且同一次 computeAlloc 就按边际价值重新分掉；'research'（研究支出 ×2）同一次 researchSpend 就被
       // 重设回规则的水平。差距几乎全在算力上（玩家的软件效率不低于前沿），加研究也追不回来。
@@ -1329,8 +1337,8 @@ function computeAlloc(v: View, out: Action[]): void {
  * （都是界面上的公开读数）：
  *   能力目标（只在阶段二，封顶开局的训练份额 GROK_TRAIN_SHARE_START）：G 到 Optimus 能力系数的参考门槛（markets 校准里的公开常数，
  *     optimus.capabilityFactor 同一个数）+ POLICY_GROK_CAP_MARGIN_OOM——能力系数不到 100% 时 Optimus 的劳动打折，阶段二人手因此卡住；
- *   前沿目标（阶段二、三，连续落后到第一次前沿预警 streakQ ≥ POLICY_FRONTIER_STREAK_Q 起；封顶 POLICY_GROK_TRAIN_FLOOR_MAX）：
- *     季度快照的前沿 G − (SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)——离配角线留出余量。阶段四起归 I5a，这里不管。
+ *   前沿目标（阶段二起，连续落后到第一次前沿预警 streakQ ≥ POLICY_FRONTIER_STREAK_Q 起；封顶 POLICY_GROK_TRAIN_FLOOR_MAX）：
+ *     季度快照的前沿 G − (SIDEKICK_LEAD_OOM − POLICY_FRONTIER_MARGIN_OOM)——离配角线留出余量。M5 I5b 把它从阶段二、三延到阶段四至六（见文件头）。
  * G = G0 + log10(平滑训练算力 / 开局训练算力) + ln S_p / ln10（research.grokGFromInputs），所以让 G 到 G* 要的平滑训练算力是
  * 现在的平滑值 × 10^(G* − G)：这个乘积只看软件效率和目标，与平滑到哪儿无关，训练份额按它设下去不会因为 91 天的平滑来回过冲。
  * 换成份额：÷ (rest × 平均每瓦算力)（compute.summarizeCompute 的折算）。差距追回来、边际价值分出的训练已经够时，下限不再咬住，
@@ -1349,7 +1357,7 @@ function grokTrainFloorShare(s: GameState, rest: number): number {
   };
   let floor = 0;
   if (s.phase.current === 2) floor = shareFor(marketCalibration().refStructuredPhysG + POLICY_GROK_CAP_MARGIN_OOM, GROK_TRAIN_SHARE_START);
-  if (s.phase.current <= 3 && s.run.sidekick.streakQ >= POLICY_FRONTIER_STREAK_Q) {
+  if (s.run.sidekick.streakQ >= POLICY_FRONTIER_STREAK_Q) {
     const f = shareFor(s.markets.snapshot.G - (SIDEKICK_LEAD_OOM - POLICY_FRONTIER_MARGIN_OOM), POLICY_GROK_TRAIN_FLOOR_MAX);
     if (f > floor) floor = f;
   }
@@ -1464,15 +1472,24 @@ function maxResearchNodePhase(phase: number): number {
   return phase === LUNAR_PHASE ? phase : phase + 1;
 }
 
+/** Neuralink 的三个研究节点（data/tech.ts，按等级先后）：Neuralink 优先时排在研究队列最前（M5 I5b）。 */
+const NEURALINK_NODES: readonly string[] = ['neuralinkL2', 'neuralinkL3', 'neuralinkL4'];
+/** 人机共生结局的前提节点（meta.stepEndings 读 Neuralink 4 级）：默认策略不排它（M5 I5b，设计 14.1）。 */
+const SYMBIOSIS_NODE = 'neuralinkL4';
+
 function computeDesiredResearchQueue(v: View): string[] {
   const s = v.s, t = s.tech, phase = s.phase.current;
   const have = (id: string): boolean => t.done.includes(id) || t.preResearched.includes(id);
   const cand = new Map<string, TechNodeDef>();
   const maxPhase = maxResearchNodePhase(phase);
+  const nlFirst = KNOBS.neuralinkFirst;
   for (let grew = true; grew;) {
     grew = false;
     for (const n of TECH_NODES) {
-      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > maxPhase || have(n.id) || n.approach !== undefined) continue;
+      // Neuralink 优先时 Neuralink 节点照常预研下一阶段（阶段三也预研 neuralinkL3）；默认不排共生的前提 neuralinkL4（M5 I5b，见文件头）
+      const nl = nlFirst && NEURALINK_NODES.includes(n.id);
+      if (cand.has(n.id) || n.locked || n.carrier.kind !== 'research' || n.phase > (nl ? phase + 1 : maxPhase) || have(n.id) || n.approach !== undefined) continue;
+      if (n.id === SYMBIOSIS_NODE && !nlFirst) continue;
       if (n.prereqs.every((p) => have(p) || cand.has(p))) { cand.set(n.id, n); grew = true; }
     }
   }
@@ -1487,6 +1504,8 @@ function computeDesiredResearchQueue(v: View): string[] {
     for (const p of n.prereqs) { const pn = cand.get(p); if (pn) place(pn); }
     order.push(n.id);
   };
+  // Neuralink 优先（共生变体）：Neuralink 节点排在最前（前置跟着排在它前面）
+  if (nlFirst) for (const id of NEURALINK_NODES) { const n = cand.get(id); if (n) place(n); }
   // 做到一半的节点先做完再换（瓶颈来回切换时不让研究量散落在几个半成品上）；下一阶段的半成品排在当前阶段的节点之后
   const prog = researchInProgress(s);
   for (const next of [false, true]) {
@@ -1563,8 +1582,9 @@ function autoResearchPlan(v: View): AutoResearchPlan | null {
   const govBase = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
   const capBase = capacityWithGovernance(s, govBase);
   const govMax = v.cashTight && v.cashLow ? govBase : Math.max(govBase, POLICY_GOVERNANCE_MAX_REVENUE_SHARE * governedRevenuePerYear(s));
-  for (let a = MAX_AUTONOMY; a >= 1; a--) {
-    const need = (others + autoResearchSlots(s, a)) * (1 + POLICY_AUTORESEARCH_HEADROOM);
+  const top = Math.min(MAX_AUTONOMY, KNOBS.autoResearchMaxAutonomy);   // 旋钮（I5b）：默认 MAX_AUTONOMY
+  for (let a = top; a >= 1; a--) {
+    const need = (others + autoResearchSlots(s, a)) * (1 + KNOBS.capacityHeadroom);
     let gov = govBase;
     if (need > capBase) {
       const g = governanceBudgetForCapacity(s, need);
@@ -1572,7 +1592,9 @@ function autoResearchPlan(v: View): AutoResearchPlan | null {
       if (g > govBase) gov = g;
     }
     const lim = POLICY_AR_RISK_EQ_MAX * (a > cur ? 1 - POLICY_AR_RISK_EQ_RAISE_MARGIN : 1);
-    if (riskEquilibriumIf(s, a, o.jobsToGrok.share, capacityWithGovernance(s, gov)) > lim) continue;
+    const cap = capacityWithGovernance(s, gov);
+    if (riskEquilibriumIf(s, a, o.jobsToGrok.share, cap) > lim) continue;
+    if (KNOBS.exposureMax < Infinity && exposureShareIf(s, a, o.jobsToGrok.share, cap) > KNOBS.exposureMax) continue;
     return { autonomy: a as Autonomy, governanceUsdPerYear: gov };
   }
   return { autonomy: 0, governanceUsdPerYear: govBase };
@@ -1638,14 +1660,17 @@ function jobsToGrokPlan(v: View, plan: AutoResearchPlan | null): number {
   const base = oversightUsage(s) - jobsToGrokSlots(s) - domainSlots(s, 'autoResearch') + ar;
   const gov = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR, plan !== null ? plan.governanceUsdPerYear : 0);
   const cap = capacityWithGovernance(s, gov);
-  const fits = (sh: number): boolean => (base + jobsToGrokSlots(s, sh)) * (1 + POLICY_AUTORESEARCH_HEADROOM) <= cap;
+  const fits = (sh: number): boolean => (base + jobsToGrokSlots(s, sh)) * (1 + KNOBS.capacityHeadroom) <= cap;
   const arTier = plan !== null ? plan.autonomy : o.delegations.autoResearch.autonomy;
   const riskOk = (sh: number): boolean =>
     riskEquilibriumIf(s, arTier, sh, cap) <= POLICY_AR_RISK_EQ_MAX * (1 - POLICY_AR_RISK_EQ_RAISE_MARGIN);
+  // 旋钮（I5b）：份额上限 KNOBS.jobsToGrokMax（默认 1）与看不住占比上限 KNOBS.exposureMax（默认不看）；默认值下与原规则逐位相同
+  const limOk = (sh: number): boolean => sh <= KNOBS.jobsToGrokMax + 1e-9
+    && (KNOBS.exposureMax === Infinity || exposureShareIf(s, arTier, sh, cap) <= KNOBS.exposureMax);
   let want = cur;
   const up = Math.min(1, cur + POLICY_JOBS_TO_GROK_STEP);
-  if (up > cur && o.risk < ALIGNMENT_INCIDENT_RISK && jobsToGrokAllowed(s) && fits(up) && riskOk(up)) want = up;
-  while (want > 0 && !fits(want)) want = Math.max(0, want - POLICY_JOBS_TO_GROK_STEP);
+  if (up > cur && o.risk < ALIGNMENT_INCIDENT_RISK && jobsToGrokAllowed(s) && fits(up) && riskOk(up) && limOk(up)) want = up;
+  while (want > 0 && (!fits(want) || !limOk(want))) want = Math.max(0, want - POLICY_JOBS_TO_GROK_STEP);
   return want;
 }
 
@@ -1717,14 +1742,46 @@ function boringFunding(v: View, out: Action[]): void {
 const LATE_PHASE = 4;
 
 /**
- * 默认策略的旋钮（工具与测试用，I5b 策略变体的切入点）。默认值就是 balance 里的常数；sim 里没有代码改它。
- * 委托出去的深空作业由调度员调 DOMAIN_POLICIES，同样读这里，所以变体对“自己做”和“委托”两种情形都生效。
+ * 默认策略的旋钮（工具与测试用，I5b 策略变体的切入点）。默认值就是 balance 里的常数，默认策略逐位不变；sim 里没有代码改它。
+ * 委托出去的域由调度员调 DOMAIN_POLICIES，同样读这里（研究队列的 neuralinkFirst、深空作业的 beltSeedKg），所以要让变体对“自己做”
+ * 和“委托”两种情形都生效，整局要在 withPolicyKnobs 里跑（policyVariants.withVariant、tools/endings 这样做）。
+ * 下面除 beltSeedKg、neuralinkFirst 外都只在玩家自己的那几段（监督的预算与委托、岗位交给 Grok）里读，调度员碰不到。
  */
 export interface PolicyKnobs {
   /** 小行星带的种子规模，kg（默认 POLICY_BELT_SEED_KG；设计 9.3 第 4 条的种子规模敏感性改它）。 */
   beltSeedKg: number;
+  /**
+   * Neuralink 优先（共生变体，设计 14.1 / 补充 B 3.8）：neuralinkL2…L4 排在研究队列最前（阶段三也预研 neuralinkL3）。
+   * 默认 false：照默认策略的规则排，并且**不排 neuralinkL4**（设计 14.1：戴森 = 默认策略“不研究 neuralinkL4”）。
+   */
+  neuralinkFirst: boolean;
+  /** 自动研究委托的最高档（默认 MAX_AUTONOMY；共生变体 1）。 */
+  autoResearchMaxAutonomy: number;
+  /** 岗位交给 Grok 的最高份额（默认 1；共生变体 0 = 不交）。现有份额高于它时一档档降下来。 */
+  jobsToGrokMax: number;
+  /** 安全研究占受管营收的起步份额（默认 POLICY_SAFETY_REVENUE_SHARE；每出一次事 ×POLICY_SAFETY_RAISE_ON_INCIDENT，到 POLICY_SAFETY_REVENUE_SHARE_MAX 为止）。 */
+  safetyRevenueShare: number;
+  /** 委托选档时的容量余量：占用 × (1 + 它) 放得进容量才算放得下（默认 POLICY_AUTORESEARCH_HEADROOM；设计 14.1 的共生“委托 ≤ 容量 × 0.8”）。 */
+  capacityHeadroom: number;
+  /**
+   * 选档时看不住占比（oversight.exposureShare 的口径，共生窗口读的就是它的 52 周均值）的上限：自动研究、岗位、深空的档只取放得下的
+   * （默认 Infinity = 不看，只看风险均衡值）。共生变体取共生线 SYMBIOSIS_UNSUP_SHARE_MAX × POLICY_SYMBIOSIS_EXPOSURE_MARGIN（稳态预算）。
+   * 深空没有一档放得下时仍取 1 档（同风险规则的退路）。
+   */
+  exposureMax: number;
+  /** 深空作业委托的目标档（默认 POLICY_DEEPSPACE_AUTONOMY）。 */
+  deepSpaceAutonomy: number;
 }
-const KNOBS: PolicyKnobs = { beltSeedKg: POLICY_BELT_SEED_KG };
+const KNOBS: PolicyKnobs = {
+  beltSeedKg: POLICY_BELT_SEED_KG,
+  neuralinkFirst: false,
+  autoResearchMaxAutonomy: MAX_AUTONOMY,
+  jobsToGrokMax: 1,
+  safetyRevenueShare: POLICY_SAFETY_REVENUE_SHARE,
+  capacityHeadroom: POLICY_AUTORESEARCH_HEADROOM,
+  exposureMax: Infinity,
+  deepSpaceAutonomy: POLICY_DEEPSPACE_AUTONOMY,
+};
 
 /** 在旋钮临时取 k 的情况下跑 f（跑完还原，抛错也还原）。 */
 export function withPolicyKnobs<T>(k: Readonly<Partial<PolicyKnobs>>, f: () => T): T {
@@ -1993,13 +2050,21 @@ function openRiskWeight(s: GameState): number {
  * 由 oversight.exposureShareIf（自动研究 0 档，深空照现状）换掉深空那一项：Δ = 权重 × (miss(新档) − 现在的看不住份额) ÷ 分母（新档放得进容量，覆盖率为 1）。
  */
 function riskEqDeepSpaceIf(s: GameState, a: number, cap: number): number {
+  const x = exposureDeepSpaceIf(s, a, cap);
+  return ALIGN_RISK_GAIN * x * riskCapabilityFactor(s.oversight.capabilityOOM) * techEffect(s, 'alignmentRiskRate');
+}
+
+/**
+ * riskEqDeepSpaceIf 里的看不住占比（夹在 [0, 1]）：深空按 a 档、自动研究按 0 档、容量 cap 格。I5b 的 exposureMax 旋钮也读它，那时
+ * ignoreStall = true：事故停工期间深空不算看不住，但停工几天就完，这时升上去的档会锁进下一轮，所以按没停工估。
+ */
+function exposureDeepSpaceIf(s: GameState, a: number, cap: number, ignoreStall = false): number {
   const base = exposureShareIf(s, 0, s.oversight.jobsToGrok.share, cap);
   const locked = deepSpaceLockedAutonomy(s);
   const eff = a > locked ? a : locked;
-  const uNew = domainStalled(s, 'deepSpace') ? 0 : missProbability(alignmentGapOOM(s), eff, 'deepSpace');
+  const uNew = !ignoreStall && domainStalled(s, 'deepSpace') ? 0 : missProbability(alignmentGapOOM(s), eff, 'deepSpace');
   const share = base + (ALIGN_DOMAIN_WEIGHT.deepSpace * (uNew - domainExposure(s, 'deepSpace'))) / openRiskWeight(s);
-  const x = share > 0 ? (share < 1 ? share : 1) : 0;
-  return ALIGN_RISK_GAIN * x * riskCapabilityFactor(s.oversight.capabilityOOM) * techEffect(s, 'alignmentRiskRate');
+  return share > 0 ? (share < 1 ? share : 1) : 0;
 }
 
 /** 风险照现在的均衡值走、不到 POLICY_RISK_PROJECTION_WEEKS 周就到事故线（设计补充 3.6 的投影；阶段 ≥ 4 才看）。 */
@@ -2010,9 +2075,10 @@ function riskProjected(s: GameState): boolean {
 }
 
 /**
- * 深空作业的委托（阶段 ≥ 4，玩家的设置；同 autoResearchPlan 的写法）：目标档 POLICY_DEEPSPACE_AUTONOMY，从它往下找第一个
- * “占用 × (1 + POLICY_AUTORESEARCH_HEADROOM) 放得进（必要时补治理预算，上限同自动研究）且风险均衡值（riskEqDeepSpaceIf）不超过
- * POLICY_AR_RISK_EQ_MAX（升档再乘 1 − POLICY_AR_RISK_EQ_RAISE_MARGIN）”的档；都不行取 1 档（0 档一轮慢 3 倍）。
+ * 深空作业的委托（阶段 ≥ 4，玩家的设置；同 autoResearchPlan 的写法）：目标档 POLICY_DEEPSPACE_AUTONOMY（旋钮 deepSpaceAutonomy），从它往下找第一个
+ * “占用 × (1 + POLICY_AUTORESEARCH_HEADROOM（旋钮 capacityHeadroom）) 放得进（必要时补治理预算，上限同自动研究）且风险均衡值（riskEqDeepSpaceIf）不超过
+ * POLICY_AR_RISK_EQ_MAX（升档再乘 1 − POLICY_AR_RISK_EQ_RAISE_MARGIN）”的档；都不行取 1 档（0 档一轮慢 3 倍）。旋钮 exposureMax 有限时
+ * 这一档的看不住占比（exposureDeepSpaceIf）还要不超过它（I5b，共生变体）。
  * 风险投影报警（riskProjected）、安全研究已加满、自动研究已经是 0 档时再降一档（设计补充 3.6：先加安全，再降档）。
  */
 function deepSpacePlan(v: View): AutoResearchPlan | null {
@@ -2023,12 +2089,12 @@ function deepSpacePlan(v: View): AutoResearchPlan | null {
   const govBase = Math.max(o.governanceUsdPerYear, POLICY_GOVERNANCE_USD_PER_YEAR);
   const capBase = capacityWithGovernance(s, govBase);
   const govMax = v.cashTight && v.cashLow ? govBase : Math.max(govBase, POLICY_GOVERNANCE_MAX_REVENUE_SHARE * governedRevenuePerYear(s));
-  let top = POLICY_DEEPSPACE_AUTONOMY;
+  let top = KNOBS.deepSpaceAutonomy;   // 旋钮（I5b）：默认 POLICY_DEEPSPACE_AUTONOMY
   if (riskProjected(s) && safetyShareFor(s) >= POLICY_SAFETY_REVENUE_SHARE_MAX && o.delegations.autoResearch.autonomy === 0) {
     top = Math.max(1, Math.min(top, cur - 1));
   }
   for (let a = top; a >= 1; a--) {
-    const need = (others + domainSlotsAt(s, 'deepSpace', a)) * (1 + POLICY_AUTORESEARCH_HEADROOM);
+    const need = (others + domainSlotsAt(s, 'deepSpace', a)) * (1 + KNOBS.capacityHeadroom);
     let gov = govBase;
     if (need > capBase) {
       const g = governanceBudgetForCapacity(s, need);
@@ -2036,7 +2102,9 @@ function deepSpacePlan(v: View): AutoResearchPlan | null {
       if (g > govBase) gov = g;
     }
     const lim = POLICY_AR_RISK_EQ_MAX * (a > cur ? 1 - POLICY_AR_RISK_EQ_RAISE_MARGIN : 1);
-    if (riskEqDeepSpaceIf(s, a, capacityWithGovernance(s, gov)) > lim) continue;
+    const cap = capacityWithGovernance(s, gov);
+    if (riskEqDeepSpaceIf(s, a, cap) > lim) continue;
+    if (KNOBS.exposureMax < Infinity && exposureDeepSpaceIf(s, a, cap, true) > KNOBS.exposureMax) continue;
     return { autonomy: a as Autonomy, governanceUsdPerYear: gov };
   }
   return { autonomy: 1, governanceUsdPerYear: govBase };
@@ -2049,7 +2117,8 @@ function deepSpacePlan(v: View): AutoResearchPlan | null {
 function safetyShareFor(s: Readonly<GameState>): number {
   const o = s.oversight;
   const raises = o.incidents + (riskProjected(s as GameState) ? 1 : 0);
-  return Math.min(POLICY_SAFETY_REVENUE_SHARE_MAX, POLICY_SAFETY_REVENUE_SHARE * Math.pow(POLICY_SAFETY_RAISE_ON_INCIDENT, raises));
+  // 起步份额是旋钮（I5b；默认 POLICY_SAFETY_REVENUE_SHARE，共生变体 1%）
+  return Math.min(POLICY_SAFETY_REVENUE_SHARE_MAX, KNOBS.safetyRevenueShare * Math.pow(POLICY_SAFETY_RAISE_ON_INCIDENT, raises));
 }
 
 /**
@@ -2058,7 +2127,7 @@ function safetyShareFor(s: Readonly<GameState>): number {
  *   (全检 ÷ 现在的验证档 − 1)。哪个少选哪个（警戒线 15% 时清除约 0.27 轮、隔离复检约 0.36 轮）。
  * - 'swarmCollision'：还能提档、风险投影不报警时提高协调档；否则接受（默认）。暂停投放停 60 天，比碰撞损失贵。
  * - 'layerPlan'：快（1 层，芯片上限温度）。均衡、冷的第 2 层要等第 1 层长到目标才分得到物质，终局只看第 1 层，多一层只多要物质。
- * - 'frontierWarning'（阶段 ≥ 4）：把出租的算力收回来训练（深空算力起来以后训练跟得上前沿）。
+ * - 'frontierWarning' 不走这里：answerFor 在所有阶段都答“知道了”，追前沿由训练下限做（M5 I5b 删掉了这里走不到的“收回训练”分支）。
  * - 'vitaminOrder'（按 80% 上沿）、'spaceTreaty'（签）、'mercuryOutcry'（让步）、'matterSource'（快方案碰不到）：默认选项。
  */
 function answerM5(v: View, d: Decision): string | null {
@@ -2075,8 +2144,6 @@ function answerM5(v: View, d: Decision): string | null {
       return has('raise') && !riskProjected(s) ? 'raise' : null;
     case 'layerPlan':
       return has('fast') ? 'fast' : null;
-    case 'frontierWarning':
-      return s.phase.current >= LATE_PHASE && has('train') ? 'train' : null;
     default:
       return null;
   }

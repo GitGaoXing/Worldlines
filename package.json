@@ -14,7 +14,9 @@
     "check:signals": "tsx tools/check-signals.ts",
     "check:leak": "tsx tools/check-leak.ts",
     "backtest": "tsx tools/backtest.ts",
-    "simulate": "tsx tools/simulate.ts"
+    "simulate": "tsx tools/simulate.ts",
+    "endings": "tsx tools/endings.ts",
+    "playtime": "tsx tools/playtime.ts"
   },
   "dependencies": {
     "preact": "^11.3.0"

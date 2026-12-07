@@ -1830,8 +1830,17 @@ export const ALIGN_JOBS_AUTONOMY = 2;
 export const ALIGN_DOMAIN_WEIGHT = {
   autoResearch: 2, launchOps: 1, production: 1, computeAlloc: 1, buildout: 1, jobs: 1, deepSpace: 3,
 } as const;
-/** 深空的看不住下限（光延迟），按自主档 0–3。 */
-export const DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY: readonly number[] = [0, 0.05, 0.25, 0.6];
+/**
+ * 深空的看不住下限（光延迟），按自主档 0–3。QB-10 的主杠杆，I5 定标（M5 I5b）：2 档 0.25 → 0.45（1、3 档不变）。
+ * 理由：0.25 时深空 2 档单项只占看不住占比 3 × 0.25 / 10 = 7.5%，谨慎的共生玩法阶段四、五照样用 2 档，共生只比戴森慢 0–3%
+ * （参考种子 1、2 实测，阶段六进门降到 1 档就够）。0.45 时 2 档单项 13.5%，超过共生变体的稳态预算（共生线的一半，
+ * POLICY_SYMBIOSIS_EXPOSURE_MARGIN），共生阶段四至六得用 1 档（每轮 ×1.6、协调 0.3）；戴森的 2 档 r* = 2.5 × 0.135 = 0.34，
+ * 仍在默认策略的升档线 POLICY_AR_RISK_EQ_MAX × (1 − POLICY_AR_RISK_EQ_RAISE_MARGIN) = 0.405 以内，档不变。上沿：2 档单项
+ * 不能超过 0.162（升档线 ÷ 2.5），即这一格 ≤ 0.54，否则戴森也退到 1 档。“常规自主”隔着 5–30 光分钟：人看到时多半已经执行完。
+ * 局限：13.5% 仍在共生线 20% 以内，会算的玩家阶段四、五用 2 档、进阶段六降到 1 档，定标后仍只比戴森慢 0–4%（参考种子 1、2 实测）。
+ * 事故线与共生线是同一个 20%，这一格拉不开两者的稳态；10–25% 是谨慎变体的代价，不是共生的最低代价。
+ */
+export const DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY: readonly number[] = [0, 0.05, 0.45, 0.6];
 /** r* = 它 × 看不住占比 × 能力系数（事故线 0.5 ⇔ 看不住 20%）。 */
 export const ALIGN_RISK_GAIN = 2.5;
 /** 风险向均衡值松弛的速率 δ，1/周（τ = 25 周）。 */
@@ -2170,3 +2179,33 @@ export const SIGNAL_FPW_LOG_SD = 0.02;
 
 /** 从这个阶段起，董事会与发布决策按 *_INTERVAL_MINUTES_LATE 排（阶段一至三不变，逐位相同）。 */
 export const LATE_DECISION_PHASE = 4;
+
+// ---- M5-I：策略变体、结局与用时工具（policyVariants.ts、tools/endings.ts、tools/playtime.ts；包 I5b）----
+// 设计 14.1、14.2、10.2；设计补充 B 3.8；拍板 Q-9、QB-10。
+
+/**
+ * 玩家用时模型（设计 14.2，拍板 Q-9）：每个阻塞决策的思考时间，现实分钟；第二局起每个决策之后按 ×1 看多久再切到
+ * ×SPEED_MULTIPLIER_META，现实分钟。**M5 设计时定，预先登记，不许为了过验收调**（tools/playtime.ts 读；验收② R ∈ [0.4, 0.6]）。
+ * 第三个常数 SPEED_MULTIPLIER_META（64）在文件开头的倍速一节，同样是预先登记的、不许为了过验收调。
+ */
+export const PLAYTIME_THINK_MIN = 0.25;
+export const PLAYTIME_OBSERVE_MIN = 0.5;
+
+// 共生变体（policyVariants.symbiosisPolicy = 默认策略 + 这几个旋钮；设计补充 B 3.8 的 cautious 与设计 14.1 的“委托 ≤ 容量 × 0.8”两边都做）。
+// “合理的谨慎玩家”的做法，设定值，不是世界的参数。
+/** 自动研究委托的最高档（B 3.8：≤ 1 档）。 */
+export const POLICY_SYMBIOSIS_AR_MAX_AUTONOMY = 1;
+/** 安全研究占受管营收的起步份额（B 3.8：1–4%；每出一次事 ×POLICY_SAFETY_RAISE_ON_INCIDENT，到 POLICY_SAFETY_REVENUE_SHARE_MAX 为止）。 */
+export const POLICY_SYMBIOSIS_SAFETY_REVENUE_SHARE = 0.01;
+/** 委托的容量余量：占用 × (1 + 它) ≤ 容量，即占用 ≤ 容量 × 0.8（设计 14.1：“委托始终 ≤ 容量 × 0.8”）。 */
+export const POLICY_SYMBIOSIS_CAPACITY_HEADROOM = 0.25;
+/** 深空作业委托的目标档（B 3.8：深空 ≤ 2 档）。 */
+export const POLICY_SYMBIOSIS_DEEPSPACE_AUTONOMY = 2;
+/**
+ * 选档（自动研究、岗位、深空）时看不住占比的稳态预算 = 共生线 SYMBIOSIS_UNSUP_SHARE_MAX × 它（自行决定：一半）。
+ * 理由：共生窗口看的是任何连续 52 周的均值，选档只看当天的估计；阶段六算力层上线时能力两周内跳 4–5 个量级（参考种子 1 实测
+ * c 12 → 17），对齐追上之前深空 1 档单项就有 3 × 0.6 / 10 = 18%，一轮锁定的档又降不下来——谨慎的玩家平时只用一半的线。
+ * 事故线 0.5 ⇔ 看不住 20%，与共生线是同一个数：稳态下戴森能用的档共生也能用，共生的代价只能来自这份更保守的预算（QB-10 的定标见
+ * DEEPSPACE_LIGHT_DELAY_MISS_BY_AUTONOMY）。
+ */
+export const POLICY_SYMBIOSIS_EXPOSURE_MARGIN = 0.5;

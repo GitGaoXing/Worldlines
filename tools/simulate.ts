@@ -15,7 +15,9 @@
 //   --yearly    打印这个种子的逐年摘要（默认第一个种子）。
 //   --check     节奏闸门（设计 10.2）：每天检查不变量（慢；出错直接抛出）；参考世界线上每个跑完的阶段、每个种子都要落在
 //               PACING_TARGET_MINUTES[阶段] × (1 ± PACING_TOLERANCE) 以内（没走完也算不合格），否则退出码 1。
-//               抽样世界线只报告用时 / 目标中点在 0.6–1.6 倍之间的比例（目标 80%），不进退出码（与 backtest 的“退出码只看观测检验”同精神）。
+//               抽样世界线只报告用时 / 目标中点在 0.6–1.6 倍之间的比例（目标 80%），不进退出码（与 backtest 的“退出码只看观测检验”同精神）；
+//               只有跑到结局（--to-phase 7）时的总用时判据进退出码（M5 I5b；设计 15.3：开局到结局落在 156–416 分钟的种子 ≥ 80%，
+//               没到结局的算不合格）。
 // 输出：每个种子一行（各阶段用时 = 游戏日与该阶段基础流速下的现实分钟、决策密度、各阶段的瓶颈占时），每个阶段一段汇总
 //       （中位数、落在目标与 ±25% 内的比例、0.6–1.6 倍的比例、决策密度、瓶颈占时、门槛各项达成的时点、“卡住”诊断），以及一个种子的逐年摘要。
 //       跑到阶段四时（--to-phase 4）另打印那个种子阶段三入口、中段、出口的关键量（设计第 11 节的量级记录；M4-I-b）。
@@ -680,6 +682,13 @@ function main(): void {
         return `${phaseName(p)} ${ok}/${runs.length}（${pct(ok / runs.length)}，目标 80%）`;
       });
       console.log(`\n节奏读数（抽样世界线，不进退出码）：用时 / 目标中点在 0.6–1.6 倍之间 —— ${parts.join('；')}；不变量全程成立`);
+      // 总用时判据（设计 15.3；M5 I5b）：跑到结局时进退出码
+      if (toPhase > MAX_PHASE) {
+        const g = totalMinutesInBand(runs);
+        const verdict = g.ok ? '通过' : '不通过';
+        console.log(`总用时判据（抽样世界线，进退出码）：${verdict}——开局到结局落在 ${TOTAL_MINUTES_LO}–${TOTAL_MINUTES_HI} 分钟的 ${g.inBand}/${g.n}（${pct(g.share)}），要 ≥ ${pct(TOTAL_MINUTES_MIN_SHARE)}`);
+        if (!g.ok) process.exitCode = 1;
+      }
     }
   }
 
@@ -745,8 +754,21 @@ function printMagnitudes(r: PhasesRun): void {
 // ============================================================================
 
 /** 抽样线总用时（阶段一至六）的判据区间，分钟（设计 15.3：0.6–1.6 × 260）。 */
-const TOTAL_MINUTES_LO = 156;
-const TOTAL_MINUTES_HI = 416;
+export const TOTAL_MINUTES_LO = 156;
+export const TOTAL_MINUTES_HI = 416;
+/** 抽样线总用时落在区间里的种子要占的份额（设计 15.3；M5 I5b 起进 --to-phase 7 --check 的退出码）。 */
+export const TOTAL_MINUTES_MIN_SHARE = 0.8;
+
+/**
+ * 总用时判据（设计 15.3；M5 I5b）：到了结局、而且开局到结局的总用时落在 TOTAL_MINUTES_LO–TOTAL_MINUTES_HI 分钟的种子数，
+ * 分母是全部种子（到年限还没结局的算不合格）。
+ */
+export function totalMinutesInBand(runs: readonly PhasesRun[]): { inBand: number; n: number; share: number; ok: boolean } {
+  const inBand = runs.filter((r) => r.final.run.ending !== null).map(playedMinutes).filter((t) => t >= TOTAL_MINUTES_LO && t <= TOTAL_MINUTES_HI).length;
+  const n = runs.length;
+  const share = n > 0 ? inBand / n : 0;
+  return { inBand, n, share, ok: n > 0 && share >= TOTAL_MINUTES_MIN_SHARE };
+}
 
 /** 阶段 p 的入口快照（进入那天的第一张），没有为 null。 */
 function lateEntry(r: PhasesRun, p: number): LateSnap | null {
@@ -762,7 +784,7 @@ function lateExit(r: PhasesRun, p: number): LateSnap | null {
 }
 
 /** 开局到停下（结局或年限）已经玩的现实分钟：走完的阶段取 PhaseRun.minutes，最后没走完的阶段按已经走的日子折算（阶段四起按 paceScale 积分）。 */
-function playedMinutes(r: PhasesRun): number {
+export function playedMinutes(r: PhasesRun): number {
   let t = 0;
   for (const ph of r.phases) {
     if (ph.minutes !== null) t += ph.minutes;
@@ -828,7 +850,7 @@ function printLate(runs: readonly PhasesRun[], toPhase: number): void {
     const inBand = totals.filter((t) => t >= TOTAL_MINUTES_LO && t <= TOTAL_MINUTES_HI).length;
     const stats = totals.length > 0 ? `中位 ${quantile(totals, 0.5).toFixed(0)}，P90 ${quantile(totals, 0.9).toFixed(0)}，最短 ${Math.min(...totals).toFixed(0)}，最长 ${Math.max(...totals).toFixed(0)}` : '—';
     const cappedText = capped.length > 0 ? `；没到结局的 ${capped.length} 个到年限时已玩 ${capped.map((t) => t.toFixed(0)).join('、')} 分钟（不算进区间）` : '';
-    console.log(`  总用时（开局到结局，任何结局，分钟）：到结局 ${ended.length}/${runs.length}；${stats}；落在 ${TOTAL_MINUTES_LO}–${TOTAL_MINUTES_HI} 分钟：${inBand}/${runs.length}（${pct(inBand / runs.length)}，设计 15.3 的抽样线判据 ≥ 80%，只报告）${cappedText}`);
+    console.log(`  总用时（开局到结局，任何结局，分钟）：到结局 ${ended.length}/${runs.length}；${stats}；落在 ${TOTAL_MINUTES_LO}–${TOTAL_MINUTES_HI} 分钟：${inBand}/${runs.length}（${pct(inBand / runs.length)}，设计 15.3 的抽样线判据 ≥ ${pct(TOTAL_MINUTES_MIN_SHARE)}；抽样线 --check 时进退出码）${cappedText}`);
   }
 }
 
