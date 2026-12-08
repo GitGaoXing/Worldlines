@@ -94,9 +94,10 @@ describe('开局收入与 M2 一致', () => {
 
   // M4-M：开局快照里的 aHat 是“开局读数（已按世界线走了一周）的进展 × 部署冲击因子”，种子不同冲击也不同，所以上限的差从 < 2% 放到 < 5%。
   it('开局与世界线无关：可卖份额、服务收入逐位相同，上限只差一周的部署（带部署冲击，< 5%）', () => {
-    const lines = [started(1), started(1, 'sampled'), started(2, 'sampled')].map(computeAndMarkets);
+    // v1.4：抽样线换成种子 10、9（G_AGI 约 3.0 与 8.1）；v1.3.1 时用种子 1、2（约 1.4 与 9.1），v1.4 下它们只差 0.2
+    const lines = [started(1), started(10, 'sampled'), started(9, 'sampled')].map(computeAndMarkets);
     const gAgi = lines.map((s) => s.world.params.G_AGI);
-    expect(Math.max(...gAgi) - Math.min(...gAgi)).toBeGreaterThan(5);   // 种子 1、2 的 G_AGI 约 1.4 与 9.1
+    expect(Math.max(...gAgi) - Math.min(...gAgi)).toBeGreaterThan(5);
     const [a] = lines;
     for (const b of lines) {
       expect(b.markets.cats.map((m) => m.playerShare)).toEqual(a.markets.cats.map((m) => m.playerShare));

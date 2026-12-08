@@ -16,10 +16,11 @@
 //   - 每来一组观测：所有粒子推进到这一周、算这组观测的似然；若这组观测让有效样本量跌破 SIGNAL_PANEL_ESS_FRACTION × 粒子数，
 //     就分几步把它加进来（自适应回火，β 从 0 到 1）。每一步的增量权重都按“当前”粒子的似然算（重采样、移动之后粒子换了，
 //     M4 包 S 修正：此前只在回火开始前取一次，后面各步用的是旧下标那条粒子的似然）。每步之后系统重采样，再做几轮移动：
-//     · 不用推进世界层的精确移动（freeSweep）：撞墙开关与 H_AR 沿“G_AR 不变”的脊移动（世界线逐位不变，接受率只含先验与雅可比）；
+//     · 不用推进世界层的精确移动（freeSweep）：撞墙开关与研究自动化斜率 v 沿“G_AR 不变”的脊移动（世界线逐位不变，接受率只含先验；
+//       v1.4 起这条脊上的雅可比是 1，见 freeSweep）；
 //       寒冬、监管减速在这条粒子上还没起作用时，它们的开关与子参数按“与已走过的轨迹相容”的条件先验重抽（似然不变，Gibbs）。
-//     · MH 移动：提议 = 以粒子云的均值、协方差为中心的正态，坐标是潜变量 z 把 H_AR 那一维换成 AR 门槛（yOf：撞墙与 H_AR、H0、κ
-//       的弯脊在这里是一根坐标轴）；ρ = 0 独立提议，ρ > 0 自回归提议，按 SIGNAL_PANEL_RHOS 轮流；
+//     · MH 移动：提议 = 以粒子云的均值、协方差为中心的正态，坐标是潜变量 z 把 v 那一维换成 AR 门槛（yOf：撞墙与 v、a_R0
+//       的弯脊在这里是一根坐标轴；v1.3.1 是 H_AR、H0、κ、撞墙）；ρ = 0 独立提议，ρ > 0 自回归提议，按 SIGNAL_PANEL_RHOS 轮流；
 //       目标 = 先验 × 已有各组观测的似然 × 这组的似然^β。对数似然每项 ≤ 0，所以提议的世界线一边推进、一边累加似然，
 //       一旦低于接受门槛就可以提前拒绝（精确，不改变结果，只省时间）。
 //   - 公开事件（M4 包 S）：日志里写明的寒冬开始与结束、监管减速开始、研发自动化 / AGI / 认知工作过半，在每组季度读数的那一周
@@ -71,7 +72,8 @@ import {
   SIGNAL_PANEL_STEP_MUL_MAX, SIGNAL_PANEL_STEP_SPREAD,
 } from '../data/balance';
 import {
-  G_THRESHOLD_FLOOR, GOV_TRIGGER_OOM, LN10, PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type PriorSpec, type WorldParams,
+  arThresholdRaw, G_THRESHOLD_FLOOR, GOV_TRIGGER_OOM, LN10, LOGIT_AR_SHARE, PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type PriorSpec,
+  type WorldParams,
 } from '../data/priors';
 import { isoGameDate } from '../sim/calendar';
 import {
@@ -99,9 +101,9 @@ import { effectiveSampleSize, weightedQuantiles } from './stats';
 // 面板显示什么
 // ============================================================================
 
-/** 面板显示的隐藏参数（连续）。 */
+/** 面板显示的隐藏参数（连续）。v1.4：H_AR 不再进任何计算，换成研究自动化斜率 v（AR 门槛 G_AR 由 v、a_R0、撞墙定）。 */
 export const PANEL_PARAMS: readonly ParamKey[] = [
-  'H0', 'kappa', 'H_AR', 'gS0', 'aR0', 'aL', 'nu', 'dAGI', 'gK0', 'psiMax', 'b0', 'gB', 'tauDep', 'gRob', 'prod0',
+  'H0', 'kappa', 'v', 'gS0', 'aR0', 'aL', 'nu', 'dAGI', 'gK0', 'psiMax', 'b0', 'gB', 'tauDep', 'gRob', 'prod0',
 ];
 /**
  * 情景开关（显示起作用的概率）：stall 是撞墙倍数（不等于 1 即撞墙），winter、gov 是伯努利开关；寒冬只在研发自动化之前生效、
@@ -405,7 +407,8 @@ export function paramsFromLatent(z: ArrayLike<number>, off = 0): WorldParams {
   }
   uLen = n; uPos = 0;
   // v1.3：从派生子流抽的先验（σ_R）也从重放发生器取，表里全部先验按表的顺序消耗 U_BUF（σ_R 和别的对数正态一样占一维潜变量）。
-  const p = sampleParams(REPLAY_RNG, {}, PRIORS, REPLAY_RNG);
+  // v1.4：'priorAR' 子流的 v、λ_AL 同样从重放发生器取（各占一维潜变量；λ_AL 只用于观测，面板的似然不读它）。
+  const p = sampleParams(REPLAY_RNG, {}, PRIORS, REPLAY_RNG, REPLAY_RNG);
   if (uPos !== uLen) throw new Error('paramsFromLatent：随机数的消耗与先验表不一致');
   return p;
 }
@@ -1089,24 +1092,27 @@ const CHOL_MIN_PIVOT = 1e-12;
 // ---- 不用推进世界层的精确移动（freeSweep）
 
 const STALL = priorOf('stall', 'switchUniform');
-const H_AR_PRIOR = priorOf('H_AR', 'lognormal');
+const V_PRIOR = priorOf('v', 'lognormal');
 const WINTER = priorOf('winter', 'bernoulli');
 const WINTER_START = priorOf('winterStart', 'uniform');
 const GOV = priorOf('gov', 'bernoulli');
-const J_STALL = latentAt('stall'), J_H_AR = latentAt('H_AR');
+const J_STALL = latentAt('stall'), J_V = latentAt('v');
 const J_WINTER = latentAt('winter'), J_WINTER_START = latentAt('winterStart'), J_WINTER_LEN = latentAt('winterLen');
 const J_GOV = latentAt('gov'), J_GOV_LEN = latentAt('govLen');
-/** H_AR 对数正态的对数标准差（与 rng.logn 同一口径）。 */
-const SD_LN_H_AR = Math.log(H_AR_PRIOR.p95 / H_AR_PRIOR.p5) / (2 * Z95);
-const LN_MEDIAN_H_AR = Math.log(H_AR_PRIOR.median);
+/** v 对数正态的对数标准差（与 rng.logn 同一口径）：z_v = (ln v − ln 中位)/σ_v。 */
+const SD_LN_V = Math.log(V_PRIOR.p95 / V_PRIOR.p5) / (2 * Z95);
+const LN_MEDIAN_V = Math.log(V_PRIOR.median);
 /** 撞墙脊移动里“翻转开关”与“沿脊走撞墙倍数”各占一半。 */
 const STALL_FLIP_PROB = 0.5;
 
 /**
  * 对每个粒子做一遍不用推进世界层的精确移动（世界线到当前这一周逐位不变，所以各组似然不变）：
- * 1. 撞墙：G_AR = max(下限, log10(H_AR/H0)/κ) × stall 是这两维在世界层里唯一的出口。翻转开关（新开关值按先验在另一侧重抽，
- *    倍数那一维不动），或沿脊随机游走倍数；同时确定性地改 H_AR 让 G_AR 不变。接受率 = 先验之比 × 雅可比 s/s'
- *    （翻转时再乘另一侧的先验概率之比），似然之比恰为 1。G_AR 落在下限上时这条脊不存在，不动。没撞墙时倍数那一维不起作用，按先验重抽。
+ * 1. 撞墙（v1.4 重推）：G_AR = max(下限, ℓ) × stall，ℓ = (L − logit a_R0)/v，L = logit 0.997。撞墙与 v 在世界层里只经 G_AR 出去
+ *    （a_R(G) 也只经 G_AR）。翻转开关（新开关值按先验在另一侧重抽，倍数那一维不动），或沿脊随机游走倍数 s → s'；同时确定性地改 v，
+ *    让 ℓ·s 不变：ℓ' = ℓ·s/s'，v' = (L − logit a_R0)/ℓ' = v·s'/s，即 z_v' = z_v + (ln s' − ln s)/σ_v（a_R0 不动）。
+ *    这一步在 z_v 上是平移，而平移量只依赖撞墙那两维，所以整个映射（撞墙两维 + z_v）的雅可比行列式是 1（下三角、对角线全 1）；
+ *    接受率 = 潜变量的先验之比（翻转时再乘另一侧的先验概率之比），似然之比恰为 1。v1.3.1 用 H_AR 时 ℓ 与 ln H_AR 成线性关系，
+ *    雅可比是 s/s'；换成 v 后这一项没有了。ℓ ≤ 下限（封底）或 ℓ' ≤ 下限时这条脊不存在，不动。没撞墙时倍数那一维不起作用，按先验重抽。
  * 2. 寒冬：这条粒子的寒冬还没开始过时，(开关, 开始, 时长) 只要满足“已走过的每一步都不在寒冬里”（关着，或开始时刻晚于
  *    t_lim = min(最后一步的起点, 研发自动化)）就给出同一条轨迹，按这个条件下的先验重抽（Gibbs，总被接受）。
  * 3. 监管减速：还没触发时，(开关, 时长) 只要开关关着、或 G 还没到 G_AR − GOV_TRIGGER_OOM 就给出同一条轨迹，同样重抽。
@@ -1118,8 +1124,8 @@ function freeSweep(st: SmcState): void {
     const pt = pop[i], p = pt.p;
     const z = Float64Array.from(pt.z);
     let changed = false, stallMoved = false;
-    // 1. 撞墙脊
-    const ell = Math.log10(p.H_AR / p.H0) / p.kappa;
+    // 1. 撞墙脊（v1.4：ℓ = (L − logit a_R0)/v）
+    const ell = arThresholdRaw(p);
     const uType = rng.next(), uA = rng.next(), xi = gauss(rng), logU = Math.log(rng.next());
     const onOld = p.stall !== STALL.off;
     if (!onOld && uType >= STALL_FLIP_PROB) {
@@ -1149,10 +1155,10 @@ function freeSweep(st: SmcState): void {
       }
       const ellNew = (ell * sOld) / sNew;
       if (ok && ellNew > G_THRESHOLD_FLOOR) {
-        const zH = (Math.log(p.H0) + p.kappa * ellNew * Math.LN10 - LN_MEDIAN_H_AR) / SD_LN_H_AR;
-        logA += -0.5 * (zH * zH - z[J_H_AR] * z[J_H_AR]) + Math.log(sOld / sNew);
-        if (Math.abs(zH) < Z_LIMIT && logU < logA) {
-          z[J_STALL] = z1; z[J_STALL + 1] = z2; z[J_H_AR] = zH;
+        const zV = z[J_V] + (Math.log(sNew) - Math.log(sOld)) / SD_LN_V;   // v' = v·s'/s；雅可比 1，不加对数项
+        logA += -0.5 * (zV * zV - z[J_V] * z[J_V]);
+        if (Math.abs(zV) < Z_LIMIT && logU < logA) {
+          z[J_STALL] = z1; z[J_STALL + 1] = z2; z[J_V] = zV;
           changed = true; stallMoved = true;
           stats.freeAccepted++;
         }
@@ -1206,32 +1212,36 @@ function freeSweep(st: SmcState): void {
   }
 }
 
-// ---- MH 的坐标 y：与潜变量 z 相同，只是 H_AR 那一维换成不封底的 AR 门槛 y_H = log10(H_AR/H0)/κ × stall
-//      （门槛下限之上就是 G_AR）。读数（研发提速）和公开事件（研发自动化）约束的是 G_AR，在 z 里它是 H_AR、H0、κ、撞墙
-//      四维上的一条弯脊，在 y 里是一个坐标轴，按粒子云拟合的高斯提议走得开。y ↔ z 一一对应（κ > 0、stall > 0），
-//      y 下的目标密度要乘雅可比 |∂z_H/∂y_H| = κ·ln10 / (σ_lnH_AR·stall)。
+// ---- MH 的坐标 y（v1.4 重推）：与潜变量 z 相同，只是 v 那一维换成不封底的 AR 门槛 y_A = (L − logit a_R0)/v × stall
+//      （L = logit 0.997；门槛下限之上就是 G_AR）。读数（研发提速）和公开事件（研发自动化）约束的是 G_AR，在 z 里它是 v、a_R0、
+//      撞墙几维上的一条弯脊，在 y 里是一个坐标轴，按粒子云拟合的高斯提议走得开。y ↔ z 一一对应（d = L − logit a_R0 > 0、stall > 0、
+//      y_A > 0）：v = d·stall/y_A，z_v = (ln v − ln 中位)/σ_v = (ln(d·stall) − ln y_A − ln 中位)/σ_v。z_v 只依赖 y_A 和别的维（a_R0、撞墙
+//      在 y 里与 z 相同），所以雅可比行列式是 |∂z_v/∂y_A| = 1/(σ_v·y_A)，y 下的目标密度要乘它（对数省略常数 −ln σ_v：−ln y_A）。
+//      y_A ≤ 0 的提议不可用。
 
 /** 粒子在 y 坐标里的位置。 */
 function yOf(pt: Particle): Float64Array {
   const y = Float64Array.from(pt.z);
-  y[J_H_AR] = (Math.log10(pt.p.H_AR / pt.p.H0) / pt.p.kappa) * pt.p.stall;
+  y[J_V] = arThresholdRaw(pt.p) * pt.p.stall;
   return y;
 }
 
-/** 雅可比的对数（省略常数 ln(ln10/σ)）：ln κ − ln stall。 */
+/** 雅可比的对数（省略常数 −ln σ_v）：−ln y_A，y_A = (L − logit a_R0)/v × stall。 */
 function logJacY(p: WorldParams): number {
-  return Math.log(p.kappa) - Math.log(p.stall);
+  return -Math.log(arThresholdRaw(p) * p.stall);
 }
 
-/** y → z（就地改 y 的 H_AR 那一维），返回雅可比的对数；z_H 超出 ±Z_LIMIT 时返回 NaN（不可用的提议）。 */
+/** y → z（就地改 y 的 v 那一维），返回雅可比的对数；y_A ≤ 0 或 z_v 超出 ±Z_LIMIT 时返回 NaN（不可用的提议）。 */
 function zFromY(y: Float64Array): number {
-  const yH = y[J_H_AR];
-  y[J_H_AR] = 0;
-  const q = paramsFromLatent(y);                 // H0、κ、stall 与 z_H 无关
-  const zH = (Math.log(q.H0) + q.kappa * (yH / q.stall) * Math.LN10 - LN_MEDIAN_H_AR) / SD_LN_H_AR;
-  if (!(Math.abs(zH) < Z_LIMIT)) return NaN;
-  y[J_H_AR] = zH;
-  return logJacY(q);
+  const yA = y[J_V];
+  if (!(yA > 0)) return NaN;
+  y[J_V] = 0;
+  const q = paramsFromLatent(y);                 // a_R0、stall 与 z_v 无关
+  const d = LOGIT_AR_SHARE - Math.log(q.aR0 / (1 - q.aR0));
+  const zV = (Math.log((d * q.stall) / yA) - LN_MEDIAN_V) / SD_LN_V;
+  if (!(Math.abs(zV) < Z_LIMIT)) return NaN;
+  y[J_V] = zV;
+  return -Math.log(yA);
 }
 
 /**

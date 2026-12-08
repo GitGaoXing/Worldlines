@@ -1,16 +1,21 @@
 // check-forecast.ts — M0 验收：移植版在 N=5000、种子 20270101 下的报告与 prototype/forecast_v1.json 逐键比较。
-// 打印里程碑对照表；任何一处不同都以非零状态退出。用法：npm run check:forecast
+// 打印里程碑对照表；任何一处不同都以非零状态退出。用法：npm run check:forecast [-- --ar-threshold horizon --proto 文件]
+//   --ar-threshold horizon --proto 文件：v1.4 的旧式对照——AR 门槛用 v1.3.1 的式子，与给定的 v1.3.1 原型 JSON 逐键比较。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { FORECAST_MILESTONES, runForecast, toPrototypeJson, type ForecastJson } from '../src/forecast/montecarlo';
 
 const N = 5000, SEED = 20270101;
-const protoPath = fileURLToPath(new URL('../prototype/forecast_v1.json', import.meta.url));
+const args = process.argv.slice(2);
+const flag = (name: string): string | null => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? null); };
+const arThreshold = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
+const protoArg = flag('--proto');
+const protoPath = protoArg ?? fileURLToPath(new URL('../prototype/forecast_v1.json', import.meta.url));
 const proto = JSON.parse(readFileSync(protoPath, 'utf8')) as ForecastJson;
 
 const t0 = performance.now();
-const port = JSON.parse(JSON.stringify(toPrototypeJson(runForecast({ n: N, seed: SEED })))) as ForecastJson;
+const port = JSON.parse(JSON.stringify(toPrototypeJson(runForecast({ n: N, seed: SEED, arThreshold })))) as ForecastJson;
 const secs = (performance.now() - t0) / 1000;
 
 const diffs: string[] = [];
@@ -39,4 +44,4 @@ if (diffs.length) {
   for (const d of diffs) console.log('  ' + d);
   process.exit(1);
 }
-console.log('\n与 prototype/forecast_v1.json 逐键比较：0 处不同。');
+console.log(`\n与 ${protoArg ?? 'prototype/forecast_v1.json'} 逐键比较（AR 门槛 ${arThreshold}）：0 处不同。`);

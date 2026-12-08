@@ -603,8 +603,13 @@ export const SPOT_WINTER_FACTOR = 0.6;
  * 约占全球 AI 用电（35 GW）的一成；这里取玩家最多能在不压价的情况下拿到其中三成。
  */
 export const SPOT_MARKET_SHARE_OF_WORLD_AI_POWER = 0.03;
-/** Grok 服务的需求上限：起点时是起点服务收入的这个倍数（开局服务算力不够用）。游戏性设定。 */
-export const SERVE_DEMAND_HEADROOM_START = 1.5;
+/**
+ * Grok 服务的需求上限：起点时是起点服务收入的这个倍数（开局服务算力不够用）。游戏性设定。
+ * 原 1.5（M2）。世界模型 v1.4 后参考线 G_AGI 3.86 → 5.72，c_j(G) 在 logit 上的斜率从约 1.5 降到约 1.0，开局落后 1.3 个量级时的触达比例
+ * 从世界的 13–17% 升到 26–35%；需求合计仍钉在 余量 × 起点服务收入，于是校准出的前沿价格比例 P 从 0.31 掉到 0.15（markets.test 的 0.2–0.4 之外）。
+ * 2.25 时 P ≈ 0.23。服务收入受算力限制（capacity 按起点每 FLOP 收入定，不含 P），所以它几乎不改游戏节奏（平衡包 v1.4）。
+ */
+export const SERVE_DEMAND_HEADROOM_START = 2.25;
 /** 续约（或涨价成功）后新合同的期限，天。游戏性设定。 */
 export const LEASE_RENEW_TERM_DAYS = 728;
 /**
@@ -683,11 +688,12 @@ export const POLICY_OVERHAUL_MAX_EXPERIENCE_FLIGHTS = 100;
 /**
  * 认知四类的“可卖份额”门槛：玩家在第 j 类的可卖份额 c_p（≈ c_j(G_p)，见 markets.ts）超过这个门槛的部分才算数
  * （触达比例 = (c_p − 门槛) / (c_j(G) − 门槛)；低于门槛时质量不够，客户不买）。
- * 校准为 0：c_p 本身已按落后量级在 logit 上衰减（开局落后 1.3 个量级时只有世界的 13–17%），再加一道门槛只多出一个没有数据支撑的悬崖。
+ * 校准为 0：c_p 本身已按落后量级在 logit 上衰减（开局落后 1.3 个量级时只有世界的 13–17%；世界模型 v1.4 后 26–35%），再加一道门槛只多出一个
+ * 没有数据支撑的悬崖。
  */
 export const MARKET_SALEABLE_FLOOR = 0;
-// 服务价格占被替代工资的比例 P 不写死：markets.ts 用起点数据校准（开局认知四类的需求合计 = SERVE_DEMAND_HEADROOM_START × 起点服务收入，
-// 沿用 M2 的需求余量），得 P ≈ 0.31（前沿价；玩家再按落后量级打折）。要调开局的需求余量，改 SERVE_DEMAND_HEADROOM_START。
+// 服务价格占被替代工资的比例 P 不写死：markets.ts 用起点数据校准（开局认知四类的需求合计 = SERVE_DEMAND_HEADROOM_START × 起点服务收入），
+// v1.3.1 时余量 1.5、P ≈ 0.31；世界模型 v1.4 后余量 2.25、P ≈ 0.23（前沿价；玩家再按落后量级打折）。要调开局的需求余量，改 SERVE_DEMAND_HEADROOM_START。
 /**
  * 市场列表在 UI 和日志里的顺序同 priors.CATS；体力两类的销售渠道（M4 起接产量，markets.ts 记账）。
  * M4-C 按调度方 R-5 改正：驾驶是结构化体力（Cybercab / Robotaxi 车队），人形机器人卖进非结构化体力（Optimus）。
@@ -768,7 +774,7 @@ export const SIGNAL_PANEL_MAX_TEMPER_STEPS = 50;
  * 早晚一点、不让粒子整团清零。它也是后验里“与日志不符”的粒子能占的分量的量级（约 ε × 事件数 × 2），所以要小。
  */
 export const SIGNAL_PANEL_EVENT_EPS = 0.001;
-/** 每轮 MH 之前做几遍不用推进世界层的精确移动（撞墙开关与 H_AR 沿 G_AR 不变的脊、还没起作用的寒冬与监管减速的条件重抽）。 */
+/** 每轮 MH 之前做几遍不用推进世界层的精确移动（撞墙开关与研究自动化斜率 v（v1.4 之前是 H_AR）沿 G_AR 不变的脊、还没起作用的寒冬与监管减速的条件重抽）。 */
 export const SIGNAL_PANEL_FREE_SWEEPS = 1;
 /** 撞墙倍数沿脊随机游走的步长（潜变量的标准差）。 */
 export const SIGNAL_PANEL_STALL_STEP = 0.5;
@@ -2164,8 +2170,11 @@ export const POLICY_BELT_CHIP_RAMP = 1;
  * 阶段六水星舰队的复制份额（产品全进计算层，边长边收）：计算层一建成就有算力给训练与研究（BRAIN_OPS_SHARE），舰队回收的材料够补齐
  * 第 1 层时整体回收。全复制、最后一次回收最快，但阶段六只剩 13–18 分钟（hotChips 把第 1 层的质量减到 400 K 时的 0.4 倍）；
  * 0.5 时参考线 21–26 分钟、0.3 时 29–32 分钟（设计 15.2 的目标 20–30 分钟）。节奏设定值。
+ * 世界模型 v1.4 后改 0.48（平衡包 v1.4）：0.5（与 0.49）时参考线种子 19 阶段六 18.6 分钟（6.2 年、10 轮），落在节奏闸门 18.75 之外；
+ * 阶段六的轮数是离散的，0.48 时它多一轮。参考线 20 个种子阶段六：0.5 时 18.6–29.0（中位 23.4），0.47–0.48 时 21.1–27.5（中位 24.4，
+ * v1.3.1 是 21.2–29.0、中位 24.1）；0.44–0.46 时种子 5 多一轮到 31.3（超出 31.25），0.42 时 21.0–31.1，0.40 时 33.3。
  */
-export const POLICY_BRAIN_GROW_SHARE = 0.5;
+export const POLICY_BRAIN_GROW_SHARE = 0.48;
 /** 阶段四至六的“纯等倍增”（bottleneck.deepSpaceBottleneck 的 'replication'）：这一轮的已知修正不超过它且没有停摆（设计 9.2 的值）。 */
 export const DEEPSPACE_PURE_WAIT_MULT = 1.05;
 

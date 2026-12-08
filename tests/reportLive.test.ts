@@ -18,9 +18,10 @@ describe('belief sliders', () => {
   });
 
   it('a renamed key drops out instead of breaking, and the ranking fills the gap', () => {
-    const renamed = PRIORS.map((p) => (p.key === 'H_AR' ? { ...p, key: 'H_AR_renamed' as typeof p.key } : p));
+    // v1.4：排第一的候选是研究自动化斜率 v（v1.3.1 是 H_AR）
+    const renamed = PRIORS.map((p) => (p.key === 'v' ? { ...p, key: 'v_renamed' as typeof p.key } : p));
     const s = chooseBeliefs(renamed, ['aX']);
-    expect(s.some((x) => x.key === 'H_AR')).toBe(false);
+    expect(s.some((x) => x.key === 'v')).toBe(false);
     expect(s.filter((x) => x.kind !== 'probability').length).toBe(5);
   });
 
@@ -35,7 +36,7 @@ describe('belief sliders', () => {
     for (let i = 0; i < a.length; i++) {
       for (const k of untouched) expect(b[i][k], `${k} line ${i}`).toBe(a[i][k]);
       // 对数正态改中位：同一个随机数，按同一倍数缩放
-      const ratio = (b[i][cont.key as 'H_AR'] as number) / (a[i][cont.key as 'H_AR'] as number);
+      const ratio = (b[i][cont.key as 'v'] as number) / (a[i][cont.key as 'v'] as number);
       expect(ratio).toBeCloseTo(cont.min / cont.defaultValue, 9);
     }
   });

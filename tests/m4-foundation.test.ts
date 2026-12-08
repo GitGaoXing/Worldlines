@@ -281,12 +281,17 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     const snap = ['markets.snapshot', 'markets.shock', 'markets.shockVar', 'rng.marketShock'];
     // 先验 v1.3：6 → 7 给旧世界线补 σ_R = 1（存档那一局是在 v1.2 下抽的，研究投入是柯布-道格拉斯），没存过档的一局是新抽的，另比
     const sigR = 'world.params.sigR';
+    // 世界模型 v1.4：6 → 7 再补 AR 门槛的斜率 v（由存档的 G_AR 反推）与 λ_AL（先验中位），没存过档的一局是新抽的，另比
+    const v14 = ['world.params.v', 'world.params.lamAL'];
     // M5 P5：6 → 7 补每瓦算力的流（派生种子；没存过档的一局抽过）、公开事件的登记周数（由存档的世界层状态还原）、外部输入时间线（从空串记起）、
     // 公开每瓦算力（W-22：置为存档当时的真值，没存过档的一局是读数的累计最大值），另比
     const p5 = ['rng.signalsFpw', 'events.publicWeeks', 'signals.exoPending', 'signals.fpwPublic'];
-    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && p !== sigR && p !== 'run' && !snap.includes(p) && !p5.includes(p))   // run：D5c 的 sidekick.lastSnapDay 随游戏天数维护，新开局的值不同
+    expect(addedDiff(v4.state, withoutDerivedStubs(m), withoutDerivedStubs(fresh)).filter((p) => p !== sp && p !== sigR && !v14.includes(p) && p !== 'run' && !snap.includes(p) && !p5.includes(p))   // run：D5c 的 sidekick.lastSnapDay 随游戏天数维护，新开局的值不同
     ).toEqual([]);
     expect(m.world.params.sigR).toBe(1);
+    expect(m.world.params.G_AR).toBe((v4.state as { world: { params: { G_AR: number } } }).world.params.G_AR);
+    expect(m.world.params.lamAL).toBe(1.5);
+    expect(Number.isFinite(m.world.params.v)).toBe(true);
     expect(m.rng.signalsFpw).toBe(deriveStreamSeed(42, 'signalsFpw'));
     expect(m.events.publicWeeks).toEqual(reconstructPublicWeeks(m));
     expect(m.signals.exoPending).toBe('');

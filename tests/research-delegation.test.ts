@@ -140,15 +140,18 @@ describe('effectiveResearchMultiplier：越过研发自动化以后', () => {
   });
 });
 
-describe('审查的复现：参考世界线、种子 7、推进 1092 天', () => {
+// v1.4：参考线研发自动化在 2033 年初公开（v1.3.1 是 2030 年初，审查时推进 1092 天正好越过）。改成按周推进到世界层越过研发自动化为止，
+// 复现的是同一个情形：世界层刚越过、玩家自己的 Grok 还没到。
+describe('审查的复现：参考世界线、种子 7、推进到世界层越过研发自动化（v1.3.1 下是第 1092 天）', () => {
   const base = (() => {
     const s = createInitialState(7, { worldLine: 'reference' });
     advance(s, 1092, { policy: defaultPolicy });
+    while (!pastResearchAutomation(s) && s.day < 12 * DAYS_PER_YEAR) advance(s, 7, { policy: defaultPolicy });
     return s;
   })();
   const keepDecisions: Policy = answerDefaultsPolicy;
 
-  it('第 1092 天：世界层已越过研发自动化，玩家自己的 Grok 还没到——限速 0.1 与 1 的 G、lnSp 逐位相同（这时本来就没有自动研究的提速可收）', () => {
+  it('世界层刚越过研发自动化，玩家自己的 Grok 还没到——限速 0.1 与 1 的 G、lnSp 逐位相同（这时本来就没有自动研究的提速可收）', () => {
     expect(base.world.state.ms.AR).toBeDefined();
     expect(pastResearchAutomation(base)).toBe(true);
     expect(researchAmplification(base)).toBeLessThan(AMDAHL_AT_AR);
@@ -170,7 +173,9 @@ describe('审查的复现：参考世界线、种子 7、推进 1092 天', () =>
     // 不再卡住玩家的倍数；G_AR 取公开参数，参考线上就是这条线的）
     s.grok.lnSp += (publicResearchParams().G_AR + 0.5 - s.grok.G) * LN10;
     s.grok.G = grokGFromInputs(s.grok, s.grok.trainFlopsSmooth);
-    expect(researchAmplification(s)).toBeGreaterThan(AMDAHL_AT_AR);
+    // v1.4：公开当天季度快照的前沿就是锚点（v1.3.1 那时锚点低于快照），玩家的倍数正好夹在 m_AR；快照往前走以后才越过，
+    // 下面推进 28 天的几局都要求越过
+    expect(researchAmplification(s)).toBeGreaterThanOrEqual(AMDAHL_AT_AR);
     const run = (autonomy: 0 | 3, th: number): GameState => {
       const t = cloneState(s);
       setAutoResearch(t, autonomy, th);

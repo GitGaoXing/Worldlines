@@ -29,6 +29,7 @@ import { createRng } from '../src/sim/rng';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
 import { recomputeTechEffects, techEffect } from '../src/sim/tech';
 import { advance, stepDayInPlace } from '../src/sim/tick';
+import { legacyLineOverride } from './helpers/earlyAr';
 
 const json = (x: unknown): string => JSON.stringify(x);
 const KEEP_PER_DAY = Math.exp(-ALIGN_RISK_RELAX_PER_WEEK / DAYS_PER_WEEK);
@@ -81,14 +82,15 @@ function decisionsOf(s: GameState, kind: string): number {
 }
 
 /**
- * 一局真实推进到研发自动化之后、c ≥ minC 的状态（抽样线种子 1，默认策略；c ≥ 2.5 约在第 500 天，≥ 3.5 约在第 650 天）。按门槛缓存，
+ * 一局真实推进到研发自动化之后、c ≥ minC 的状态（抽样线种子 1 的 v1.3.1 世界线，默认策略；c ≥ 2.5 约在第 500 天，≥ 3.5 约在第 650 天）。
+ * v1.4 下种子 1 自己的门槛是 4.02（2031 年才公开），所以钉回 v1.3.1 下的那条（真 G_AR 1.26，helpers/earlyAr 的 legacyLineOverride）。按门槛缓存，
  * 每次给克隆。返回前收回全部委托、岗位，风险清零，A 归 0（Δ = c）。
  */
 const realCache = new Map<number, GameState>();
 function realPastAR(minC = 2.5): GameState {
   let base = realCache.get(minC);
   if (base === undefined) {
-    const s = createInitialState(1, { worldLine: 'sampled' });
+    const s = createInitialState(1, { worldLine: 'sampled', paramsOverride: legacyLineOverride(1) });
     while (s.oversight.capabilityOOM < minC) {
       expect(s.day).toBeLessThan(8 * DAYS_PER_YEAR);   // 只是防死循环（先验 v1.3 下抽样线种子 1 到 c = 3.5 要四年多）
       expect(advance(s, 28, { policy: defaultPolicy }).stoppedBy).toBe('days');
@@ -112,7 +114,7 @@ describe('能力与对齐（D5b 3.2.2）', () => {
     const s = createInitialState(1, { worldLine: 'reference' });
     expect(capabilityLeadOOM(s)).toBe(0);
     while (!pastResearchAutomation(s)) {
-      expect(s.day).toBeLessThan(6 * DAYS_PER_YEAR);
+      expect(s.day).toBeLessThan(10 * DAYS_PER_YEAR);   // 只是防死循环（v1.4 参考线研发自动化 2033 年初才公开；v1.3.1 是 2030 年初）
       expect(advance(s, 28, { policy: defaultPolicy }).stoppedBy).toBe('days');
       if (pastResearchAutomation(s)) break;
       expect(s.oversight.capabilityOOM).toBe(0);
@@ -123,7 +125,7 @@ describe('能力与对齐（D5b 3.2.2）', () => {
     // 公开之后 m_full 还可能一时不过 333（玩家落后、或被季度快照的前沿夹住）：那时 c = 0；等它越过
     while (capabilityLeadOOM(s) === 0) {
       expect(researchAmplification(s)).toBeLessThanOrEqual(AMDAHL_AT_AR);
-      expect(s.day).toBeLessThan(8 * DAYS_PER_YEAR);
+      expect(s.day).toBeLessThan(12 * DAYS_PER_YEAR);   // 同上，只是防死循环
       advance(s, 28, { policy: defaultPolicy });
     }
     const c = capabilityLeadOOM(s);

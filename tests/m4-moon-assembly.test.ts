@@ -9,6 +9,7 @@ import {
   MAX_COHORTS, SAT_BUS_MASS_SHARE, SAT_BUS_MASS_SHARE_BY_CLASS, SAT_HEAVY_BUS_MASS_SHARE, SAT_HEAVY_MASS_KG, SHELL_DEFS, type ProjectTemplateId,
 } from '../src/data/balance';
 import { START } from '../src/data/start2027';
+import { TECH_NODES } from '../src/data/tech';
 import { applyAction } from '../src/sim/actions';
 import { stepChips } from '../src/sim/chips';
 import type { Decision } from '../src/sim/events';
@@ -21,6 +22,7 @@ import {
 import { radiatorCapacityW } from '../src/sim/physics';
 import { defaultPolicy } from '../src/sim/policy';
 import { cloneState, createInitialState, type GameState } from '../src/sim/state';
+import { recomputeTechEffects } from '../src/sim/tech';
 import { advance } from '../src/sim/tick';
 import { deserializeState, serializeState } from '../src/save/codec';
 import { kitPolicy } from './helpers/kitPolicy';
@@ -41,13 +43,30 @@ function startAndFinish(s: GameState, template: ProjectTemplateId, size: number)
 }
 
 /**
- * 默认策略玩到阶段二（不变量全开），再直接摆到阶段三：ROB 公开、月面 Optimus 10 万台、地球物资 1 万吨；立项并当天完工月面基地、
- * 3 亿 W 电源、三条月壤产线（按套件配比，合计 = 卫星产线满产一年要的月面物料）、一台投射器、掩体。之后由默认策略接着玩。
+ * 默认策略玩到阶段二（不变量全开），阶段二的科技树记成已完成，再直接摆到阶段三：ROB 公开、月面 Optimus 10 万台、地球物资 1 万吨；
+ * 立项并当天完工月面基地、3 亿 W 电源、三条月壤产线（按套件配比，合计 = 卫星产线满产一年要的月面物料）、一台投射器、掩体。
+ * 之后由默认策略接着玩。
  */
 function phase3Game(seed: number): GameState {
   const s = createInitialState(seed, { worldLine: 'reference' });
   const r = advance(s, 12 * DAYS_PER_YEAR, { policy: defaultPolicy, stopAtPhase: 2, ctx: { checkInvariants: true } });
   expect(r.stoppedBy).toBe('phase');
+  // 世界模型 v1.4（2026-12-08）：夹具要的是“阶段二的科技树已做完”的阶段三开局，与 v1.3.1 时一致——那时阶段二的普通节点在进阶段二
+  // 以前就预研完了（进阶段二当天全部生效）。v1.4 下研发自动化晚三年、阶段一的研究量变少，参考线种子 1 进阶段二（2031.28）时阶段二的
+  // 21 个节点只做完 2 个，默认策略要到 2033.1 才做完；照原样摆到阶段三，之后 450 天里研究完成（「轻量薄膜阵列」）改了卫星质量配比，
+  // 按旧配比配的月壤产线多出的物料到轨就丢，报废占 26.0%，超过下面的 25% 上限。
+  // 这里把阶段二的普通研究节点（默认策略会排的那些：研究承载、没锁定、不含向极限收敛的可重复节点）直接记成已完成，发射降本迭代记第 1 级
+  // （预研只做第一级，v1.3.1 进阶段二时也是 1 级）；做法同下面的质量投射器、月面掩体。不用“默认策略接着玩到这些节点做完”：那要在阶段二
+  // 多玩约 1.8 年，开局的日子、卫星规格（换成重型）、产线规模都与 v1.3.1 的夹具不同，偏离原意更远。记成已完成后报废占 24.4%
+  // （v1.3.1 为 24.5%）。前置都是阶段一的节点，进阶段二时已经做完（下面的断言兜住，不会顺带记上别的节点）。
+  for (const n of TECH_NODES) {
+    if (n.phase !== 2 || n.carrier.kind !== 'research' || n.locked || n.approach !== undefined || s.tech.done.includes(n.id)) continue;
+    expect(n.prereqs.every((p) => s.tech.done.includes(p)), n.id).toBe(true);
+    s.tech.done.push(n.id);
+    if (n.repeatable) s.tech.levels[n.id] = 1;
+    delete s.tech.progress[n.id];
+  }
+  recomputeTechEffects(s);
   s.phase.current = 3;
   s.phase.enteredDay[3] = s.day;
   s.events.announced.push('ms:ROB');

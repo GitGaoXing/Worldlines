@@ -310,7 +310,10 @@ describe('存档：等级进 tech.levels，旧档读进来等级为 0，不升�
 });
 
 describe('默认策略：研究队列永远不空，研究支出不再降到维持水平', () => {
-  it('参考线种子 1 跑到阶段四：每天队列不空、有能做的节点；支出从不等于维持水平；阶段一至三各有可重复节点升级', () => {
+  // 阶段一不要求可重复节点升级（世界模型 v1.4，用户 2026-12-08 定）：v1.4 下研发自动化晚三年（参考线 ms:AR 2030.0 → 2033.0），
+  // 自动化之前的研究倍数整体变小，阶段一的研究量刚够做完阶段一的普通树，默认策略（普通节点排在可重复节点前面）腾不出量升可重复节点。
+  // 研究没有空转（G8 原本防的是空转）：“每天队列不空、有能做的节点、支出从不等于维持水平”对所有阶段照旧；人类玩家也可以自己先排可重复节点。
+  it('参考线种子 1 跑到阶段四：每天队列不空、有能做的节点；支出从不等于维持水平；阶段二、三各有可重复节点升级（阶段一不要求，世界模型 v1.4）', () => {
     const s = createInitialState(1, { worldLine: 'reference' });
     const idle = GROK_RESEARCH_USD_PER_YEAR_START * POLICY_RESEARCH_IDLE_SHARE;
     let idleDays = 0, idleSpendDays = 0;
@@ -325,7 +328,7 @@ describe('默认策略：研究队列永远不空，研究支出不再降到维�
     expect(s.phase.current).toBe(4);
     expect(idleDays).toBe(0);
     expect(idleSpendDays).toBe(0);
-    expect(levelAtPhase[1]).toBeGreaterThan(0);
+    // 阶段二、三各自有升级（阶段末的等级合计比上一阶段末多）；阶段一的等级可以是 0（见上）
     expect(levelAtPhase[2]).toBeGreaterThan(levelAtPhase[1]);
     expect(levelAtPhase[3]).toBeGreaterThan(levelAtPhase[2]);
     // 阶段三末每个可重复节点离极限还有 > 10% 的差距

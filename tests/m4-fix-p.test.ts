@@ -16,6 +16,7 @@ import type { SignalFromWorker } from '../src/ui/game/signalWorkerCore';
 import {
   binomCdf, binomSf, judgeSignals, MIN_MILESTONE_SAMPLES, pooledCoverage, rankTest, RANK_TAIL_Q, type WorldRec,
 } from '../tools/check-signals';
+import { earlyArOverride } from './helpers/earlyAr';
 
 const QUARTERS = 8;
 const weekOfReading = (t: number): number => Math.round((t - T0) * STEPS_PER_YEAR);
@@ -44,7 +45,8 @@ describe('开关显示起作用的概率', () => {
   });
 
   // 研发自动化来得早、寒冬旗标开着但排在它之后、没有监管减速的世界线：旗标的后验与起作用的概率不同
-  const LATE: Partial<WorldParams> = { winter: true, winterStart: 2030.9, winterLen: 2, gov: false, stall: 1, H_AR: 600 };
+  // v1.4：H_AR 不再定门槛；earlyArOverride 给出与 v1.3.1 下 H_AR = 600 h 那条世界线逐位相同的 v 与 G_AR
+  const LATE: Partial<WorldParams> = earlyArOverride(7, { winter: true, winterStart: 2030.9, winterLen: 2, gov: false, stall: 1 });
   const P = createInitialState(7, { paramsOverride: LATE }).world.params;
   const { readings: READINGS } = syntheticReadings(P, 4242, QUARTERS);
   const EVENTS = publicEventsOfWorld(P, QUARTERS * 13);
@@ -141,7 +143,7 @@ describe('状态行：结果截至哪天、落后几个季度', () => {
 // ---------------------------------------------------------------------------
 
 describe('MH 提议步长的自适应', () => {
-  const OVERRIDE: Partial<WorldParams> = { winter: true, winterStart: 2027.55, winterLen: 2.5, gov: true, govLen: 1.5, stall: 1, H_AR: 600 };
+  const OVERRIDE: Partial<WorldParams> = earlyArOverride(7, { winter: true, winterStart: 2027.55, winterLen: 2.5, gov: true, govLen: 1.5, stall: 1 });
   const P = createInitialState(7, { paramsOverride: OVERRIDE }).world.params;
   const { readings: READINGS } = syntheticReadings(P, 4242, QUARTERS);
   const EVENTS = publicEventsOfWorld(P, QUARTERS * 13);

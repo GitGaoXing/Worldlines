@@ -20,12 +20,17 @@ import { modelSignalValues, publicEventsOfWorld, readingsToObservations, signalP
 import { frontierFlopsPerWattFromEff } from '../src/forecast/calibrate';
 import { deserializeState, serializeState } from '../src/save/codec';
 import { START } from '../src/data/start2027';
+import { legacyLineOverride } from './helpers/earlyAr';
 
 const H100 = START.engineering.chipEfficiencyH100.value;
 
-/** 默认策略玩一局（抽样世界线），记下每组读数那天的真值（与 stepSignals 同口径）。 */
+/**
+ * 默认策略玩一局（抽样世界线），记下每组读数那天的真值（与 stepSignals 同口径）。
+ * v1.4：世界线钉回 v1.3.1 下的那条（helpers/earlyAr 的 legacyLineOverride）。这些测试按种子挑了“几年里公开事件够多”的线
+ * （种子 7 四年里有寒冬、监管、AR、AGI……），v1.4 下同一种子的 AR 门槛变了，事件就不够了；测的是面板复现游戏的机制，与先验无关。
+ */
 function play(seed: number, days: number): { s: GameState; truths: { day: number; v: SignalValues }[] } {
-  const s = createInitialState(seed, { worldLine: 'sampled' });
+  const s = createInitialState(seed, { worldLine: 'sampled', paramsOverride: legacyLineOverride(seed) });
   const c0 = signalTruthNow(s);
   let prev = { t: c0.t, horizonHours: c0.horizonHours, robotProductionPerYear: c0.robotProductionPerYear };
   const truths: { day: number; v: SignalValues }[] = [];

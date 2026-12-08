@@ -153,14 +153,15 @@ export function groupTable(e: Ensemble, weights: ArrayLike<number> | null): Grou
   const P = e.params as unknown as Record<string, Float64Array | undefined>;
   const n = e.n;
   const groups: { label: string; pick: (i: number) => boolean }[] = [];
-  const hAR = P.H_AR;
-  if (hAR) {
-    const [q1, q2] = weightedQuantiles(hAR, weights, [1 / 3, 2 / 3]);
-    const sym = paramInfo('H_AR').symbol;
+  // v1.4：按研究自动化斜率 v 三分组（v1.3.1 按 H_AR）。v 高 → 份额涨得快 → 研发自动化早，所以从 v 最高的一组排起（研发自动化最早的在上）。
+  const v = P.v;
+  if (v) {
+    const [q1, q2] = weightedQuantiles(v, weights, [1 / 3, 2 / 3]);
+    const sym = paramInfo('v').symbol;
     groups.push(
-      { label: `${sym} 最低的三分之一`, pick: (i) => hAR[i] <= q1 },
-      { label: `${sym} 居中的三分之一`, pick: (i) => hAR[i] > q1 && hAR[i] <= q2 },
-      { label: `${sym} 最高的三分之一`, pick: (i) => hAR[i] > q2 },
+      { label: `${sym} 最高的三分之一`, pick: (i) => v[i] > q2 },
+      { label: `${sym} 居中的三分之一`, pick: (i) => v[i] > q1 && v[i] <= q2 },
+      { label: `${sym} 最低的三分之一`, pick: (i) => v[i] <= q1 },
     );
   }
   const stall = P.stall;

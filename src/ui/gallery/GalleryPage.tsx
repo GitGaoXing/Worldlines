@@ -26,7 +26,7 @@ const SWATCHES: [string, string][] = [
 
 export function GalleryPage() {
   const [sel, setSel] = useState<string | null>('AR');
-  const [hAR, setHAR] = useState(Math.log10(20000));
+  const [vAR, setVAR] = useState(0.95);
   const [tau, setTau] = useState(5);
   const [seg, setSeg] = useState<'AR' | 'COG50' | 'ASI'>('AR');
   const [tab, setTab] = useState<'a' | 'b' | 'c'>('a');
@@ -122,9 +122,9 @@ export function GalleryPage() {
 
       <Card title="Slider" level={2}>
         <div class="stack">
-          <Slider label="AI 研究自动化所需时间跨度" value={hAR} min={Math.log10(800)} max={Math.log10(500000)} step={0.05}
-            onInput={setHAR} format={(v) => `${formatHours(10 ** v)}（${formatPersonTime(10 ** v)}）`} endLabels={['更容易', '更难']}
-            hint="先验中位 20,000 h，九成区间 800–500,000 h" />
+          <Slider label="研究自动化斜率 v" value={vAR} min={0.55} max={1.5} step={0.01}
+            onInput={setVAR} format={(v) => `每量级 ${v.toFixed(2)}（logit）`} endLabels={['自动化更慢', '自动化更快']}
+            hint="先验中位 0.95，九成区间 0.58–1.47；越高，研发自动化来得越早" />
           <Slider label="部署时滞" value={tau} min={2} max={12} step={0.5} onInput={setTau} format={(v) => `${v} 年`} />
           <Slider label="已停用的滑杆" value={0.12} min={0} max={0.5} step={0.01} format={formatPct} disabled />
         </div>

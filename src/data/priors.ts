@@ -15,10 +15,13 @@ import { START } from './start2027';
  * v1.3：研究投入里人力与实验算力的替代弹性由固定 1 改成先验 σ_R（sigR），研究投入写成在 2027 年初归一的 CES（world.researchRateLn）。
  * v1.3.1：观测量“研究提速倍数”改成 CES 口径（world.researchSpeedup）；工业复制按能源封顶（上限 (P_EARTH_W + 太空功率) / E_WORLD0_W，
  * world.deriveWorld，StepOptions.noEnergyCap 关掉）；敏感度的参数清单加 σ_R（forecast/montecarlo.ts 的 SENSITIVITY_SETS）。
+ * v1.4：AR 门槛不再由时间跨度 H_AR 定，改成研究自动化份额的斜率 v（份额的 logit 每个量级有效算力涨多少）：
+ * G_AR = max(G_THRESHOLD_FLOOR, (logit 0.997 − logit a_R0)/v)·stall（arThresholdRaw）；v 与 Anthropic AL4+ 份额的口径映射 λ_AL
+ * 从派生子流 'priorAR' 抽（stream: 'ar'）。H_AR 照旧在主发生器里抽，只为随机流对齐。arMode = 'horizon' 退回 v1.3.1 的式子。
  * 版本进了推演报告的缓存键（ui/forecast/config.modelFingerprint）、信号面板侧缓存的版本（ui/meta/panelCache）和揭晓记录（ui/meta/runMeta），
- * 改版本即作废前两者；存档不带它。
+ * 改版本即作废前两者；存档不带它（v1.4 给旧存档补 v、λ_AL 的办法见 patchWorldParamsV14）。
  */
-export const MODEL_VERSION = 'v1.3.1';
+export const MODEL_VERSION = 'v1.4';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -85,13 +88,16 @@ export type EvidenceTier = 'A' | 'B' | 'C' | 'D';
 
 /** 抽样得到的参数（未含派生量）。 */
 export interface SampledParams {
-  H0: number; kappa: number; H_AR: number; stall: number; dAGI: number; dROB: number; dASI: number;
+  /** v1.4 起 H_AR 不进任何计算（只为随机流对齐照旧抽）；arMode = 'horizon'（v1.3.1 的旧式）时才用。 */
+  H0: number; kappa: number; H_AR: number; v: number; stall: number; dAGI: number; dROB: number; dASI: number;
   gS0: number; aL: number; aX: number; sigR: number; aR0: number; nu: number; Smax: number;
   gK0: number; gKinf: number; psiMax: number; gEff0: number; effMax: number; b0: number; gB: number;
   tauDep: number; Tind: number; Tfloor: number; gRob: number; prod0: number; sigma: number;
   Tsp: number;
   winter: boolean; winterStart: number; winterLen: number;
   gov: boolean; govLen: number;
+  /** v1.4：Anthropic AL4+ 份额读数的口径映射（两个 logit 斜率之比）。只用于观测加权，不进推演。 */
+  lamAL: number;
 }
 
 /** 由抽样参数算出的派生量。 */
@@ -124,9 +130,11 @@ interface PriorBase {
   tier: EvidenceTier | null;
   /**
    * 从哪条随机流抽（v1.3）。缺省：主发生器，按表的顺序消耗。'aux'：从派生子流抽（auxPriorRng：由抽这条世界线之前主发生器的状态派生，
-   * 不推进主发生器），所以加这样的先验不挪动其他参数的随机数流，其余参数与上一版逐条相同。v1.3 起新增的先验都用 'aux'。
+   * 不推进主发生器），所以加这样的先验不挪动其他参数的随机数流，其余参数与上一版逐条相同。v1.3 的 σ_R 用 'aux'。
+   * 'ar'（v1.4）：另一条派生子流 arPriorRng（名字 'priorAR'，同样取自抽这条世界线之前主发生器的状态），AR 门槛的斜率 v 第一个抽、
+   * AL4+ 口径映射 λ_AL 第二个抽（按表的顺序）。单开一条流，是为了让 v 与分析试算（AR.md 的 drawNew）逐位相同，且 'priorAux' 上的 σ_R 不动。
    */
-  stream?: 'aux';
+  stream?: 'aux' | 'ar';
 }
 
 /** H0 专用：中位 × 10^(s·z)，z<0 时 s = scaleLo，否则 scaleHi（测量误差上宽下窄）。消耗 1 个 gauss。 */
@@ -153,7 +161,17 @@ export const PRIORS: readonly PriorSpec[] = [
   // v1.1：上侧的对数标准差从 0.5 收到 0.4，90% 区间 23–273 h；上沿与 v1 的 265 h 基本不变（那是按趋势定的），中位和下沿随日期上移。
   { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.4, unit: 'h', label: '起点时间跨度', tier: 'B' },
   { key: 'kappa', kind: 'normal', mean: 0.75, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
-  { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度', tier: 'C' },
+  // v1.4 起不用，只为随机流对齐：照旧在主发生器里抽（位置、种类不变），不再参与任何计算（arMode = 'horizon' 的 v1.3.1 旧式除外）。
+  // 时间跨度只当速度计用（H = H0·10^(κG)，κ、H0 照旧）。
+  { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度（v1.4 起不用）', tier: 'C' },
+  // v1.4：AR 门槛改成研究自动化份额的斜率 v（份额的 logit 每个量级有效算力涨多少，logit/OOM）。AR 仍定义为份额 a_R 到 0.997：
+  // G_AR = max(G_THRESHOLD_FLOOR, (logit 0.997 − logit a_R0)/v)·stall（arThresholdRaw）；a_R(G) 的式子不变，所以未封底时 a_R 的 logit 斜率就是 v/stall。
+  // 先验（用户 2026-12-07 定，从 ChatGPT 之后起算）：对数正态，中位 0.95，90% 区间 0.58–1.47，证据等级 C。推导（prototype/ar_slope_prior.mjs 复现）：
+  // 从仓库历史里 ChatGPT 之后第一个时间跨度点 GPT-4（2023-03，3.5 分钟，history.ts）到 2027 年初（H0 先验），走过 ΔG = log10(H0/H_2023)/κ 个量级
+  // （中位约 4.1）；v = (logit a_R0 − logit a_R,2023)/ΔG，a_R0 照现行先验 U(0.5, 0.9)，a_R,2023 按对数均匀取 2%–10%（判断：2023 年 AI 能接手的
+  // 研究工作份额，没有测量）。敏感度：a_R,2023 取 1–3% 时 v 中位 1.2（0.79–1.74），取 10–20% 时 0.64（0.38–1.05）。不借用 2019 回测，
+  // 所以回测的“2027 年前没到 AR”是样本外检验。从派生子流 'priorAR' 第一个抽（stream: 'ar'），与分析试算逐位相同，其余参数与 v1.3.1 逐条配对。
+  { key: 'v', kind: 'lognormal', median: 0.95, p5: 0.58, p95: 1.47, unit: 'logit/OOM', label: '研究自动化斜率 v', tier: 'C', stream: 'ar' },
   { key: 'stall', kind: 'switchUniform', prob: 0.12, min: 1.5, max: 3, off: 1, unit: '×', label: '撞墙情景：AR 门槛倍数', tier: 'C' },
   { key: 'dAGI', kind: 'lognormal', median: 0.5, p5: 0.1, p95: 2, unit: 'OOM', label: 'AR 到 AGI 的差距', tier: 'C' },
   { key: 'dROB', kind: 'lognormal', median: 1.0, p5: 0.2, p95: 3, unit: 'OOM', label: 'AGI 到通用机器人的差距', tier: 'C' },
@@ -214,6 +232,11 @@ export const PRIORS: readonly PriorSpec[] = [
   { key: 'winterLen', kind: 'uniform', min: 2, max: 3, unit: '年', label: '寒冬时长', tier: 'C' },
   { key: 'gov', kind: 'bernoulli', prob: 0.15, unit: '开关', label: '临近 AR 时的监管减速', tier: 'C' },
   { key: 'govLen', kind: 'uniform', min: 1, max: 3, unit: '年', label: '监管减速时长', tier: 'C' },
+  // ---- 观测口径（v1.4；只用于观测加权，不进推演）
+  // Anthropic AL4+ 份额读数的口径映射 λ_AL：logit AL4(t) = logit 0.26 + λ_AL·s_A·(G(t) − G(2026.58))，s_A 是这条线 a_R 的 logit 斜率
+  // （forecast/calibrate.ts 的 al4ShareFromG）。λ_AL 是两个 logit 斜率之比：AL4 是按门槛计数的份额（AI 主导的任务占多少人时），斜率应不小于
+  // 劳动份额 a_R 的斜率，没有更多证据。对数正态，中位 1.5，90% 区间 0.75–3.0，证据等级 D。从 'priorAR' 子流在 v 之后抽（按表的顺序）。
+  { key: 'lamAL', kind: 'lognormal', median: 1.5, p5: 0.75, p95: 3.0, unit: '—', label: 'AL4+ 份额的口径映射 λ_AL（只用于观测）', tier: 'D', stream: 'ar' },
 ];
 
 /** 按先验抽一个值。 */
@@ -232,9 +255,24 @@ function drawPrior(rng: Rng, s: PriorSpec): number | boolean {
   }
 }
 
+/**
+ * AR 门槛的两种算法（v1.4）：
+ * - 'share'（默认，v1.4）：门槛写在研究自动化份额上，(logit 0.997 − logit a_R0)/v。
+ * - 'horizon'（v1.3.1 的旧式，只作对照）：log10(H_AR/H0)/κ。打开时推演输出与 v1.3.1 逐位相同。
+ */
+export type ArThresholdMode = 'share' | 'horizon';
+
+/**
+ * AR 门槛，未乘撞墙倍数、未封底（OOM）。'share'：(logit 0.997 − logit a_R0)/v（与分析试算 AR.md 的 gShare 同一写法）；
+ * 'horizon'：log10(H_AR/H0)/κ（v1.3.1）。G_AR = max(G_THRESHOLD_FLOOR, 它)·stall。
+ */
+export function arThresholdRaw(p: Pick<SampledParams, 'aR0' | 'v' | 'H_AR' | 'H0' | 'kappa'>, mode: ArThresholdMode = 'share'): number {
+  return mode === 'horizon' ? Math.log10(p.H_AR / p.H0) / p.kappa : (LOGIT_AR_SHARE - Math.log(p.aR0 / (1 - p.aR0))) / p.v;
+}
+
 /** 在参数上计算派生量（原地写入）。G_AR 只在 over 没给时重算，与原型相同。 */
-function deriveParams(p: WorldParams, over: Partial<WorldParams>): void {
-  if (over.G_AR === undefined) p.G_AR = Math.max(G_THRESHOLD_FLOOR, Math.log10(p.H_AR / p.H0) / p.kappa) * p.stall;
+function deriveParams(p: WorldParams, over: Partial<WorldParams>, mode: ArThresholdMode): void {
+  if (over.G_AR === undefined) p.G_AR = Math.max(G_THRESHOLD_FLOOR, arThresholdRaw(p, mode)) * p.stall;
   p.G_AGI = p.G_AR + p.dAGI;
   p.G_ROB = p.G_AGI + p.dROB;
   p.G_ASI = p.G_AGI + p.dASI;
@@ -245,6 +283,8 @@ function deriveParams(p: WorldParams, over: Partial<WorldParams>): void {
 
 /** v1.3：stream 为 'aux' 的先验所用子流的名字（deriveStreamSeed 的第二个参数；与原型 AUX_PRIOR_STREAM_ID 相同）。 */
 export const AUX_PRIOR_STREAM_ID = 'priorAux';
+/** v1.4：stream 为 'ar' 的先验（v、λ_AL）所用子流的名字（与原型 AR_PRIOR_STREAM_ID、分析试算 lib_ar.mjs 的 drawNew 相同）。 */
+export const AR_PRIOR_STREAM_ID = 'priorAR';
 
 /**
  * stream 为 'aux' 的先验所用的子流（v1.3）：种子 = deriveStreamSeed(rng 现在的状态, AUX_PRIOR_STREAM_ID)。只读 rng.state，不推进 rng，
@@ -254,31 +294,80 @@ export function auxPriorRng(rng: Rng): Rng {
   return createRng(deriveStreamSeed(rng.state, AUX_PRIOR_STREAM_ID));
 }
 
+/** stream 为 'ar' 的先验所用的子流（v1.4）：种子 = deriveStreamSeed(rng 现在的状态, AR_PRIOR_STREAM_ID)。同 auxPriorRng，只读不推进。 */
+export function arPriorRng(rng: Rng): Rng {
+  return createRng(deriveStreamSeed(rng.state, AR_PRIOR_STREAM_ID));
+}
+
 /**
  * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
  * 再计算派生量。`priors` 换一张先验表（“我的信念”、回测的 2019 先验）；表里各项的顺序和种类决定随机数的消耗，
  * 所以改动的表要保持与 PRIORS 相同的键和顺序。默认值下与原型逐位相同。
- * stream 为 'aux' 的先验（v1.3 的 σ_R）从 `aux` 抽：默认是进来时由 rng 的状态派生的子流（auxPriorRng），不推进 rng，其余参数与 v1.2
- * 逐条相同。信号面板按潜变量重放随机数时把同一个重放发生器同时传给 rng 和 aux，表里的全部先验就按表的顺序消耗它。
+ * stream 为 'aux' 的先验（v1.3 的 σ_R）从 `aux` 抽、为 'ar' 的（v1.4 的 v、λ_AL）从 `ar` 抽：默认都是进来时由 rng 的状态派生的子流
+ * （auxPriorRng、arPriorRng），不推进 rng，其余参数与上一版逐条相同。2019 回测换先验表时也一样：子流种子取 2019 抽样之前的状态，
+ * 所以 v 与 2027 起点同一个先验、同一个抽法。信号面板按潜变量重放随机数时把同一个重放发生器同时传给 rng、aux 和 ar，
+ * 表里的全部先验就按表的顺序消耗它。
+ * arMode（v1.4）：'horizon' 时 G_AR 用 v1.3.1 的旧式（只作对照），见 ArThresholdMode。
  */
-export function sampleParams(rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS, aux: Rng = auxPriorRng(rng)): WorldParams {
+export function sampleParams(
+  rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS, aux: Rng = auxPriorRng(rng), ar: Rng = arPriorRng(rng),
+  arMode: ArThresholdMode = 'share',
+): WorldParams {
   const raw: Record<string, number | boolean> = {};
   for (let i = 0; i < priors.length; i++) {
     const s = priors[i];
-    raw[s.key] = drawPrior(s.stream === 'aux' ? aux : rng, s);
+    raw[s.key] = drawPrior(s.stream === 'aux' ? aux : s.stream === 'ar' ? ar : rng, s);
   }
   Object.assign(raw, over);
   const p = raw as unknown as WorldParams;
-  deriveParams(p, over);
+  deriveParams(p, over, arMode);
   return p;
 }
 
-/** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。 */
+/** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。v1.4 加 v、λ_AL 的中位。 */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
-  H0: 60, kappa: 0.75, H_AR: 20000, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, v: 0.95, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
-  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false,
+  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false, lamAL: 1.5,
 };
+
+/**
+ * 存档兼容（v1.4）：v1.4 之前抽的世界线参数里没有 v、λ_AL。给它们补上，不动别的键（尤其不动存档里已有的 G_AR 等派生门槛，世界线不跳变）：
+ * - v：由存档里的 G_AR 反推，使 max(G_THRESHOLD_FLOOR, (logit 0.997 − logit a_R0)/v)·stall 重新等于 G_AR：
+ *   v = (logit 0.997 − logit a_R0)/(G_AR/stall)；G_AR/stall 落在下限上（封底）时取恰好封底的 v = (logit 0.997 − logit a_R0)/G_THRESHOLD_FLOOR
+ *   （任何更大的 v 也封底；取边界值让 v 尽量接近原来那条线的隐含斜率）。G_AR、a_R0 或 stall 不可用时退回先验中位。
+ * - λ_AL：先验中位（游戏不读它，只为不出 NaN）。
+ * 已有 v、λ_AL 的原样返回同一个对象；补了的返回新对象。
+ */
+export function patchWorldParamsV14<T extends Record<string, unknown>>(params: T): T {
+  const hasV = typeof params.v === 'number' && Number.isFinite(params.v);
+  const hasLam = typeof params.lamAL === 'number' && Number.isFinite(params.lamAL);
+  if (hasV && hasLam) return params;
+  const out: Record<string, unknown> = { ...params };
+  if (!hasV) out.v = vFromStoredThreshold(params.G_AR, params.aR0, params.stall);
+  if (!hasLam) out.lamAL = priorMedianOf('lamAL');
+  return out as T;
+}
+
+/** patchWorldParamsV14 的 v：由存档的 G_AR、a_R0、stall 反推（见上）。 */
+export function vFromStoredThreshold(gAR: unknown, aR0: unknown, stall: unknown): number {
+  const g = Number(gAR), a = Number(aR0), s = Number(stall);
+  if (!(Number.isFinite(g) && g > 0 && a > 0 && a < 1 && Number.isFinite(s) && s > 0)) return priorMedianOf('v');
+  const d = LOGIT_AR_SHARE - Math.log(a / (1 - a));
+  const raw = g / s;
+  // 封底时分母取略小于下限的值（相对 1e-12），保证重算的门槛严格低于下限、max 之后恰好是下限（d / (d / F) 不一定逐位等于 F）。
+  return d / (raw > G_THRESHOLD_FLOOR ? raw : G_THRESHOLD_FLOOR * (1 - FLOOR_PATCH_NUDGE));
+}
+
+/** vFromStoredThreshold 封底时的相对缩量（数值技巧，不是模型参数）。 */
+const FLOOR_PATCH_NUDGE = 1e-12;
+
+/** 对数正态先验的中位（只给存档补值用）。 */
+function priorMedianOf(key: 'v' | 'lamAL'): number {
+  const s = PRIORS.find((x) => x.key === key);
+  if (!s || s.kind !== 'lognormal') throw new Error(`priors: ${key} 不是对数正态先验`);
+  return s.median;
+}
 
 // ============================================================================
 // 六类工作（v1：工资份额按劳动统计重新校准，其余为 v0 设定值）
@@ -338,6 +427,11 @@ export const G_THRESHOLD_FLOOR = 0.3;
 // ---- 研发自动化
 /** 到 AR 时研究任务的自动化份额 a_R(G_AR)。1/(1−0.997) ≈ 333。 */
 export const AR_SHARE_AT_AR = 0.997;
+/**
+ * logit(AR_SHARE_AT_AR) = logit(0.997)（v1.4：AR 门槛 arThresholdRaw 的分子用它）。写法与 world.ts 的 LOGIT_A1 = logit(0.997)
+ * （Math.log(p/(1−p))）相同，逐位相等（priors.ts 不能引 world.ts，循环依赖）。
+ */
+export const LOGIT_AR_SHARE = Math.log(AR_SHARE_AT_AR / (1 - AR_SHARE_AT_AR));
 /** 越过 AR 后 Amdahl 放大倍数的起点（≈ 1/(1−0.997)）。 */
 export const AMDAHL_AT_AR = 333;
 /** 越过 AR 后 Amdahl 放大倍数每 OOM 的量级增长（瓶颈消失）。 */

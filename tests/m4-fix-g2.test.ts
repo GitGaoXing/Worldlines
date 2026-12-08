@@ -24,6 +24,8 @@ import {
 import { previewStartProject, selectLunarTab, selectProjects } from '../src/sim/selectors';
 import { createInitialState, type GameState } from '../src/sim/state';
 import { advance } from '../src/sim/tick';
+import type { WorldParams } from '../src/data/priors';
+import { legacyLineOverride } from './helpers/earlyAr';
 
 const F = LUNAR_PLANT_IMPORT_FREE_KG_PER_YEAR;
 const REF = LUNAR_PLANT_IMPORT_REF_KG_PER_YEAR;
@@ -62,8 +64,10 @@ function growingMoon(seed = 1): GameState {
 }
 
 /** 默认策略逐日推进，直到进入 untilPhase（每天推进前调 onDay）；停在决策或策略出错就抛错。 */
-function runDefault(seed: number, worldLine: 'reference' | 'sampled', untilPhase: number, onDay: (s: GameState) => void = () => {}): GameState {
-  const s = createInitialState(seed, { worldLine });
+function runDefault(
+  seed: number, worldLine: 'reference' | 'sampled', untilPhase: number, onDay: (s: GameState) => void = () => {}, paramsOverride?: Partial<WorldParams>,
+): GameState {
+  const s = createInitialState(seed, { worldLine, paramsOverride });
   while (s.phase.current < untilPhase && s.day < 40 * DAYS_PER_YEAR) {
     onDay(s);
     const r = advance(s, 1, { policy: defaultPolicy });
@@ -320,7 +324,8 @@ describe('阶段三：ROB 没来时说在等 ROB，不报上万天（R-37）', (
     expect(phaseWait(s)!.key).toBe('lunarGrowth');
   });
 
-  it('ROB 晚的整局（抽样线种子 2，进阶段三时 ROB 没公开）：阶段三每天的估计都不过一万天，在等 ROB 的那些天不给天数', { timeout: 120_000 }, () => {
+  // v1.4：种子 2 自己的门槛变成 3.99（ROB 早），钉回 v1.3.1 下的那条世界线（G_AR 8.8，ROB 晚）
+  it('ROB 晚的整局（抽样线种子 2 的 v1.3.1 世界线，进阶段三时 ROB 没公开）：阶段三每天的估计都不过一万天，在等 ROB 的那些天不给天数', { timeout: 120_000 }, () => {
     let maxEst = 0, robDays = 0, phase3Days = 0, autonomyAtEntry = -1;
     runDefault(2, 'sampled', 4, (s) => {
       if (s.phase.current !== 3) return;
@@ -333,7 +338,7 @@ describe('阶段三：ROB 没来时说在等 ROB，不报上万天（R-37）', (
         robDays++;
         expect(w.daysLeft).toBeNull();
       }
-    });
+    }, legacyLineOverride(2));
     expect(autonomyAtEntry).toBeLessThan(1);
     expect(robDays).toBeGreaterThan(DAYS_PER_YEAR);
     expect(maxEst).toBeLessThan(10_000);

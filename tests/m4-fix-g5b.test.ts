@@ -13,6 +13,7 @@ import {
 import { cloneState, createInitialState, SCHEMA_VERSION, type GameState } from '../src/sim/state';
 import { advance } from '../src/sim/tick';
 import { researchLaborMultiplier } from '../src/sim/world';
+import { legacyLineOverride } from './helpers/earlyAr';
 
 type J = Record<string, any>;
 const json = (x: unknown): string => JSON.stringify(x);
@@ -36,13 +37,17 @@ function roundTrip(s: GameState): GameState {
   return r.state;
 }
 
-/** 抽样世界线种子 1：研发自动化 2027 年 8 月前后就公开（真 G_AR 1.26），跑得快。 */
+/**
+ * 抽样世界线种子 1、钉回 v1.3.1 下的那条（AR 门槛按旧式，真 G_AR 1.26）：研发自动化 2027 年 8 月前后就公开，跑得快。
+ * v1.4 下种子 1 自己的门槛是 4.02（2031 年才公开），所以用 helpers/earlyAr 的 legacyLineOverride 钉回原来的世界线。
+ */
 const SEED = 1;
+const SEED_OVERRIDE = legacyLineOverride(SEED);
 
 describe('锚点：公开那天的季度快照前沿 G，以后不变', () => {
   for (const [line, seed] of [['sampled', SEED], ['reference', 3]] as const) {
     it(`${line === 'sampled' ? '抽样' : '参考'}世界线：公开当天记下，等于那天开头的快照 G；再跑一年不变（快照已经换过），研究倍数按它算`, () => {
-      const s = createInitialState(seed, { worldLine: line });
+      const s = createInitialState(seed, { worldLine: line, paramsOverride: line === 'sampled' ? SEED_OVERRIDE : undefined });
       const snap = runToAnnouncement(s);
       const day = s.day;
       expect(s.grok.arAnchorG).toBe(Math.max(G_THRESHOLD_FLOOR, snap));
@@ -60,7 +65,7 @@ describe('锚点：公开那天的季度快照前沿 G，以后不变', () => {
 
 describe('存档往返', () => {
   it('公开之前存、公开之后存：读回来接着跑，与不存档的一局逐位相同', () => {
-    const s = createInitialState(SEED, { worldLine: 'sampled' });
+    const s = createInitialState(SEED, { worldLine: 'sampled', paramsOverride: SEED_OVERRIDE });
     advance(s, 120, { policy: defaultPolicy });
     expect(announced(s)).toBe(false);
     const pre = roundTrip(s);
@@ -79,7 +84,7 @@ describe('存档往返', () => {
   });
 
   it('旧存档（研发自动化已经公开、没有 arAnchorG）：G_AR 按先验中位，以后也不补记', () => {
-    const s = createInitialState(SEED, { worldLine: 'sampled' });
+    const s = createInitialState(SEED, { worldLine: 'sampled', paramsOverride: SEED_OVERRIDE });
     runToAnnouncement(s);
     // 公开一年后再存：公开当天 G_p 还是负的，下限咬住，锚点版与中位版都等于公开之前那套；一年后 G_p > 0，锚点版更大，两者才分得开
     advance(s, 364, { policy: defaultPolicy });
@@ -132,11 +137,15 @@ function stepThroughAnnouncement(s: GameState, maxYear = 2040): DayEnd {
 }
 
 describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => {
-  // 抽样线：种子 3、14 锚点高于中位、公开前已越过中位（夹在 m_AR），只用锚点会掉到 ×0.30 / ×0.34；种子 1 公开极早（锚点 0.73 低于中位，
-  // 但 G_p 为负，只用锚点也会掉）；种子 6 公开那天 G_p 自己往下走了一点（训练算力平滑），原始读数比前一天低 0.2%，中位版同样低，
-  // 与公开无关（M5 I5c 起阶段二有训练下限，这一天 G_p 改成往上走，“G_p 没往下走就不低于前一天”那条对它也生效了）；种子 7 锚点低于中位、G_p 为正，下限不咬住（公开当天照常往上跳）。参考线锚点都低于中位，下限不咬住。
-  const cases = [['sampled', 1], ['sampled', 3], ['sampled', 6], ['sampled', 7], ['sampled', 14],
+  // v1.4（AR 门槛改由研究自动化斜率 v 定；公开的先验中位门槛 3.36 → 5.22）下各条线的情形（种子 1–30 逐条查过）：
+  // - 锚点高于中位、下限咬住（公开当天取公开之前那套的值，只用锚点会掉到 ×0.66 / ×0.94 / ×0.89）：抽样线种子 8、13，参考线种子 2。
+  //   v1.3.1 下的种子 3、14 还多一层“公开前 G_p 已越过中位、夹在 m_AR”（公开当天与前一天逐位相同）；v1.4 下中位门槛高，
+  //   种子 1–30 里公开那天 G_p 都没越过中位，这一支没有现成的线。
+  // - 锚点低于中位、G_p 为正，下限不咬住（公开当天照常往上跳，等于只用锚点）：抽样线种子 1、3、6、7、14，参考线种子 1、3。
+  // - 种子 6：v1.3.1 那时公开当天 G_p 自己往下走了一点（训练算力平滑），I5c 起改成往上走；v1.4 下照样往上走。
+  const cases = [['sampled', 1], ['sampled', 3], ['sampled', 6], ['sampled', 7], ['sampled', 8], ['sampled', 13], ['sampled', 14],
     ['reference', 1], ['reference', 2], ['reference', 3]] as const;
+  const FLOOR_BITES = new Set(['sampled 8', 'sampled 13', 'reference 2']);
   for (const [line, seed] of cases) {
     it(`${line === 'sampled' ? '抽样' : '参考'}世界线种子 ${seed}：逐日跑过公开那天，公开当天的 m_full 不低于前一天`, () => {
       const s = createInitialState(seed, { worldLine: line });
@@ -152,23 +161,26 @@ describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => 
       expect(today).toBeGreaterThanOrEqual(preRuleMFull(s));
       if (s.grok.G >= prev.G) expect(today).toBeGreaterThanOrEqual(prev.m);
       const a = s.grok.arAnchorG!, pub = publicResearchParams();
-      if (line === 'sampled' && (seed === 3 || seed === 14)) {
-        // 调度方点名的情形：锚点高于中位、G_p 已越过中位，公开前夹在 m_AR；现在照旧拿那个值，只用锚点会低得多
+      if (FLOOR_BITES.has(`${line} ${seed}`)) {
+        // 调度方点名的情形（v1.4 的线）：锚点高于中位，下限咬住——公开当天取公开之前那套的值，只用锚点会更低
         expect(a).toBeGreaterThan(pub.G_AR);
-        expect(s.grok.G).toBeGreaterThan(pub.G_AR);
-        expect(today).toBe(prev.m);
-        expect(anchorOnly(s, s.grok.G)).toBeLessThan(today / 2);
+        expect(today).toBe(preRuleMFull(s));
+        expect(anchorOnly(s, s.grok.G)).toBeLessThan(today);
+      } else {
+        // 锚点低于中位：下限不咬住，公开当天就是只用锚点的值
+        expect(a).toBeLessThan(pub.G_AR);
+        expect(today).toBe(anchorOnly(s, s.grok.G));
       }
       if (line === 'sampled' && seed === 6) expect(s.grok.G).toBeGreaterThanOrEqual(prev.G);   // 见上：I5c 之前这一天 G_p 往下走（原始读数下降来自 G_p 自己）
-      if (line === 'sampled' && seed === 7) expect(today).toBe(anchorOnly(s, s.grok.G));
     });
   }
 
-  it('参考线（种子 1、2、3）：锚点低于中位、G_p ≥ 0，下限一直不咬住——公开当天起两年里每天两处取值都与只用锚点的上一版逐位相同', () => {
+  // v1.4：参考线种子 2 的锚点高于中位（下限咬住，见上），这一条只查种子 1、3
+  it('参考线（种子 1、3）：锚点低于中位、G_p ≥ 0，下限一直不咬住——公开当天起两年里每天两处取值都与只用锚点的上一版逐位相同', () => {
     // 玩家这一侧只在 G_p 与快照 G 两处取 m_L（playerResearchMultiplier 和它的上限；研究速度、m_eff、监督读数都经过它），
     // 这两处每天都等于上一版，所以参考线上的结果与上一版逐位相同（simulate 参考线的输出也逐位相同，见交付报告）。
     const pub = publicResearchParams();
-    for (const seed of [1, 2, 3]) {
+    for (const seed of [1, 3]) {
       const s = createInitialState(seed, { worldLine: 'reference' });
       stepThroughAnnouncement(s, 2035);
       expect(s.grok.arAnchorG!).toBeLessThan(pub.G_AR);

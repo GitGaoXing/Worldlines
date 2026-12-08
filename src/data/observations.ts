@@ -11,6 +11,9 @@
 // 研发提速改用 METR 评估的原数，并加了一个可观测量 eciFrontier（用 ECI 读数校准，覆盖 Google 和 xAI，更新也比 METR 勤）。
 // OpenAI（2026-11-22）和 Anthropic（2026-12-04）公布的预训练损失曲线没有进似然：两家用的留出集不同、不可比，
 // 损失到能力没有公认的换算（METR 自己的换算也说很粗），所以只在 WORLD_MODEL.md 的路标里当领先指标记录。
+//
+// v1.4（2026-12）：加可观测量 anthropicAL4Share（Anthropic AI 研发自动化指数的 AL4+ 份额）。锚点 2026-08 的 26% 只定偏移、不进似然
+// （AL4_ANCHOR，也列在 ANCHORS 里）；锚点之后还没有读数，所以 READINGS 里没有登记。误差在 logit 空间（logitnormal）。
 
 // 只从 calibrate.ts 引类型（编译后抹去），避免运行时的循环依赖；calibrate.ts 从这里引值。
 import type { Observation, ObservationQuantity } from '../forecast/calibrate';
@@ -20,12 +23,16 @@ import { T0, T_END } from './priors';
 /** 可观测量的列表（类型定义和说明见 calibrate.ts 的 ObservationQuantity）。 */
 export const OBSERVATION_QUANTITIES: readonly ObservationQuantity[] = [
   'horizonHours', 'horizonDoublingDays', 'eciFrontier', 'aiPowerGW', 'cogShareInUse', 'researchSpeedup', 'robotShipmentsPerYear', 'labRevenueUSDPerYear',
+  'anthropicAL4Share',
 ];
 
-/** 各量的误差分布：正的读数用 lognormal，份额和能力指数（分数，线性刻度）用 normal。 */
-export const DISTRIBUTION_BY_QUANTITY: Readonly<Record<ObservationQuantity, 'lognormal' | 'normal'>> = {
+/**
+ * 各量的误差分布：正的读数用 lognormal，份额和能力指数（分数，线性刻度）用 normal；
+ * v1.4 的 AL4+ 份额用 logitnormal（会贴近 0 和 1 的份额，误差在 logit 空间才对称）。
+ */
+export const DISTRIBUTION_BY_QUANTITY: Readonly<Record<ObservationQuantity, 'lognormal' | 'normal' | 'logitnormal'>> = {
   horizonHours: 'lognormal', horizonDoublingDays: 'lognormal', eciFrontier: 'normal', aiPowerGW: 'lognormal', cogShareInUse: 'normal',
-  researchSpeedup: 'lognormal', robotShipmentsPerYear: 'lognormal', labRevenueUSDPerYear: 'lognormal',
+  researchSpeedup: 'lognormal', robotShipmentsPerYear: 'lognormal', labRevenueUSDPerYear: 'lognormal', anthropicAL4Share: 'logitnormal',
 };
 
 /** 月份天数（平年）。只用于把日期换成小数年。 */
@@ -55,6 +62,7 @@ const ANTHROPIC_RR_SRC = 'https://247wallst.com/investing/2026/11/11/anthropic-s
 const OPENAI_RR_SRC = 'https://www.thestar.com.my/tech/tech-news/2026/09/29/openai039s-annual-recurring-revenue-nears-70-billion-axios-reports';
 const OPENAI_RR_OWN_BASIS_SRC = 'https://www.zawya.com/en/special-coverage/openais-september-annualized-revenue-nears-50bln-less-than-previously-indicated-source-says-1586243';
 const COUNTERPOINT_HUMANOID = 'https://counterpointresearch.com/en/insights/global-humanoid-robot-shipments-soar-nearly-300-percent-yoy-in-h1-2026';
+const ANTHROPIC_AL_INDEX = 'https://www.anthropic.com/institute/measuring-pace-of-ai-development';
 
 // ============================================================================
 // 起点锚（2027 年之前，不进入似然）
@@ -131,6 +139,21 @@ export const RD_SPEEDUP_CI95: readonly [number, number] = [1.5, 2.8];
 /** 同一时期只看公开模型的能力指数斜率变化（METR 2026-11-20，2025-10 为断点）：全部开发者 1.10 倍（0.59–1.91），只看 Anthropic 1.26 倍（0.66–2.16），只看 OpenAI 0.94 倍。 */
 export const PUBLIC_SLOPE_CHANGE_ALL = 1.10;
 export const PUBLIC_SLOPE_CHANGE_ALL_CI95: readonly [number, number] = [0.59, 1.91];
+
+/**
+ * v1.4：Anthropic AI 研发自动化指数（AL0–AL5，按人时加权的研发任务分级；约 1.5 万项任务，Claude 评审，与人工评审完全一致 59%，
+ * 人与人之间 35%；任务篮冻结，会重做版本）。数据截至 2026-08：AL4（AI 主导）26%（2026-02 不到 1%），AL5 为 0，所以 AL4+ = 26%；AL3+ 超过 90%。
+ * 发布日期约 2026-09-17（据报道）。来源与核实情况照抄世界模型审核 AR.md 的证据表（读原文；发布日期来自报道），没有另行上网核实。
+ * 锚点只定 logit 偏移（calibrate.ts 的 al4ShareFromG），不进似然。version 是本项目的记法（AR.md 里没有官方版本号）：
+ * 指数重做版本后，新版本的读数要先登记新版本的锚点才能用。
+ */
+export const AL4_ANCHOR = {
+  t: decimalYear('2026-08'),
+  value: 0.26,
+  asOf: '2026-08',
+  source: ANTHROPIC_AL_INDEX,
+  version: '首发版（数据截至 2026-08，2026-09 发布）',
+} as const;
 
 export const ANCHORS: readonly Observation[] = [
   {
@@ -229,12 +252,24 @@ export const ANCHORS: readonly Observation[] = [
     label: '实验室内部能力进展提速倍数（METR 对 Anthropic 的评估）', source: METR_RD_ASSESSMENT, asOf: '2026-11',
     note: '评估的是能力进展的速度相对 2025-10 之前的倍数（用了未公开的模型），约八成归因于 AI；员工主观估计约 2 倍（1.3–3）。模型的研究提速倍数（v1.3.1 起 CES 口径：同样的人和实验算力，有 AI 助力的研究速度 ÷ 没有的；v1.3 及以前是只算人力一项的 mL^aL）口径不完全相同：先验中位那条线（a_R0 0.70、α_L 0.40、α_X 0.35、σ_R 0.8）起点是 1.67（按 mL^aL 是 1.62；v1.1 中位 a_R0 0.75 时是 1.74），全部先验的 p10 / p50 / p90 是 1.25 / 1.66 / 2.76。只看公开模型，同一断点前后的斜率变化是 1.10 倍（0.59–1.91），Anthropic 1.26、OpenAI 0.94；Google 没有这类评估',
   },
+  {
+    id: 'anthropic-al4-2026-08', quantity: 'anthropicAL4Share', t: AL4_ANCHOR.t,
+    value: AL4_ANCHOR.value, distribution: 'logitnormal', role: 'anchor', version: AL4_ANCHOR.version,
+    label: 'Anthropic AI 研发自动化指数：AL4+（AI 主导）占研发人时 26%', source: AL4_ANCHOR.source, asOf: AL4_ANCHOR.asOf,
+    note: 'v1.4 的 AL4+ 可观测量只用它定偏移（每条世界线的 logit AL4 在 2026-08 都钉在 26%），不进似然。2026-02 不到 1%，半年涨到 26%，含采纳因素，不当斜率用。指数没有固定发布周期，会重做版本',
+  },
 ];
 
 // ============================================================================
 // 起点之后的现实读数（按季度追加；目前没有）
 // ============================================================================
 
+/**
+ * 现实同步往这里追加。AL4+ 份额（v1.4）的一条读数长这样（version 必填，且要与 AL4_ANCHOR.version 相同才进似然）：
+ *   { id: 'anthropic-al4-2027-08', quantity: 'anthropicAL4Share', t: decimalYear('2027-08'), value: 0.6, logitSd: 0.5,
+ *     distribution: 'logitnormal', role: 'reading', version: AL4_ANCHOR.version, label: '…', source: '…', asOf: '2027-08' }
+ * 不确定度给 logitSd（logit 空间的标准差）或 ci95（份额的 95% 区间）。
+ */
 export const READINGS: readonly Observation[] = [];
 
 // ============================================================================
@@ -338,6 +373,10 @@ export interface ReadingInput {
   ci95?: readonly [number, number];
   logSd?: number;
   sd?: number;
+  /** logit 空间的标准差（v1.4，只用于 AL4+ 份额这类 logitnormal 的量）。 */
+  logitSd?: number;
+  /** 读数口径的版本（v1.4）。AL4+ 份额不填时默认是锚点的版本（AL4_ANCHOR.version）。 */
+  version?: string;
   label?: string;
   source?: string;
   asOf?: string;
@@ -361,7 +400,7 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
   const v = input.value;
   if (!Number.isFinite(v)) errors.push('读数必须是有限的数');
   else if (dist === 'lognormal' && !(v > 0)) errors.push('这个量的读数必须大于 0');
-  else if (q === 'cogShareInUse' && !(v > 0 && v < 1)) errors.push('份额必须在 0 和 1 之间');
+  else if ((q === 'cogShareInUse' || dist === 'logitnormal') && !(v > 0 && v < 1)) errors.push('份额必须在 0 和 1 之间');
   else if (q === 'eciFrontier' && !(v > 0)) errors.push('能力指数必须大于 0');
   if (!Number.isFinite(input.t)) errors.push('时刻必须是有限的小数年');
   else {
@@ -376,17 +415,19 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
       if (Number.isFinite(input.t) && !(input.tStart < input.t)) errors.push('窗口起点必须早于终点');
     }
   }
-  const nUnc = (input.ci95 ? 1 : 0) + (input.logSd !== undefined ? 1 : 0) + (input.sd !== undefined ? 1 : 0);
-  if (nUnc !== 1) errors.push('不确定度要给且只给一种：95% 区间、对数标准差（正的读数）或标准差（份额）');
+  const nUnc = (input.ci95 ? 1 : 0) + (input.logSd !== undefined ? 1 : 0) + (input.sd !== undefined ? 1 : 0) + (input.logitSd !== undefined ? 1 : 0);
+  if (nUnc !== 1) errors.push('不确定度要给且只给一种：95% 区间、对数标准差（正的读数）、标准差（份额）或 logit 标准差（AL4+ 份额）');
   if (input.ci95) {
     const [lo, hi] = input.ci95;
     if (!(Number.isFinite(lo) && Number.isFinite(hi) && lo < hi)) errors.push('95% 区间的下限必须小于上限');
     else if (Number.isFinite(v) && !(lo <= v && v <= hi)) errors.push('读数必须落在自己的 95% 区间里');
     if (dist === 'lognormal' && !(lo > 0)) errors.push('这个量的 95% 区间下限必须大于 0');
+    if (dist === 'logitnormal' && !(lo > 0 && hi < 1)) errors.push('份额的 95% 区间必须在 0 和 1 之间');
     if (Number.isFinite(v) && (lo === v || hi === v)) errors.push('读数不能正好等于区间端点（那一侧的不确定度为 0）');
   }
   if (input.logSd !== undefined && (dist !== 'lognormal' || !(input.logSd > 0))) errors.push('对数标准差只用于正的读数，且必须大于 0');
   if (input.sd !== undefined && (dist !== 'normal' || !(input.sd > 0))) errors.push('标准差只用于按线性刻度计误差的读数（份额、能力指数），且必须大于 0');
+  if (input.logitSd !== undefined && (dist !== 'logitnormal' || !(input.logitSd > 0))) errors.push('logit 标准差只用于 AL4+ 份额这类按 logit 计误差的读数，且必须大于 0');
   if (errors.length) return { ok: false, errors };
   const obs: Observation = {
     id: `user-${q}-${input.tStart !== undefined ? `${input.tStart}-` : ''}${input.t}`,
@@ -397,5 +438,8 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
   if (input.ci95) obs.ci95 = [input.ci95[0], input.ci95[1]];
   if (input.logSd !== undefined) obs.logSd = input.logSd;
   if (input.sd !== undefined) obs.sd = input.sd;
+  if (input.logitSd !== undefined) obs.logitSd = input.logitSd;
+  if (q === 'anthropicAL4Share') obs.version = input.version ?? AL4_ANCHOR.version;
+  else if (input.version !== undefined) obs.version = input.version;
   return { ok: true, observation: obs };
 }

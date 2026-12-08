@@ -6,8 +6,11 @@
  * 写下理由，先定表、后运行；运行后如果觉得某个选择错了，保留第一次的结果，替代选择放到敏感度里对照，
  * 不在这里悄悄改。定表日期：2026-12-05（第一次运行之前）。
  *
- * 结构性先验（κ、H_AR、撞墙、Δ_AGI、Δ_ROB、g_S0、α_L、α_X、ν、S_max、g_η、η_max、γ_b、τ、T_ind、T_floor、
+ * 结构性先验（κ、v、撞墙、Δ_AGI、Δ_ROB、g_S0、α_L、α_X、ν、S_max、g_η、η_max、γ_b、τ、T_ind、T_floor、
  * γ_rob、σ_Y、T_sp）一律照搬 2027 年的 PRIORS，不在这里出现：回测检验的是同一套结构信念能不能同时解释两段时期。
+ * v1.4：AR 门槛的斜率 v 取代 H_AR（H_AR 照旧抽，不再进计算）。v 与 2027 起点同一个先验、同一个抽法：从派生子流 'priorAR' 抽，
+ * 子流种子取 2019 抽样之前主发生器的状态（priors.ts 的 sampleParams 默认就这样做）。G_AR,2019 = max(下限, (logit 0.997 − logit a_R0,2019)/v)·stall，
+ * a_R0,2019 照下表（0.5%–3%）。v 的先验从 ChatGPT 之后起算、不借用本回测，所以“2027 年前没到 AR”（ACTUAL_2026.notArBefore2027）是样本外检验。
  * g_K∞ 和 ψ_max（算力需求增速的饱和上限，v1 取代 τ_K）也照搬，理由见 PRIOR_2019_KEPT。
  *
  * 单位约定同 priors.ts：时间跨度小时，功率 GW，增速 OOM/年，金额美元。
@@ -313,6 +316,15 @@ export const ACTUAL_2026 = {
     value: 35, unit: 'GW', label: '2027 年初 AI 数据中心 IT 功率', asOf: '2026-12', source: 'https://epoch.ai/data/data-centers',
     range: [21, 54],
     note: 'start2027.ts aiDataCenterPower：Epoch 跟踪站点 16.3 GW ÷ 覆盖率 46% 推算；覆盖率的 90% 区间 30–79% 对应 21–54 GW。',
+  },
+  notArBefore2027: {
+    value: 1, unit: '是否', label: '2027 年初还没到 AR', asOf: '2026-11',
+    source: 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment',
+    note: '观测（v1.4 加入）：2019–2026 年没有越过 AR（研究自动化份额 0.997，即 AI 接手 99.7% 的研究工作、研究提速约 333 倍）。'
+      + '2026 年的读数远在门槛之下：METR 2026-11-05 评估 Anthropic 的 AI 研发提速约 1.9 倍（95% 区间 1.5–2.8）；'
+      + 'Anthropic AI 研发自动化指数（https://www.anthropic.com/institute/measuring-pace-of-ai-development，数据截至 2026-08）AL4（AI 主导）26%、AL5 为 0。'
+      + '判定在第一次运行之前写死（2026-12-07）：从 2019 起跑、到 2027.0 时还没到 AR 的世界线占比 ≥ 10% 就通过，'
+      + '与 80% 区间检验同样的单侧 10% 尾部（forecast/backtest.ts 的 NOT_AR_MIN_SHARE）。',
   },
   researchAutomation2027: {
     value: (AR0_PRIOR_2027.min + AR0_PRIOR_2027.max) / 2, unit: '份额', label: '2027 年初已自动化的研究任务', asOf: '2026-11',

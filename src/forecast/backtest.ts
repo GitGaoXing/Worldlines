@@ -15,7 +15,7 @@ import {
   STARLINK_SUBSCRIBERS_TABLE,
   type SourcedPoint, type SourcedRange,
 } from '../data/backtest2019';
-import { sampleParams, W_PER_GW, type PriorSpec, type WorldParams } from '../data/priors';
+import { sampleParams, W_PER_GW, type ArThresholdMode, type PriorSpec, type WorldParams } from '../data/priors';
 import { createRng, gauss, type Rng } from '../sim/rng';
 import { starshipCostPerKgFrom, type StarshipCostInputs } from '../sim/launch';
 import { fitLogisticFromSeries, fitLogisticWithCapacity, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
@@ -36,6 +36,8 @@ export interface BacktestLine {
   atLastYear: WorldObservation;
   /** 2027-01-01（2026 年底）的读数。 */
   atEnd: WorldObservation;
+  /** v1.4：跑到 BACKTEST_END 时是否已经到了 AR（世界层的里程碑记录里有 AR）。 */
+  arReached: boolean;
 }
 
 export interface BacktestOptions {
@@ -45,6 +47,8 @@ export interface BacktestOptions {
   priors?: readonly PriorSpec[];
   /** 起点，默认 2019（backtest2019.ts）。 */
   start?: WorldStart;
+  /** AR 门槛的算法（v1.4）：默认 'share'；'horizon' = v1.3.1 的旧式（只作对照，见 priors.ts 的 ArThresholdMode）。 */
+  arThreshold?: ArThresholdMode;
 }
 
 export interface BacktestRun {
@@ -75,7 +79,7 @@ export function runBacktestLine(p: WorldParams, start: WorldStart): BacktestLine
     stepWorldInPlace(s, p, undefined, opts);
   }
   const atEnd = observeWorld(s, p, undefined, opts);
-  return { p, atLastYear: atLastYear ?? atEnd, atEnd };
+  return { p, atLastYear: atLastYear ?? atEnd, atEnd, arReached: s.ms.AR !== undefined };
 }
 
 export function runBacktest(opts: BacktestOptions): BacktestRun {
@@ -83,7 +87,8 @@ export function runBacktest(opts: BacktestOptions): BacktestRun {
   const start = opts.start ?? START_2019_WORLD;
   const rng = createRng(opts.seed);
   const lines: BacktestLine[] = [];
-  for (let i = 0; i < opts.n; i++) lines.push(runBacktestLine(sampleParams(rng, {}, priors), start));
+  const mode = opts.arThreshold ?? 'share';
+  for (let i = 0; i < opts.n; i++) lines.push(runBacktestLine(sampleParams(rng, {}, priors, undefined, undefined, mode), start));
   return { n: opts.n, seed: opts.seed, start, lines };
 }
 
@@ -125,6 +130,8 @@ export interface Verdict {
   rank: number;
   /** 实际值自己的区间是否与模型 80% 区间重叠。 */
   rangeOverlaps: boolean | null;
+  /** 份额检验（judgeShare，v1.4）：与实际情况一致的世界线占比。80% 区间检验没有这一项。 */
+  share?: number;
 }
 
 /** 判定：实际值是否落在模型的 80% 区间里。 */
@@ -135,6 +142,29 @@ export function judge(values: ArrayLike<number>, actual: number, actualRange?: r
   const ratio = side === 'below' ? actual / p10 : side === 'above' ? actual / p90 : 1;
   const rangeOverlaps = actualRange ? actualRange[1] >= p10 && actualRange[0] <= p90 : null;
   return { p10, p50, p90, inside: side === 'inside', side, gap, ratio, rank: rankOf(values, actual), rangeOverlaps };
+}
+
+/**
+ * 份额检验的通过线（v1.4，“2027 年前没到 AR”）：与实际情况一致的世界线至少占这么多。取 10%，
+ * 与 80% 区间检验（judge 的 p10）同样的单侧 10% 尾部。第一次运行之前写死，不为了通过而改。
+ */
+export const NOT_AR_MIN_SHARE = 0.1;
+
+/**
+ * 份额检验（v1.4）：values 是每条世界线的 0/1（1 = 这条线与实际情况一致），通过 = 一致的比例 ≥ minShare。
+ * 用于实际情况是“某件事没有发生”这类二元观测，80% 区间对 0/1 的值没有意义。p10 / p50 / p90 照常给出（0/1 的分位，只供 JSON），
+ * rank 填一致的比例，share 同值；区间外时 gap = 比例 − 通过线，ratio = 比例 ÷ 通过线。
+ */
+export function judgeShare(values: ArrayLike<number>, minShare: number): Verdict {
+  let ok = 0;
+  for (let i = 0; i < values.length; i++) if (values[i] === 1) ok++;
+  const share = values.length ? ok / values.length : NaN;
+  const inside = share >= minShare;
+  return {
+    p10: quantileOf(values, 0.1), p50: quantileOf(values, 0.5), p90: quantileOf(values, 0.9),
+    inside, side: inside ? 'inside' : 'below', gap: inside ? 0 : share - minShare, ratio: inside ? 1 : share / minShare,
+    rank: share, rangeOverlaps: null, share,
+  };
 }
 
 // ============================================================================
@@ -176,6 +206,10 @@ export interface Indicator {
    * evaluateIndicators 传回测的条数和种子；指标自己把种子和各自的盐异或，随机流与世界线分开。
    */
   sample?: (n: number, seed: number) => Float64Array;
+  /**
+   * 份额检验（v1.4）：有它时 model 给每条线 0/1（1 = 与实际情况一致），判定用 judgeShare（一致的比例 ≥ minShare），不用 80% 区间。
+   */
+  shareTest?: { minShare: number };
   /** 一句话说明比较口径。 */
   note: string;
 }
@@ -210,6 +244,14 @@ export const INDICATORS: Indicator[] = [
     id: 'aiPower2027', label: '2027 年初 AI 用电', unit: 'GW', actual: A.aiPower2027, logSpace: true, kind: 'observed',
     model: (l) => l.atEnd.aiPowerGW,
     note: '与 2027 起点 P0 = 35 GW 比；模型值 = 2019 起点功率 × 模型的电力增长。',
+  },
+  {
+    // v1.4：样本外——v 的先验从 ChatGPT 之后起算，不借用回测。判定第一次运行之前写死（NOT_AR_MIN_SHARE）。
+    id: 'notAR2027', label: '2027 年前没到 AR', unit: '是否', actual: A.notArBefore2027, logSpace: false, kind: 'observed',
+    shareTest: { minShare: NOT_AR_MIN_SHARE },
+    model: (l) => (l.arReached ? 0 : 1),
+    note: '从 2019 起跑、到 2027.0 时世界层还没记下 AR（G < G_AR，G_AR,2019 = max(下限, (logit 0.997 − logit a_R0,2019)/v)·stall）的世界线占比，'
+      + '≥ 10% 即通过。约束的是研究自动化斜率 v 与 2019 年的 a_R0：v 太大，多数世界线 2027 年前就到 AR，与现实不符。',
   },
   {
     id: 'aR2027', label: '2027 年初已自动化的研究任务', unit: '份额', actual: A.researchAutomation2027, logSpace: false, kind: 'consistency',
@@ -270,7 +312,8 @@ export function evaluateIndicators(run: BacktestRun, indicators: readonly Indica
   return indicators.map((ind) => {
     if ((!ind.model && !ind.sample) || ind.kind === 'pending') return { indicator: ind, values: null, verdict: null };
     const values = ind.sample ? ind.sample(run.n, run.seed) : Float64Array.from(run.lines, ind.model!);
-    return { indicator: ind, values, verdict: judge(values, ind.actual.value, ind.actual.range) };
+    const verdict = ind.shareTest ? judgeShare(values, ind.shareTest.minShare) : judge(values, ind.actual.value, ind.actual.range);
+    return { indicator: ind, values, verdict };
   });
 }
 

@@ -2,8 +2,8 @@
 // 统计口径、分组、舍入与 prototype/world_v1.mjs 的命令行部分逐项相同；报告的前九个键与原型写出的 JSON 一致。
 // 纯函数：没有 I/O，没有 console，没有 Node API。
 
-import { sampleParams, T_END, type WorldParams } from '../data/priors';
-import { createRng } from '../sim/rng';
+import { sampleParams, T_END, type ArThresholdMode, type WorldParams } from '../data/priors';
+import { createRng, type Rng } from '../sim/rng';
 import { horizonHours, researchSpeedup, runWorldLine, type MilestoneKey, type MilestoneRecord } from '../sim/world';
 
 // ============================================================================
@@ -79,8 +79,19 @@ const SIGNPOST_GROUPS: readonly [string, (r: RunRecord) => boolean][] = SIGNPOST
   (g): [string, (r: RunRecord) => boolean] => [g.name, (r) => inArGroup(g, date(r.ms, 'AR'))],
 );
 
-/** 条件推演：固定一个假设，其余照常抽样（种子 = seed + 1）。 */
+/**
+ * 条件推演：固定一个假设，其余照常抽样（种子 = seed + 1）。v1.4：门槛三行换成研究自动化斜率 v 的 0.6 / 0.95 / 1.5
+ * （先验的约 p10、中位、p95 附近；v 高 → AR 早）。
+ */
 export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
+  ['v = 0.6', { v: 0.6 }],
+  ['v = 0.95', { v: 0.95 }],
+  ['v = 1.5', { v: 1.5 }],
+  ['不设撞墙情景', { stall: 1 }],
+  ['不设寒冬与监管', { winter: false, gov: false }],
+];
+/** v1.3.1 的条件推演（arThreshold = 'horizon' 的旧式对照用，输出与 v1.3.1 逐位相同）。 */
+export const LEGACY_CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
   ['H_AR = 2,000 h', { H_AR: 2000 }],
   ['H_AR = 20,000 h', { H_AR: 20000 }],
   ['H_AR = 200,000 h', { H_AR: 200000 }],
@@ -88,8 +99,20 @@ export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
   ['不设寒冬与监管', { winter: false, gov: false }],
 ];
 
-/** 敏感度：目标里程碑与参与排序的参数（与原型同一张清单；v1.3.1 起 AR、COG50、ASI 三组加 σ_R）。 */
+/**
+ * 敏感度：目标里程碑与参与排序的参数（与原型同一张清单；v1.3.1 起 AR、COG50、ASI 三组加 σ_R）。
+ * v1.4：H_AR 不再进任何计算，换成 v；a_R0 现在直接进 G_AR = max(下限, (logit 0.997 − logit a_R0)/v)·stall，四个里程碑都经 G_AR
+ * （COG50 经 G_AGI = G_AR + Δ_AGI 和研究提速，ASI 经 G_AR 之后的阶梯，PHYS50 经 G_ROB = G_AR + Δ_ROB），所以 a_R0 加进 COG50、ASI、
+ * PHYS50 三组（AR 组本来就有）。κ、H0 不再影响门槛，只经时间跨度读数进来，仍留在清单里便于和 v1.3.1 对照。
+ */
 export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
+  ['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
+  ['COG50', ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
+  ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
+  ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
+];
+/** v1.3.1 的敏感度清单（arThreshold = 'horizon' 的旧式对照用）。 */
+export const LEGACY_SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
   ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
   ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
@@ -205,6 +228,11 @@ export interface ForecastOptions {
   onProgress?: (done: number, total: number) => void;
   /** 所有世界线都关掉工业复制的能源封顶（v1.3.1 的对照，原型命令行 --no-energy-cap）：结果与 v1.3 相同。 */
   noEnergyCap?: boolean;
+  /**
+   * AR 门槛的算法（v1.4）：默认 'share'（研究自动化份额 + 斜率 v）；'horizon' = v1.3.1 的旧式 log10(H_AR/H0)/κ，
+   * 条件推演与敏感度清单也换回 v1.3.1 的，输出与 v1.3.1 逐位相同（原型命令行 --ar-threshold horizon）。
+   */
+  arThreshold?: ArThresholdMode;
 }
 
 interface RunRecord { p: WorldParams; ms: MilestoneRecord }
@@ -233,7 +261,13 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const noEnergyCap = !!opts.noEnergyCap;
   const M = Math.min(N, opts.powerDelayRuns ?? POWER_DELAY_MAX_RUNS);
   const nCond = opts.conditionalRuns ?? CONDITIONAL_RUNS;
-  const total = N + M + CONDITIONAL_CASES.length * nCond;
+  const arMode: ArThresholdMode = opts.arThreshold ?? 'share';
+  const legacy = arMode === 'horizon';
+  const condCases = legacy ? LEGACY_CONDITIONAL_CASES : CONDITIONAL_CASES;
+  const sensSets = legacy ? LEGACY_SENSITIVITY_SETS : SENSITIVITY_SETS;
+  const sample = (r: Rng, over: Partial<WorldParams> = {}): WorldParams =>
+    legacy ? sampleParams(r, over, undefined, undefined, undefined, arMode) : sampleParams(r, over);
+  const total = N + M + condCases.length * nCond;
   let done = 0;
   const tick = (): void => {
     done++;
@@ -244,7 +278,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const rng = createRng(seed);
   const runs: RunRecord[] = [];
   for (let i = 0; i < N; i++) {
-    const p = overrides ? sampleParams(rng, overrides) : sampleParams(rng);
+    const p = overrides ? sample(rng, overrides) : sample(rng);
     runs.push({ p, ms: runWorldLine(p, { noEnergyCap }).ms });
     tick();
   }
@@ -348,10 +382,10 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
 
   // ---- 条件推演：固定一个假设，其余照常抽样
   const conditional: Record<string, ConditionalRow> = {};
-  for (const [name, caseOver] of CONDITIONAL_CASES) {
+  for (const [name, caseOver] of condCases) {
     const over = overrides ? { ...overrides, ...caseOver } : caseOver;
     const r2 = createRng(seed + 1), sub: MilestoneRecord[] = [];
-    for (let i = 0; i < nCond; i++) { sub.push(runWorldLine(sampleParams(r2, over), { noEnergyCap }).ms); tick(); }
+    for (let i = 0; i < nCond; i++) { sub.push(runWorldLine(sample(r2, over), { noEnergyCap }).ms); tick(); }
     const med = (k: MilestoneKey): number => +quantile(sub.map((m) => date(m, k)), 0.5).toFixed(1);
     conditional[name] = { AR: med('AR'), AGI: med('AGI'), COG50: med('COG50'), ASI: med('ASI') };
   }
@@ -365,7 +399,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   };
   const sensitivity: Record<string, Record<string, number>> = {};
   const sensitivityRaw: Record<string, [string, number][]> = {};
-  for (const [target, names] of SENSITIVITY_SETS) {
+  for (const [target, names] of sensSets) {
     const s = rankCorr(target, names);
     sensitivity[target] = Object.fromEntries(s.map(([k, v]) => [k, +v.toFixed(2)]));
     sensitivityRaw[target] = s;

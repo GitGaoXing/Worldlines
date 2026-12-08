@@ -15,12 +15,15 @@ import {
   type PublicEventKind, type PublicWorldEvent, type SignalPanelResult,
 } from '../src/forecast/signalPanel';
 import { createSignalWorkerCore, isInputPrefix, readingPrefixKeys, timelineOf, type SignalFromWorker } from '../src/ui/game/signalWorkerCore';
+import { earlyArOverride } from './helpers/earlyAr';
 
 /**
- * 两年里六种公开事件都发生的世界线（取值都在先验的范围里）：种子 7，寒冬、监管减速打开，AR 门槛压低，不撞墙。
+ * 两年里六种公开事件都发生的世界线：种子 7，寒冬、监管减速打开，AR 门槛压低，不撞墙。
  * 事件：监管减速开始第 28 周、寒冬开始第 29 周、AR 与寒冬结束第 75 周、认知工作过半第 76 周、AGI 第 94 周。
+ * v1.4：H_AR 不再定门槛；earlyArOverride 给出与 v1.3.1 下 H_AR = 600 h 那条世界线逐位相同的 v 与 G_AR。v1.3.1 下取值都在先验的范围里，
+ * v1.4 下这条线的 v 远在先验上尾（约 3.7，先验 95 分位 1.47）：两年内到 AR 在 v1.4 里是很少见的世界线。
  */
-const OVERRIDE: Partial<WorldParams> = { winter: true, winterStart: 2027.55, winterLen: 2.5, gov: true, govLen: 1.5, stall: 1, H_AR: 600 };
+const OVERRIDE: Partial<WorldParams> = earlyArOverride(7, { winter: true, winterStart: 2027.55, winterLen: 2.5, gov: true, govLen: 1.5, stall: 1 });
 const P = createInitialState(7, { paramsOverride: OVERRIDE }).world.params;
 const QUARTERS = 8;
 const LAST_WEEK = QUARTERS * 13;

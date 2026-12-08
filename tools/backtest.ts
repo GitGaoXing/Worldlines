@@ -1,5 +1,6 @@
 // backtest.ts — 回测命令行：世界层从 2019-01-01 起跑，推到 2026 年底，和实际值比。
-// 用法：npm run backtest -- [条数=2000] [种子=20190101] [--json 输出文件]
+// 用法：npm run backtest -- [条数=2000] [种子=20190101] [--json 输出文件] [--ar-threshold horizon]
+//   --ar-threshold horizon：AR 门槛用 v1.3.1 的旧式 log10(H_AR/H0)/κ（v1.4 的对照）；其余检验与 v1.3.1 逐位相同，另多出“2027 年前没到 AR”一行。
 // 指标分四类分别打印（src/forecast/backtest.ts 的 INDICATOR_CLASSES）：观测检验、自洽性检验、参考、待 M2。
 // 退出码：只有观测检验（observed）的指标落在模型 80% 区间外才返回 1。自洽性检验（与 2027 起点设定比）照样判定并单独汇总，
 // 不通过不改退出码，但会在输出和 JSON 里列出。
@@ -19,8 +20,9 @@ import {
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | true | null => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
-const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--json'));
+const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && (args[i - 1] === '--json' || args[i - 1] === '--ar-threshold')));
 const N = +(pos[0] || 2000), seed = +(pos[1] || 20190101);
+const arThreshold = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
 
 // ---------------------------------------------------------------------------
 // 格式
@@ -45,6 +47,7 @@ function fmt(x: number, unit: string): string {
     case 'count/yr': return sig3(x) + ' 台/年';
     case 'nat/yr': return x.toFixed(2) + '/年';
     case '× 2027 值': return '2027 年值 × ' + +x.toPrecision(3);
+    case '是否': return x === 1 ? '是' : x === 0 ? '否' : (x * 100).toFixed(1) + '%';
     default: return sig3(x) + ' ' + unit;
   }
 }
@@ -64,6 +67,10 @@ function priorText(s: PriorSpec): string {
 }
 
 function verdictText(ind: Indicator, v: Verdict): string {
+  if (ind.shareTest && v.share !== undefined) {
+    const line = `通过线 ≥ ${pct(ind.shareTest.minShare)}`;
+    return v.inside ? `通过（与实际一致的世界线占 ${(v.share * 100).toFixed(1)}%，${line}）` : `不通过：与实际一致的世界线只占 ${(v.share * 100).toFixed(1)}%（${line}）`;
+  }
   if (v.inside) return `在 80% 区间内（实际值位于模型分布的 ${pct(v.rank)} 分位）`;
   const where = v.side === 'below' ? '低于 p10' : '高于 p90';
   const by = ind.logSpace ? `，是端点的 ${+v.ratio.toPrecision(2)} 倍` : '';
@@ -77,10 +84,10 @@ function verdictText(ind: Indicator, v: Verdict): string {
 // ---------------------------------------------------------------------------
 
 const t0 = performance.now();
-const run = runBacktest({ n: N, seed });
+const run = runBacktest({ n: N, seed, arThreshold });
 const results = evaluateIndicators(run);
 
-console.log(`回测：世界层从 ${START_2019_WORLD.label} 起跑到 2026 年底　N=${N}　种子=${seed}`);
+console.log(`回测：世界层从 ${START_2019_WORLD.label} 起跑到 2026 年底　N=${N}　种子=${seed}${arThreshold === 'horizon' ? '　AR 门槛：v1.3.1 旧式（对照）' : ''}`);
 console.log('这是情景检验，不是预测；不构成任何投资建议。\n');
 
 console.log('== 2019 年初的起点 ==');
@@ -108,7 +115,8 @@ for (const { cls, title, explain } of INDICATOR_CLASSES) {
     console.log(`  实际值：${fmt(ind.actual.value, ind.unit)}${range(ind.actual)}　[${ind.actual.asOf}] ${ind.actual.source}`);
     if (!r.verdict) { console.log(`  模型值：无。${ind.note}`); continue; }
     const v = r.verdict;
-    console.log(`  模型：${fmt(v.p10, ind.unit)} / ${fmt(v.p50, ind.unit)} / ${fmt(v.p90, ind.unit)}${ind.derived ? `　（${ind.derived}）` : ''}`);
+    if (ind.shareTest && v.share !== undefined) console.log(`  模型：与实际一致的世界线占 ${(v.share * 100).toFixed(1)}%（份额检验，不用 80% 区间）`);
+    else console.log(`  模型：${fmt(v.p10, ind.unit)} / ${fmt(v.p50, ind.unit)} / ${fmt(v.p90, ind.unit)}${ind.derived ? `　（${ind.derived}）` : ''}`);
     console.log(`  判定：${verdictText(ind, v)}`);
     console.log(`  口径：${ind.note}`);
   }
@@ -131,7 +139,13 @@ console.log('\n== 诊断（p10 / p50 / p90）==');
 console.log(`  有效算力 G（2019→2026 年底）：${q3((l) => l.atEnd.G)} OOM　其中硬件 ${q3((l) => l.atEnd.hardwareOOM)}，软件 ${q3((l) => l.atEnd.softwareOOM)}`);
 console.log(`  AI 用电增长：${q3((l) => Math.log10(l.atEnd.aiPowerGW / START_2019_WORLD.p0GW))} OOM　（实际约 ${Math.log10(35 / START_2019_WORLD.p0GW).toFixed(2)}）`);
 console.log(`  2026 年底那一周电力封顶的世界线占比：${pct(run.lines.filter((l) => l.atEnd.powerCapBinds).length / N)}`);
-console.log(`  κ：${q3((l) => l.p.kappa)}　起点时间跨度：${q3((l) => l.p.H0 * 3600, 1)} 秒　G_AR：${q3((l) => l.p.G_AR, 1)} OOM`);
+console.log(`  κ：${q3((l) => l.p.kappa)}　起点时间跨度：${q3((l) => l.p.H0 * 3600, 1)} 秒　G_AR：${q3((l) => l.p.G_AR, 1)} OOM　v：${q3((l) => l.p.v)}`);
+{
+  // v1.4：2027 年前已到 AR 的世界线占比，以及只按“没到 AR”筛选后 v 的分布（看这条观测对 v 的约束有多强）
+  const notAR = run.lines.filter((l) => !l.arReached);
+  const vq = (ls: typeof run.lines): string => [0.1, 0.5, 0.9].map((q) => quantileOf(ls.map((l) => l.p.v), q).toFixed(2)).join(' / ');
+  console.log(`  2027 年前已到 AR 的世界线：${((1 - notAR.length / N) * 100).toFixed(1)}%　v（全部）${vq(run.lines)}　v（只看没到 AR 的）${notAR.length ? vq(notAR) : '—'}`);
+}
 
 // ---- 敏感度
 // 不依赖世界线的两项（入轨成本、Starlink）在各行里结果相同，不放进这张表；它们自己的敏感度见下一节。
@@ -142,12 +156,13 @@ const head = ['选择'.padEnd(36), ...counted.map((i) => i.id.padStart(16))].joi
 console.log('  ' + head);
 const cell = (r: IndicatorResult): string => {
   const v = r.verdict!;
+  if (r.indicator.shareTest && v.share !== undefined) return `${(v.share * 100).toFixed(1)}%${v.inside ? '✓' : '✗'}`.padStart(16);
   return `${fmt(v.p50, r.indicator.unit).replace(' OOM', '').replace(' 亿美元', '亿').replace(' 小时', 'h').replace(' 倍', '×')}(${(v.rank * 100).toFixed(0)}%)${v.inside ? '✓' : '✗'}`.padStart(16);
 };
 const sensRows: { id: string; label: string; results: IndicatorResult[] }[] = [{ id: 'base', label: '主运行', results }];
 for (const alt of SENSITIVITY_2019) {
   const { priors, start } = sensitivitySetup(alt);
-  sensRows.push({ id: alt.id, label: alt.label, results: evaluateIndicators(runBacktest({ n: N, seed, priors, start }), counted) });
+  sensRows.push({ id: alt.id, label: alt.label, results: evaluateIndicators(runBacktest({ n: N, seed, priors, start, arThreshold }), counted) });
 }
 for (const row of sensRows) {
   const rs = row.results.filter((r) => r.verdict);
@@ -229,6 +244,8 @@ if (aCogRes?.verdict) {
   console.log('  或者今天的在用份额被低估了（它按头部实验室收入锚定，并假设 AI 售价约为所替代工资的七分之一）。');
   console.log('  这里不为了通过而改任何数、先验或起点假设。');
 }
+console.log('- v1.4 起多了一条观测检验“2027 年前没到 AR”：2019–2026 年没有越过 AR 是真实观测，它约束研究自动化斜率 v 和 2019 年的 a_R0。');
+console.log('  v 的先验从 ChatGPT 之后（GPT-4，2023-03）起算、不借用本回测，所以这一条是样本外的；判定（占比 ≥ 10%）在第一次运行之前写死。');
 console.log('- 2019–2026 年没有越过任何里程碑（AR、AGI、机器人闭环），所以这个检验碰不到模型最关键的部分：AR 之后的反馈、起飞速度、');
 console.log('  六类工作的大规模替代、机器人、世界产出和太空段。它只检验“AR 之前”的算力、软件和部署的走法。');
 console.log('- 只有一段历史。80% 区间本来就允许每个指标有 20% 的机会落在外面，而且这些指标彼此相关（都依赖算力增长），');

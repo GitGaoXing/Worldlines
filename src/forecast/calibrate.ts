@@ -6,11 +6,14 @@
 //   读数以下和以上各用自己的标准差：sd_下 = (中心 − 95% 下限)/1.96，sd_上 = (95% 上限 − 中心)/1.96。
 //   来源给的 95% 区间常常不对称（例如 110 天，63–150 天），两段式能原样保留它；给 logSd / sd 时两边相同。
 //   两段式的归一化常数对所有世界线相同，所以 logLikelihood 省略它。
-//   模型读数不合法（≤ 0 却要取对数、NaN、+∞）时似然为 0（对数似然 −∞）。
+//   v1.4 多一种 logitnormal（误差在 logit 空间，给 Anthropic AL4+ 份额这类 0–1 之间、会贴近两端的份额读数）。
+//   模型读数不合法（≤ 0 却要取对数、logit 却不在 (0, 1) 里、NaN、+∞）时似然为 0（对数似然 −∞）。
 
-import { startCogShare, T0 } from '../data/priors';
+import { LOGIT_AR_SHARE, startCogShare, T0 } from '../data/priors';
 import { START } from '../data/start2027';
-import { DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES } from '../data/observations';
+import {
+  AL4_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES,
+} from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
 import { DAYS_PER_YEAR } from './montecarlo';
@@ -40,7 +43,13 @@ export type ObservationQuantity =
   /** 通用机器人年出货量，台/年；给了 tStart 时是窗口内的平均年产量。 */
   | 'robotShipmentsPerYear'
   /** OpenAI 与 Anthropic 年化收入合计，美元/年。代理：与认知工作已替代份额成正比（WORLD_MODEL.md「路标」）。 */
-  | 'labRevenueUSDPerYear';
+  | 'labRevenueUSDPerYear'
+  /**
+   * v1.4：Anthropic AI 研发自动化指数里 AL4+（AI 主导或全自主）的研发任务占人时的份额（0–1，时刻 t）。模型侧见 al4ShareFromG：
+   * logit AL4(t) = logit 0.26 + λ_AL·s_A·(G(t) − G(2026-08))，锚点 2026-08 的 26%（observations.ts 的 AL4_ANCHOR）只定偏移。
+   * 读数要带指数版本（Observation.version）：任务篮会重做版本，只有与锚点同一版本的读数才进似然。
+   */
+  | 'anthropicAL4Share';
 
 export { OBSERVATION_QUANTITIES, DISTRIBUTION_BY_QUANTITY };
 
@@ -54,6 +63,7 @@ export const QUANTITY_LABELS: Readonly<Record<ObservationQuantity, { label: stri
   researchSpeedup: { label: '研究提速倍数', unit: '倍' },
   robotShipmentsPerYear: { label: '通用机器人年出货量', unit: '台/年' },
   labRevenueUSDPerYear: { label: '头部实验室年化收入（OpenAI + Anthropic）', unit: '美元/年' },
+  anthropicAL4Share: { label: 'Anthropic 研发自动化指数 AL4+ 份额', unit: '份额' },
 };
 
 /**
@@ -78,7 +88,13 @@ export interface Observation {
   logSd?: number;
   /** 线性空间的标准差，只用于 normal。 */
   sd?: number;
-  distribution: 'lognormal' | 'normal';
+  /** logit 空间的标准差，只用于 logitnormal（v1.4）。 */
+  logitSd?: number;
+  distribution: 'lognormal' | 'normal' | 'logitnormal';
+  /**
+   * 读数所用口径的版本（v1.4）。会重做版本的指数（Anthropic AL4+）必填：只有与锚点同一版本的读数才进似然（logLikelihoods 跳过别的版本）。
+   */
+  version?: string;
   role: ObservationRole;
   /** 中文说明。 */
   label: string;
@@ -142,6 +158,27 @@ export function frontierFlopsPerWattFromEff(eff: number): number {
   return START.engineering.chipEfficiencyH100.value * Math.pow(10, eff);
 }
 
+/**
+ * AL4+ 模型侧用的“2027 年初 G 的增速”Ġ0 的窗口，年：Ġ0 = (G(T0 + 窗口) − G(T0)) / 窗口。取一个季度（13 周），正好是世界线网格的
+ * 第二个点，与分析试算（AR.md 的 lib_ar.mjs modelAL：dG0 = G 第 13 周 / 0.25）同一口径。是可观测量定义的一部分，不是模型参数。
+ */
+export const AL4_G_RATE_WINDOW = 13 / 52;
+
+const logitOf = (x: number): number => Math.log(x / (1 - x));
+
+/**
+ * v1.4：Anthropic AL4+ 份额的模型读数（纯函数；predict 与测试共用）。
+ *   logit AL4(t) = logit 0.26 + λ_AL·s_A·(G(t) − G(t_锚))，
+ *   s_A = (logit 0.997 − logit a_R0)/G_AR：这条线 a_R 的 logit 每量级斜率（a_R(G) 的式子在封底时也是这个斜率）；
+ *   G(t_锚) ≈ G(T0) − (T0 − t_锚)·Ġ0（锚点 2026-08 在起点之前，用 2027 年初的 G 增速往回推，约 −0.42·Ġ0）。
+ * 参数：gSinceT0 = G(t) − G(T0)，gRate0 = Ġ0（OOM/年）。锚点的 26% 只定偏移、不进似然；λ_AL 是两个 logit 斜率之比（priors.ts）。
+ */
+export function al4ShareFromG(aR0: number, gAR: number, lamAL: number, gSinceT0: number, gRate0: number): number {
+  const sA = (LOGIT_AR_SHARE - logitOf(aR0)) / gAR;
+  const z = logitOf(AL4_ANCHOR.value) + lamAL * sA * (gSinceT0 + (T0 - AL4_ANCHOR.t) * gRate0);
+  return 1 / (1 + Math.exp(-z));
+}
+
 /** 网格插值位置：t 落在 [t_g, t_{g+1}]，权重 frac。超出网格抛错。 */
 function gridPos(e: Ensemble, t: number): { g: number; frac: number } {
   const gt = e.grid.t, nG = gt.length;
@@ -196,6 +233,12 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
       return b.map((pb, i) => windowMeanRate(a[i], pb));
     }
     case 'labRevenueUSDPerYear': return interpStored(e, 'aCog', obs.t).map(labRevenueFromCogShare);
+    case 'anthropicAL4Share': {
+      const g0 = interpStored(e, 'G', T0), g1 = interpStored(e, 'G', T0 + AL4_G_RATE_WINDOW), gt = interpStored(e, 'G', obs.t);
+      const P = e.params, out = new Float64Array(e.n);
+      for (let i = 0; i < e.n; i++) out[i] = al4ShareFromG(P.aR0[i], P.G_AR[i], P.lamAL[i], gt[i] - g0[i], (g1[i] - g0[i]) / AL4_G_RATE_WINDOW);
+      return out;
+    }
   }
 }
 
@@ -203,17 +246,23 @@ export function predict(e: Ensemble, obs: Observation): Float64Array {
 // 似然与权重
 // ============================================================================
 
-/** 两段式标准差 [下侧, 上侧]，在误差分布的空间里（lognormal 为自然对数空间）。没有不确定度时返回 null。 */
+/** 误差分布的空间：lognormal → 自然对数，logitnormal → logit（v1.4），normal → 原值。 */
+function errorSpace(dist: Observation['distribution']): (x: number) => number {
+  return dist === 'lognormal' ? Math.log : dist === 'logitnormal' ? logitOf : (x: number) => x;
+}
+
+/** 两段式标准差 [下侧, 上侧]，在误差分布的空间里（lognormal 为自然对数空间，logitnormal 为 logit 空间）。没有不确定度时返回 null。 */
 export function observationSds(obs: Observation | PanelObservation): [number, number] | null {
-  const log = obs.distribution === 'lognormal';
+  const dist = obs.distribution;
   if (obs.ci95) {
     const [lo, hi] = obs.ci95;
-    const c = log ? Math.log(obs.value) : obs.value;
-    const l = log ? Math.log(lo) : lo, h = log ? Math.log(hi) : hi;
+    const f = errorSpace(dist);
+    const c = f(obs.value), l = f(lo), h = f(hi);
     return [(c - l) / Z975, (h - c) / Z975];
   }
-  if (log && obs.logSd !== undefined) return [obs.logSd, obs.logSd];
-  if (!log && obs.sd !== undefined) return [obs.sd, obs.sd];
+  if (dist === 'lognormal' && obs.logSd !== undefined) return [obs.logSd, obs.logSd];
+  if (dist === 'normal' && obs.sd !== undefined) return [obs.sd, obs.sd];
+  if (dist === 'logitnormal' && obs.logitSd !== undefined) return [obs.logitSd, obs.logitSd];
   return null;
 }
 
@@ -224,7 +273,9 @@ export function observationSds(obs: Observation | PanelObservation): [number, nu
 export interface ObservationKernel {
   /** 是否对数正态（误差在自然对数空间）。 */
   log: boolean;
-  /** 中心：lognormal 为 ln(读数)，normal 为读数。 */
+  /** v1.4：是否 logit 正态（误差在 logit 空间，读数是 0–1 之间的份额）。只有 logitnormal 的观测才带这个键。 */
+  logit?: true;
+  /** 中心：lognormal 为 ln(读数)，logitnormal 为 logit(读数)，normal 为读数。 */
   center: number;
   /** 读数本身（模型读数低于它用下侧标准差，否则用上侧）。 */
   value: number;
@@ -237,12 +288,18 @@ export function observationKernel(obs: Observation | PanelObservation): Observat
   const sds = observationSds(obs);
   if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
   const log = obs.distribution === 'lognormal';
+  if (obs.distribution === 'logitnormal') return { log, logit: true, center: logitOf(obs.value), value: obs.value, sdLo: sds[0], sdHi: sds[1] };
   return { log, center: log ? Math.log(obs.value) : obs.value, value: obs.value, sdLo: sds[0], sdHi: sds[1] };
 }
 
-/** 一个模型读数 x 在这个误差分布下的对数似然（省略常数）；x 不合法（NaN、±∞、对数却 ≤ 0）时为 −∞。 */
+/** 一个模型读数 x 在这个误差分布下的对数似然（省略常数）；x 不合法（NaN、±∞、对数却 ≤ 0、logit 却不在 (0, 1) 里）时为 −∞。 */
 export function kernelLogLik(k: ObservationKernel, x: number): number {
   if (!Number.isFinite(x) || (k.log && !(x > 0))) return -Infinity;
+  if (k.logit) {
+    if (!(x > 0 && x < 1)) return -Infinity;
+    const zl = (logitOf(x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
+    return -0.5 * zl * zl;
+  }
   const z = ((k.log ? Math.log(x) : x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
   return -0.5 * z * z;
 }
@@ -273,6 +330,10 @@ export function logLikelihoods(e: Ensemble, observations: readonly Observation[]
     const tFirst = obs.tStart ?? obs.t;
     if (tFirst < T0) { skipped.push({ id: obs.id, reason: '早于推演起点 2027-01-01' }); continue; }
     if (obs.t > e.grid.t[e.grid.t.length - 1]) { skipped.push({ id: obs.id, reason: '晚于世界线记录的终点' }); continue; }
+    if (obs.quantity === 'anthropicAL4Share' && obs.version !== AL4_ANCHOR.version) {
+      skipped.push({ id: obs.id, reason: `AL4+ 读数的指数版本（${obs.version ?? '未写'}）与锚点（${AL4_ANCHOR.version}）不同：要先登记新版本的锚点` });
+      continue;
+    }
     const ll = observationLogLik(predict(e, obs), obs);
     for (let i = 0; i < e.n; i++) logLik[i] += ll[i];
     used.push(obs.id);

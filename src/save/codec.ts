@@ -11,7 +11,7 @@ import {
   COMMIT_MATERIAL_COST_USD, LUNAR_CARGO_FLIGHTS_PER_DELIVERY, OPTIMUS_CAPACITY_PER_YEAR, PROJECTS_AT_START, PROJECT_TEMPLATES, TERAFAB_TESLA_SHARE,
   TERAFAB_YIELD_START, type ProjectTemplateId,
 } from '../data/balance';
-import { Y0_USD, type WorldParams } from '../data/priors';
+import { patchWorldParamsV14, Y0_USD, type WorldParams } from '../data/priors';
 import { START } from '../data/start2027';
 import { techCacheFor } from '../sim/tech';
 import { observeWorld, type WorldState } from '../sim/world';
@@ -400,6 +400,8 @@ function migrate5to6(o: Json): Json {
  *   从读档起记；读档之前的读数没有 exo，信号面板按纯世界线推那几周并在结果里标明 exoMissingWeeks）。旧读数没有每瓦算力，面板跳过。
  *   signals.fpwPublic（W-22，公开的世界每瓦算力）一律置为存档当时的真值 H100 × 10^eff：旧版本的建造页逐日显示过它，不多泄露，
  *   也免得芯片能效一下退回 H100（3 → 4 迁移调的是当前的 initSignals，那里给的 H100 起点值在这里覆盖掉）。之后按读数的累计最大值走。
+ * - （世界模型 v1.4）world.params：补 AR 门槛的斜率 v 与 AL4+ 口径映射 λ_AL（priors.patchWorldParamsV14）。存档里的 G_AR 等派生门槛原样保留，
+ *   世界线不跳变；v 由 G_AR 反推（v = (logit 0.997 − logit a_R0)/(G_AR/stall)，封底时取恰好封底的值），λ_AL 取先验中位（游戏不读它）。
  * 注意：M5 期间不发布，后面的包（一波、P5）要加的存档字段直接加进这个迁移（Q-15）；这里调的是当前代码的 initX——M5 发布之后
  * 谁再改这些 initX 的形状，要先把这里写死成第 7 版的值。
  */
@@ -422,7 +424,9 @@ function migrate6to7(o: Json): Json {
   const cache = techCacheFor(tech.done as string[], levels);
   const added: Json = { replication: initReplication(), belt: initBelt(), swarm: initSwarm(), brain: initBrain(), run: initRun() };
   const w = o.world as Json, wp = w.params as Json;
-  const world: Json = typeof wp.sigR === 'number' ? w : { ...w, params: { ...wp, sigR: V7_LEGACY_SIG_R } };
+  const withSigR: Json = typeof wp.sigR === 'number' ? wp : { ...wp, sigR: V7_LEGACY_SIG_R };
+  const patched = patchWorldParamsV14(withSigR);
+  const world: Json = patched === wp ? w : { ...w, params: patched };
   const out: Json = {};
   for (const k of Object.keys(o)) {
     if (k in added) continue;
@@ -504,6 +508,9 @@ export function deserializeState(
   if (env.schema === 7) {
     const w = (env.state as { world?: { params?: Record<string, unknown> } }).world;
     if (w?.params && typeof w.params.sigR !== 'number') w.params = { ...w.params, sigR: V7_LEGACY_SIG_R };
+    // 世界模型 v1.4 之前出的第 7 版存档：世界线没有 v、λ_AL（揭晓表等按先验表逐键读参数的地方会出 NaN）。与 6 → 7 同口径补，
+    // 不动存档里的 G_AR 等派生门槛（patchWorldParamsV14：已有就原样返回）。
+    if (w?.params) w.params = patchWorldParamsV14(w.params);
     // 开发中的第 7 版存档（P5 之前出的）：没有每瓦算力的随机流、公开事件的登记周数、外部输入时间线、公开每瓦算力。与 6 → 7 同口径补
     // （publicWeeks 由还原函数补，与登记值相同；时间线从读档起记，读档之前的几周面板按纯世界线推并标明；fpwPublic 缺的取当时的真值）。
     const st = env.state as Json;

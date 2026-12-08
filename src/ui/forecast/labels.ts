@@ -90,7 +90,7 @@ export function milestoneInfo(key: string): MilestoneInfo {
  * 查不到的键直接显示键名；名称、单位、证据等级一律从 PRIORS 读。
  */
 const PARAM_SYMBOLS: Record<string, string> = {
-  H0: 'H₀', kappa: 'κ', H_AR: 'H_AR', stall: '撞墙', dAGI: 'Δ_AGI', dROB: 'Δ_ROB', dASI: 'Δ_ASI',
+  H0: 'H₀', kappa: 'κ', H_AR: 'H_AR', v: 'v', lamAL: 'λ_AL', stall: '撞墙', dAGI: 'Δ_AGI', dROB: 'Δ_ROB', dASI: 'Δ_ASI',
   gS0: 'g_S0', aL: 'α_L', aX: 'α_X', sigR: 'σ_R', aR0: 'a_R0', nu: 'ν', Smax: 'S_max',
   gK0: 'g_K0', gKinf: 'g_K∞', tauK: 'τ_K', psiMax: 'ψ_max', gEff0: 'g_η', effMax: 'η_max', b0: 'b₀', gB: 'γ_b',
   tauDep: 'τ', Tind: 'T_ind', Tfloor: 'T_floor', gRob: 'γ_rob', prod0: '机器人年产量', sigma: 'σ_Y', Tsp: 'T_sp',

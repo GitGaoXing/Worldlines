@@ -193,7 +193,7 @@ export function signpostsFor(mix: readonly number[]): SignpostAdvice[] {
     {
       id: 'horizon', quantity: 'horizonDoublingDays', relevance: cog,
       title: '时间跨度和它的翻倍时间（METR 每季度更新）',
-      why: `你的任务里约 ${pct(cog)} 是认知类。认知类工作的门槛挂在研发自动化（AR）和认知全能（AGI）上，时间跨度是离这两个门槛还有多远最直接、分辨力最高的公开读数：2027 年的翻倍时间偏短的世界线，AR 普遍更早。`,
+      why: `你的任务里约 ${pct(cog)} 是认知类。认知类工作的门槛挂在研发自动化（AR）和认知全能（AGI）上。时间跨度的翻倍时间是能力涨得多快最直接、分辨力最高的公开读数：2027 年的翻倍时间偏短的世界线，AR 普遍更早。离 AR 门槛还有多远，最直接的读数是 Anthropic 研发自动化指数里 AL4+ 的份额。`,
     },
     {
       id: 'revenue', quantity: 'labRevenueUSDPerYear', relevance: cog * REVENUE_RELEVANCE_FACTOR,

@@ -34,7 +34,7 @@
 //            m = 1/(1 − σ(logit a_R0 + (logit 0.997 − logit a_R0)·G_p / G_AR))（研发自动化之前的式子）：(a_R0, G_AR, α_X) 网格加细化
 //            （α_X 取先验截断范围，柯布-道格拉斯时的闭式回归换成网格）。a_R0 的网格取先验的取值范围，G_AR 取 [门槛下限, 25]。
 // 与同一局面板后验里这四个参数的 80% 区间宽度比，同一判据（≤ 4 倍）。进退出码的是 G_AR、a_R0、α_L：a_R0、α_L 是面板参数，
-// G_AR 由面板参数 H_AR、H0、κ 决定（面板的研发自动化日期跟着它）；α_X 不是面板参数，只报告。另报“先验中位”这个零信息的估计，
+// G_AR 由面板参数 v、a_R0 与撞墙决定（v1.4：max(下限, (logit 0.997 − logit a_R0)/v)·stall；v1.3.1 是 H_AR、H0、κ；面板的研发自动化日期跟着它）；α_X 不是面板参数，只报告。另报“先验中位”这个零信息的估计，
 // 作对照：攻击误差与它一样大，说明界面没有给出先验以外的东西。
 // 小行星带一轮之内的隐藏 T（M5 A5，进退出码）：同一个刚进阶段四的状态（tests/fixtures/save-v6-phase4.json，参考线种子 1）换世界线的 Tsp
 // （都 ≥ Tfloor），小行星带走一遍等配套 → 开轮 → 送电 → 进行中（中途改送电与配比），逐日比全部界面视图（selectAllViews）、小行星带公开视图
@@ -598,7 +598,7 @@ const AR0_PRIOR = priorOf('aR0'), AX_PRIOR = priorOf('aX');
 if (AR0_PRIOR.kind !== 'uniform' || AX_PRIOR.kind !== 'normal') throw new Error('check-leak.ts 假定 a_R0 的先验是均匀分布、α_X 的是截断正态');
 const AR0_LO = AR0_PRIOR.min, AR0_HI = AR0_PRIOR.max, AX_LO = AX_PRIOR.clampLo, AX_HI = AX_PRIOR.clampHi;
 const G_AR_HI = 25;
-/** 零信息的对照：先验中位那条世界线的四个参数（G_AR 由中位的 H_AR、H0、κ 推出）。 */
+/** 零信息的对照：先验中位那条世界线的四个参数（G_AR 由中位的 v、a_R0 按 v1.4 的式子推出，撞墙取 1；v1.3.1 是由 H_AR、H0、κ 推出）。 */
 const R_PRIOR_MEDIAN: Record<RKey, number> = { G_AR: REF.G_AR, aR0: REF.aR0, aL: REF.aL, aX: REF.aX };
 
 type RFit = Record<RKey, number> & { n: number };

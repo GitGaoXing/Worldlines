@@ -60,7 +60,7 @@ describe('priors', () => {
   });
 
   it('overrides behave like the prototype (including a G_AR override)', () => {
-    for (const over of [MEDIAN, { H_AR: 2000 }, { stall: 1 }, { winter: false, gov: false }, { G_AR: 2.5 }]) {
+    for (const over of [MEDIAN, { H_AR: 2000 }, { v: 0.6 }, { v: 1.5, stall: 1 }, { stall: 1 }, { winter: false, gov: false }, { G_AR: 2.5 }]) {
       const a = P.sampleParams(P.mulberry32(9), over), b = sampleParams(createRng(9), over as Partial<WorldParams>) as unknown as ProtoParams;
       expect(b).toEqual(a);
     }
@@ -88,14 +88,17 @@ describe('world line vs prototype run', () => {
   });
 
   it('reference world-line (MEDIAN) hits the published milestones', () => {
-    // v1.3：参考线 σ_R = 0.8（v1.2 是 1：AR 2029.9、AGI 2030.3、ASI 2032.8、机器人 10 亿台 2036.0）
+    // v1.4：参考线 v = 0.95，G_AR = (logit 0.997 − logit 0.70)/0.95 ≈ 5.22（v1.3.1 按 H_AR 是 3.36）：AR 2033.0、AGI 2033.7、ASI 2037.5、
+    // 机器人 10 亿台 2039.5
     const { ms } = runWorldLine(sampleParams(createRng(1), MEDIAN));
-    expect(ms.AR!.toFixed(1)).toBe('2030.0');
-    expect(ms.AGI!.toFixed(1)).toBe('2030.4');
-    expect(ms.ASI!.toFixed(1)).toBe('2033.7');
-    expect(ms.ROBOT1B!.toFixed(1)).toBe('2036.6');
-    // σ_R = 1 就是 v1.2 的参考线
-    const v12 = runWorldLine(sampleParams(createRng(1), { ...MEDIAN, sigR: 1 })).ms;
+    expect(ms.AR!.toFixed(1)).toBe('2033.0');
+    expect(ms.AGI!.toFixed(1)).toBe('2033.7');
+    expect(ms.ASI!.toFixed(1)).toBe('2037.5');
+    expect(ms.ROBOT1B!.toFixed(1)).toBe('2039.5');
+    // 旧式门槛（v1.3.1）：σ_R = 0.8 的参考线 AR 2030.0、AGI 2030.4、ASI 2033.7、机器人 10 亿台 2036.6；σ_R = 1 就是 v1.2 的参考线
+    const old = runWorldLine(sampleParams(createRng(1), MEDIAN, PRIORS, undefined, undefined, 'horizon')).ms;
+    expect([old.AR!.toFixed(1), old.AGI!.toFixed(1), old.ASI!.toFixed(1), old.ROBOT1B!.toFixed(1)]).toEqual(['2030.0', '2030.4', '2033.7', '2036.6']);
+    const v12 = runWorldLine(sampleParams(createRng(1), { ...MEDIAN, sigR: 1 }, PRIORS, undefined, undefined, 'horizon')).ms;
     expect([v12.AR!.toFixed(1), v12.AGI!.toFixed(1), v12.ASI!.toFixed(1), v12.ROBOT1B!.toFixed(1)]).toEqual(['2029.9', '2030.3', '2032.8', '2036.0']);
   });
 });

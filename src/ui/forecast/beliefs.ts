@@ -11,11 +11,12 @@ import type { PriorSpec } from '../../data/priors';
 
 /**
  * 滑杆候选参数，按敏感度排序（2,000 条、种子 20270101、推到 2100 年时，各参数对 AR、COG50、ASI、PHYS50
- * 四个里程碑秩相关绝对值的最大值。v1.3.1 重算，σ_R 进了敏感度的参数清单：H_AR 0.68、τ 0.44、g_S0 0.34、κ 0.31、T_ind 0.28，
- * 其后是 σ_R 0.25（ASI）、α_L 0.22；之前的版本是 H_AR 0.68、τ 0.39、g_S0 0.35、κ 0.31、T_ind 0.26、α_L 0.25）。
+ * 四个里程碑秩相关绝对值的最大值）。v1.4 重算：AR 门槛改由研究自动化斜率 v 定，v 0.64、τ 0.43、g_S0 0.33、
+ * （a_R0 0.32、撞墙 0.24 不能做滑杆：均匀分布与开关型均匀）、γ_rob 0.24、Δ_ROB 0.22、Δ_AGI 0.20、T_ind 0.18，其后是 α_X、α_L 0.13、
+ * σ_R 0.09；κ 不再影响门槛，降到 0.05，移出候选。v1.3.1 是 H_AR 0.68、τ 0.44、g_S0 0.34、κ 0.31、T_ind 0.28、σ_R 0.25、α_L 0.22。
  * 先验表里没有的键（例如改名之后）自动略过，不足时由当前推演的敏感度排名补齐。
  */
-export const BELIEF_CANDIDATES: readonly string[] = ['H_AR', 'tauDep', 'gS0', 'kappa', 'Tind', 'sigR', 'aL', 'dAGI', 'dROB'];
+export const BELIEF_CANDIDATES: readonly string[] = ['v', 'tauDep', 'gS0', 'gRob', 'dROB', 'dAGI', 'Tind', 'aL', 'aX', 'sigR'];
 /** 连续参数滑杆的个数。 */
 export const BELIEF_SLIDER_COUNT = 5;
 /** 滑杆的格数（范围等分）。 */

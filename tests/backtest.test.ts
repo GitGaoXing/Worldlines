@@ -108,7 +108,8 @@ describe('2019 backtest run', () => {
   it('indicators carry the agreed classes', () => {
     const byClass = (c: string): string[] => INDICATORS.filter((i) => i.kind === c).map((i) => i.id);
     // Starlink 订户的实际值是观测 → observed；入轨成本的实际值是第三方估计 → reference
-    expect(byClass('observed')).toEqual(['horizon', 'computeStock', 'capex', 'aiPower2027', 'starlink']);
+    // v1.4 加“2027 年前没到 AR”（世界线占比 ≥ 10% 即通过）
+    expect(byClass('observed')).toEqual(['horizon', 'computeStock', 'capex', 'aiPower2027', 'notAR2027', 'starlink']);
     expect(byClass('consistency')).toEqual(['aR2027', 'aCog2027', 'speedup2027']);
     expect(byClass('reference')).toEqual(['trainingRun', 'launchCost', 'starlinkByCount']);
     expect(byClass('pending')).toEqual([]);

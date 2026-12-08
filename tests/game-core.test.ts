@@ -79,6 +79,9 @@ describe('初始状态与 START 数据一致', () => {
     expect(json(createInitialState(SEED))).toBe(json(s));
     expect(createInitialState(SEED, { worldLine: 'reference' }).world.params.H_AR).toBe(20000);
     expect(createInitialState(SEED + 1).world.params.H_AR).not.toBe(s.world.params.H_AR);
+    // v1.4：AR 门槛由研究自动化斜率 v 定；参考世界线取先验中位 0.95，抽样世界线各自不同
+    expect(createInitialState(SEED, { worldLine: 'reference' }).world.params.v).toBe(0.95);
+    expect(createInitialState(SEED + 1).world.params.v).not.toBe(s.world.params.v);
   });
 });
 
@@ -192,7 +195,8 @@ describe('选择器与瓶颈分析', () => {
     expect(['power', 'heat', 'chips']).toContain(build.design.binding);
     expect(build.design.effectiveW).toBe(Math.min(build.design.powerW, build.design.heatW, build.design.chipW));
     const text = JSON.stringify([bar, selectCompanyTab(s), selectLaunchTab(s), build]);
-    for (const hidden of ['slip', 'trueDays', 'gridReadyDay', 'reviewEndDay', 'H_AR', 'G_AR']) expect(text).not.toContain(hidden);
+    // v1.4 加 v 与 λ_AL：v 是单字母，查 JSON 里的键 "v":
+    for (const hidden of ['slip', 'trueDays', 'gridReadyDay', 'reviewEndDay', 'H_AR', 'G_AR', '"v":', 'lamAL']) expect(text).not.toContain(hidden);
   });
   it('集团瓶颈取利用率最高的一环', () => {
     const s = createInitialState(SEED);

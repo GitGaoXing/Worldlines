@@ -18,6 +18,7 @@ import type { StoredReading } from './storage';
 /** 输入框里的单位换算（只是显示单位，不是模型参数）：份额按百分数输入，收入按亿美元输入。 */
 const INPUT_UNITS: Partial<Record<ObservationQuantity, { factor: number; unit: string }>> = {
   cogShareInUse: { factor: 0.01, unit: '%' },
+  anthropicAL4Share: { factor: 0.01, unit: '%' },
   labRevenueUSDPerYear: { factor: 1e8, unit: '亿美元/年' },
 };
 const unitOf = (q: ObservationQuantity) => INPUT_UNITS[q] ?? { factor: 1, unit: QUANTITY_LABELS[q].unit };
@@ -34,6 +35,7 @@ function obsInterval(o: Observation): string {
   if (o.ci95) return `95% 区间 ${formatObsValue(o.quantity, o.ci95[0])}–${formatObsValue(o.quantity, o.ci95[1])}`;
   if (o.logSd !== undefined) return `对数标准差 ${formatNumber(o.logSd)}`;
   if (o.sd !== undefined) return `标准差 ${formatObsValue(o.quantity, o.sd)}`;
+  if (o.logitSd !== undefined) return `logit 标准差 ${formatNumber(o.logitSd)}`;
   return '';
 }
 
