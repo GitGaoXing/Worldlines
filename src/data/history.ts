@@ -737,9 +737,9 @@ export const HISTORY = {
         quality: 'secondary',
       },
       {
-        t: 2025.75,
+        t: 2026.74,
         value: 70e9,
-        asOf: '2025-09-29',
+        asOf: '2026-09-29',
         source: 'https://axios.com/2026/09/29/scoop-openais-annual-recurring-revenue-nears-70b',
         label: 'OpenAI',
         quality: 'secondary',

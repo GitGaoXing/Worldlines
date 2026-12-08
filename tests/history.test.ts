@@ -79,7 +79,7 @@ describe('spot checks against START_2027.md', () => {
     expect(y2026?.value).toBe(129);
   });
 
-  it('labRevenue: OpenAI ~70e9 (2025-09-29) and Anthropic ~81e9 (2026-10-31) anchors present', () => {
+  it('labRevenue: OpenAI ~70e9 (2026-09-29) and Anthropic ~81e9 (2026-10-31) anchors present', () => {
     const points = HISTORY.labRevenue.points;
     const openai = points.find((p) => p.label === 'OpenAI');
     const anthropic = points.find((p) => p.label === 'Anthropic' && p.asOf === '2026-10-31');
