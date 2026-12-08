@@ -436,7 +436,7 @@ function migrate6to7(o: Json): Json {
 
 /**
  * （P5）events.publicWeeks、signals.exoPending 与 signals.fpwPublic：缺的补上（publicWeeks 用 selectors.reconstructPublicWeeks 还原，
- * exoPending 从空串起，fpwPublic 取存档当时的真值 H100 × 10^eff），已有的原样保留；forceFpw 时 fpwPublic 不管有没有都置为真值
+ * exoPending 从空串起，fpwPublic 取存档当时的真值 H100 × 10^eff；M5 LKF 起 signals.snapPending 从空数组起），已有的原样保留；forceFpw 时 fpwPublic 不管有没有都置为真值
  * （6 → 7 迁移：3 → 4 迁移已经按当前的 initSignals 放了 H100 起点值）。6 → 7 迁移与第 7 版开发存档的读档补丁共用。
  */
 function p5Fields(o: Json, forceFpw: boolean): { events: Json; signals: Json } {
@@ -444,6 +444,8 @@ function p5Fields(o: Json, forceFpw: boolean): { events: Json; signals: Json } {
   const events = ev.publicWeeks !== null && typeof ev.publicWeeks === 'object' ? ev
     : { ...ev, publicWeeks: reconstructPublicWeeks(o as unknown as Pick<GameState, 'events' | 'world'>) };
   let signals = typeof sg.exoPending === 'string' ? sg : { ...sg, exoPending: '' };
+  // （M5 LKF）季度市场快照的面板记录从读档起记（读档之前的读数没有 snaps，面板不加这一项；之后的从下一个季度边界起有）
+  if (!Array.isArray(signals.snapPending)) signals = { ...signals, snapPending: [] };
   if (forceFpw || typeof sg.fpwPublic !== 'number') {
     const eff = ((o.world as Json).state as Json).eff as number;
     signals = { ...signals, fpwPublic: frontierFlopsPerWattFromEff(eff) };

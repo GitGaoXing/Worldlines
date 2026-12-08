@@ -63,11 +63,21 @@ export const SIGNAL_CHUNK_TARGET_MS = 4000;
 /** 每段最多几组读数。 */
 export const SIGNAL_CHUNK_MAX = 16;
 
+/** （M5 LKF）快照记录里逐条比较、混进指纹的字段（顺序固定）。 */
+const SNAP_FIELDS = ['day', 'hardwareOOM', 'softwareOOM', 'dGdtPerYear', 'aiPowerGW', 'shockMult', 'varHw', 'varSw', 'varRate', 'varPower'] as const;
+
+function sameSnaps(a: SignalReading['snaps'], b: SignalReading['snaps']): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) for (const f of SNAP_FIELDS) if (!Object.is(a[i][f], b[i][f])) return false;
+  return true;
+}
+
 function sameReading(x: SignalReading, y: SignalReading): boolean {
   if (x === y) return true;
   if (x.day !== y.day || !Object.is(x.t, y.t) || x.exo !== y.exo) return false;   // M5 P5：外部输入时间线也比
   for (const k of ALL_SIGNAL_KINDS) if (!Object.is(x.values[k], y.values[k]) || !Object.is(x.logSd[k], y.logSd[k])) return false;
-  return true;
+  return sameSnaps(x.snaps, y.snaps);   // M5 LKF：季度市场快照的面板记录也比
 }
 
 /** b 是否以 a 为前缀（逐位比较，与 signalPanel 的增量缓存同一口径）。 */
@@ -154,8 +164,8 @@ const FNV_OFFSET_B = 0x01000193 ^ 0x5bd1e995;
 const FNV_PRIME = 0x01000193;
 /** 指纹里“用公开事件”和“一个事件”的标记（与读数的数值不会混淆：读数的每一项前面都有游戏日和时刻）。 */
 const MARK_EVENTS = -1, MARK_EVENT = -2;
-/** （M5 P5）读数里的额外信号、外部输入时间线的标记。 */
-const MARK_EXTRA = -3, MARK_EXO = -4;
+/** （M5 P5）读数里的额外信号、外部输入时间线的标记；（M5 LKF）季度市场快照记录的标记。 */
+const MARK_EXTRA = -3, MARK_EXO = -4, MARK_SNAPS = -5;
 
 /**
  * 每个时间线前缀的缓存键：keys[L] 对应时间线（timelineOf）的前 L 项（L = 0 … 长度；没有事件时就是前 L 组读数）。
@@ -189,6 +199,11 @@ export function readingPrefixKeys(seed: number, readings: readonly SignalReading
       if (r.exo !== undefined) {
         mix(MARK_EXO); mix(r.exo.length);
         for (let c = 0; c < r.exo.length; c++) mix(r.exo.charCodeAt(c));
+      }
+      // M5 LKF：季度市场快照的面板记录（有才混；没有它的旧读数，指纹与之前相同）
+      if (r.snaps !== undefined) {
+        mix(MARK_SNAPS); mix(r.snaps.length);
+        for (const x of r.snaps) for (const f of SNAP_FIELDS) mix(x[f]);
       }
     } else {
       mix(MARK_EVENT); mix(it.event.week);

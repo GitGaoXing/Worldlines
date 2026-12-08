@@ -268,8 +268,9 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     // ② 第 5 版新加的字段（含每颗卫星规格里新加的键）与当前代码同一局第 800 天的值相同（桩字段另比；在轨比功率是按机队算的读数，
     //    两条历史累加的顺序不同，末位会差，比到 1e-9）。形状与当前代码相同。
     const fresh = freshAt800();
-    // M5 P5：读数的 exo 与每瓦算力是可选项，P5 之前出的读数没有（面板跳过、按纯世界线推那几周），只在当前代码这一局里有
-    const p5Optional = /^signals\.readings\[0\]\.(exo|values\.frontierFlopsPerWatt|logSd\.frontierFlopsPerWatt)：只在后者$/;
+    // M5 P5：读数的 exo 与每瓦算力是可选项，P5 之前出的读数没有（面板跳过、按纯世界线推那几周），只在当前代码这一局里有；
+    // M5 LKF：读数的 snaps（季度市场快照的面板记录）同样是可选项
+    const p5Optional = /^signals\.readings\[0\]\.(exo|snaps|values\.frontierFlopsPerWatt|logSd\.frontierFlopsPerWatt)：只在后者$/;
     expect(shapeDiff(m, fresh).filter((d) => !p5Optional.test(d))).toEqual([]);
     // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch，6 → 7 按当前节点表重算科技缓存，这两个键跟着变
     expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual([

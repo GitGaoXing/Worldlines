@@ -51,6 +51,11 @@
 //   frontierFlopsPerWatt)，出读数那天更新（tick 12b），第二天起 chips（4）、markets（8b）读到。取累计最大值而不是最新一组：读数带
 //   ±2% 的对数噪声，取最新值会让在用芯片的能效随噪声倒退；世界能效单调不减，增长期最大值几乎就是最新读数，平台期略偏高（≤ 噪声的
 //   上尾）。存档迁移（6 → 7）时置为当时的真值一次：旧版本的建造页已经逐日显示过它，置真值不多泄露，也免得能效一下退回 H100。
+// 【M5 LKF】季度市场快照进信号面板的似然（check:leak“推进速度”：拿表格做回归的玩家不该比面板更有把握）：
+// - 每个季度边界（含第 0 天）这一天若是快照的数据日期（markets.snapshot.asOfDay = 今天：第 91q − 1 天刚取的、或开局那份），
+//   把它的前沿三项与 AI 用电连同冲击的公开口径记成一条 markets.MarketSnapObs，追加到 snapPending；出读数那天整段搬进这组读数的
+//   snaps（开局那份随第一组读数一起给，之后每组一份），snapPending 清空。读数里没有 snaps = 旧存档的读数，面板跳过。
+// - 只读 markets 切片（快照、冲击方差）与 meta.marketShockFactor（仪器），不抽随机数：游戏的推进逐位不变。
 // 【不许碰】别的切片；SIGNAL_KINDS 的成员和顺序（改要同步 observations.SIGNAL_NOISE、signalPanel.ts，并先和调度方商量）。
 
 import {
@@ -65,6 +70,7 @@ import { doublingDaysFromLog10, frontierFlopsPerWattFromEff, labRevenueFromCogSh
 import { dayToYear, isQuarterStart, isYearStart, yearIndex } from './calendar';
 import { spotBaseUsdPerWYear } from './compute';
 import { logEvent, openDecision } from './events';
+import { frontierSnapshotObs, type MarketSnapObs } from './markets';
 import { neuralinkLevel } from './oversight';
 import { instrumentNoiseFactor } from './meta';
 import { gaussian, type RngStreams, type StreamId } from './random';
@@ -132,6 +138,11 @@ export interface SignalReading {
    * 每周 EXO_WEEK_CHARS 个字符（encodeExoWeek）。没有 = 没有记录（旧存档读档之前的读数，面板按纯世界线推）。
    */
   exo?: string;
+  /**
+   * （M5 LKF）上一组读数以来公开的季度市场快照（前沿三项与 AI 用电，连同冲击的公开口径；见文件头【M5 LKF】），按数据日期排；
+   * 第一组读数带开局那份和第 91 天那份，之后每组一份。没有 = 旧存档的读数（面板不加这一项）。
+   */
+  snaps?: MarketSnapObs[];
 }
 
 /** 题型（M5）：年终里程碑题 / 复制题（下一轮会不会在 X 天内完成）/ 参数题（T 是否短于 X 年，揭晓时结算）。 */
@@ -208,10 +219,14 @@ export interface SignalsState {
    * 不读 world.state.eff：游戏里的值只是面板似然拿到的同一组季度读数的确定函数，不多带面板没有的信息。
    */
   fpwPublic: number;
+  /** （M5 LKF）上一组读数之后公开的季度市场快照记录，出下一组读数时整段搬进那组读数的 snaps。都是界面上能读出的公开量。 */
+  snapPending: MarketSnapObs[];
 }
 
 export function initSignals(_ctx: InitContext): SignalsState {
-  return { readings: [], prevTrue: null, questions: [], nextQuestionId: 1, exoPending: '', fpwPublic: START.engineering.chipEfficiencyH100.value };
+  return {
+    readings: [], prevTrue: null, questions: [], nextQuestionId: 1, exoPending: '', fpwPublic: START.engineering.chipEfficiencyH100.value, snapPending: [],
+  };
 }
 
 /** （M5 P5，W-22）新的一组读数进来后更新公开的每瓦算力：取累计最大值（读数噪声不让能效倒退）。读数里没有这一项时不变。 */
@@ -497,12 +512,16 @@ export function stepSignals(s: GameState): void {
   const sg = s.signals;
   if (sg.questions.length > 0) settleQuestions(s);
   if (isQuarterStart(s.day)) {
+    // （M5 LKF）今天公开的季度市场快照（第 91q − 1 天刚取的，或开局那份）记一条，随这组（或下一组）读数进面板
+    if (s.markets.snapshot.asOfDay === s.day) sg.snapPending.push(frontierSnapshotObs(s));
     const cur = signalTruthNow(s);
     const prev = sg.prevTrue;
     if (s.day > 0 && prev !== null && Math.abs(cur.t - prev.t - SIGNAL_INTERVAL_YEARS) < T_EPS) {
       const r = makeSignalReading(s.rng, s.day, cur.t, trueSignalValues(cur, prev), signalNoiseMultipliers(s));
       // （M5 P5）上一组读数以来的外部输入搬进这组读数（没有记录时不写这个字段）
       if (sg.exoPending.length > 0) { r.exo = sg.exoPending; sg.exoPending = ''; }
+      // （M5 LKF）上一组读数以来的快照记录同样搬进来
+      if (sg.snapPending.length > 0) { r.snaps = sg.snapPending; sg.snapPending = []; }
       sg.fpwPublic = publicFpwAfter(sg.fpwPublic, r);
       sg.readings.push(r);
       if (sg.readings.length > SIGNAL_LOG_CAP) sg.readings.splice(0, sg.readings.length - SIGNAL_LOG_CAP);

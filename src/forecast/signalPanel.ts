@@ -40,6 +40,17 @@
 //     stats.recordDerives）。这样缓存的 SMC 状态从不用到还不知道的外部输入，增量与从头算逐位相同。
 //   - 每瓦算力（M5 P5）：季度读数多一种“世界前沿的每瓦算力”（H100 × 10^eff，不含玩家的科技倍数），进似然；粒子记录 eff。
 //     旧读数没有它时静默跳过。
+//   - 季度市场快照（M5 LKF；check:leak“推进速度”：拿快照表格对时间跨度做回归的玩家比面板尖 8.9 倍）：读数里的 snaps 是上一组读数以来
+//     公开的快照（sim/markets.MarketSnapObs：前沿的算力进步 hw、软件效率进步 sw、推进速度 dG/dt、全球 AI 用电 P，连同仪器倍数 f 与
+//     取快照时冲击的方差 v）。冲击照 markets.ts：hw、sw 是加性 AR(1)，y = 真值 + σf·z − σ²f²v·ln10/2（σ = MARKET_SHOCK_FRONTIER_SD_OOM）；
+//     dG/dt 与 P 是对数正态因子，y = 真值 · exp(σf·z − σ²f²v/2)。z 是标准化的 AR(1)：z ← ρz + √(1−ρ²)w，ρ = MARKET_SHOCK_RHO。
+//     给定粒子，z 由快照值精确反解（f、v 都是公开量），似然是精确的高斯 AR(1)：同一种冲击按数据日期排成一条链，链首 z ~ N(0, v)，
+//     之后 z − ρ^m·z_前 ~ N(0, 1 − ρ^{2m})（m = 两份快照之间取快照的次数）；开局方差从 0 长起的那几季由记下的 v 自动给出，v = 0 的
+//     （开局的 hw、sw、P，真值对所有世界线都一样）不进似然，下一份当链首。两份之间 v 对不上 AR(1) 的递推（存档迁移把冲击清零过）就断链。
+//     常数项都略去（与 kernelLogLik 一样每项 ≤ 0，提前拒绝仍是精确的）；变量替换的雅可比只含快照值与公开常数，与粒子无关。
+//     时点：快照在第 91q − 1 天、世界层那天走步之前取（第 13q − 1 周的读数：observeWorld(第 13q − 1 周的状态, 第 13q − 2 步的外部输入)），
+//     dG/dt = (G_{13q−1} − G_{13q−2})·52（相邻两周读数之差），所以粒子在这两周也记一行（markets.snapshotWorldWeek）；开局快照是第 0 周，
+//     dG/dt 取纯世界线向前一步（state.startReading 的同一算法，REC_G1）。这几项算在带着它们的那组读数里。
 // 计算机随机数只来自主种子派生的 deriveStreamSeed(seed, 'signalPanel')，不用、也不改状态里的随机流。结果对同一 (seed, readings, events) 逐位相同。
 // 算力租金（computeRentUsdPerWYear）是游戏层的量，世界线里没有对应的序列：不进似然，只显示（skipped 里写明原因）。
 //
@@ -52,6 +63,7 @@
 //   （tools/check-signals.ts 合并判定）。
 
 import {
+  MARKET_SHOCK_FRONTIER_RATE_SD, MARKET_SHOCK_FRONTIER_SD_OOM, MARKET_SHOCK_POWER_SD, MARKET_SHOCK_RHO, MARKET_SNAPSHOT_INTERVAL_DAYS,
   SIGNAL_INTERVAL_DAYS, SIGNAL_PANEL_CANDIDATES, SIGNAL_PANEL_ESS_FRACTION, SIGNAL_PANEL_EVENT_EPS, SIGNAL_PANEL_FREE_SWEEPS,
   SIGNAL_PANEL_HORIZON_T, SIGNAL_PANEL_INTERVAL, SIGNAL_PANEL_MAX_TEMPER_STEPS, SIGNAL_PANEL_MOVED_TARGET, SIGNAL_PANEL_MOVES_MAX,
   SIGNAL_PANEL_MOVES_MIN, SIGNAL_PANEL_PROPOSAL_SCALE, SIGNAL_PANEL_RHOS, SIGNAL_PANEL_STALL_STEP, SIGNAL_PANEL_TEMPER_MOVES_MAX,
@@ -59,11 +71,15 @@ import {
   SIGNAL_PANEL_STEP_MUL_MAX, SIGNAL_PANEL_STEP_SPREAD,
 } from '../data/balance';
 import {
-  G_THRESHOLD_FLOOR, GOV_TRIGGER_OOM, PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type PriorSpec, type WorldParams,
+  G_THRESHOLD_FLOOR, GOV_TRIGGER_OOM, LN10, PRIORS, sampleParams, STEPS_PER_YEAR, T0, type ParamKey, type PriorSpec, type WorldParams,
 } from '../data/priors';
 import { isoGameDate } from '../sim/calendar';
+import {
+  advanceMarketShock, initialMarketShock, shockedSnapshot, snapshotObsOf, snapshotWorldWeek, type MarketSnapObs,
+} from '../sim/markets';
 import { createRng, gauss, Z95, type Rng } from '../sim/rng';
 import { createStreams, deriveStreamSeed } from '../sim/random';
+import { startReading, toReading } from '../sim/state';
 import {
   ALL_SIGNAL_KINDS, cappedDoublingDays, decodeExoInto, exoWeeks, EXTRA_SIGNAL_LABELS, makeSignalReading, SIGNAL_INTERVAL_YEARS, SIGNAL_KINDS,
   SIGNAL_LABELS, trueSignalValues, type AnySignalKind, type SignalPrevTrue, type SignalReading,
@@ -453,10 +469,11 @@ export function readingsToObservations(readings: readonly SignalReading[]): Pane
 }
 
 /**
- * 粒子记录的七个量（每个记录周一行）：时间跨度、AI 用电、认知份额、研发提速、机器人年产、公开事件的状态位，和（M5 P5）每瓦算力的
- * 累计进步 eff（这一周的状态值，OOM）。
+ * 粒子记录的量（每个记录周一行）：时间跨度、AI 用电、认知份额、研发提速、机器人年产、公开事件的状态位，（M5 P5）每瓦算力的
+ * 累计进步 eff（这一周的状态值，OOM），和（M5 LKF）季度市场快照要的前沿算力进步 lnC/ln10、软件效率进步 lnS/ln10、这一周读数的 G，
+ * 以及只在第 0 周有的“纯世界线向前一步的 G”（开局快照的推进速度；用不到或不是第 0 周时为 NaN）。
  */
-const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_EV = 5, REC_EFF = 6, REC_W = 7;
+const REC_H = 0, REC_P = 1, REC_COG = 2, REC_SPEED = 3, REC_PROD = 4, REC_EV = 5, REC_EFF = 6, REC_HW = 7, REC_SW = 8, REC_G = 9, REC_G1 = 10, REC_W = 11;
 /** 预测器：观测量 → 用哪几列、怎么算。 */
 const PRED_HORIZON = 0, PRED_DOUBLING = 1, PRED_SPEEDUP = 2, PRED_REVENUE = 3, PRED_POWER = 4, PRED_ROBOTS = 5, PRED_ROBOTS_POINT = 6, PRED_FPW = 7;
 
@@ -469,11 +486,46 @@ interface PlannedObs {
   /** 窗口长度，年。 */
   years: number;
 }
+/** （M5 LKF）快照进似然的四项：前沿算力进步、软件效率进步（加性，OOM）、推进速度、全球 AI 用电（对数正态因子）。 */
+const SNAP_HW = 0, SNAP_SW = 1, SNAP_RATE = 2, SNAP_POW = 3;
+const SNAP_FIELDS = ['hardwareOOM', 'softwareOOM', 'dGdtPerYear', 'aiPowerGW'] as const;
+const SNAP_VAR_FIELDS = ['varHw', 'varSw', 'varRate', 'varPower'] as const;
+/** 各项冲击的标准差（markets.ts 写快照的同一组常数）。 */
+const SNAP_SD = [MARKET_SHOCK_FRONTIER_SD_OOM, MARKET_SHOCK_FRONTIER_SD_OOM, MARKET_SHOCK_FRONTIER_RATE_SD, MARKET_SHOCK_POWER_SD];
+const SNAP_RHO2 = MARKET_SHOCK_RHO * MARKET_SHOCK_RHO;
+/** 相邻两份快照的方差与 AR(1) 递推对得上的相对容差（逐季递推与闭式 ρ^{2m} 只差舍入）。 */
+const SNAP_VAR_TOL = 1e-9;
+
+/**
+ * （M5 LKF）一份季度市场快照里的一项（见文件头）：给定粒子，z = (y − 真值 + mu)/sdF（加性）或 (ln(y/真值) + mu)/sdF（对数正态）；
+ * 对数似然 = −(z − rhoM·z_前)² · halfInvVar（链首没有 prev，rhoM 为 0）。
+ */
+interface PlannedSnap {
+  /** SNAP_HW / SNAP_SW / SNAP_RATE / SNAP_POW。 */
+  kind: number;
+  /** 快照值。 */
+  y: number;
+  /** 冲击的标准差（乘过仪器倍数）σf。 */
+  sdF: number;
+  /** 期望修正：加性 σ²f²v·ln10/2，对数正态 σ²f²v/2。 */
+  mu: number;
+  /** 快照那一周的记录行；推进速度另要上一周的记录行 row1（快照在第 0 周时为 −1，改用这一行的 REC_G1）。 */
+  row: number;
+  row1: number;
+  /** 链上的前一项（同一种冲击、更早的快照）；链首为 null。 */
+  prev: PlannedSnap | null;
+  rhoM: number;
+  /** 1 / (2·条件方差)：链首是 1/(2v)，否则 1/(2(1 − ρ^{2m}))。 */
+  halfInvVar: number;
+}
+
 interface PlannedGroup {
   /** 这组观测的周序号（第几次 step）与记录行号。 */
   week: number;
   row: number;
   obs: PlannedObs[];
+  /** （M5 LKF）带在这组读数里的季度市场快照各项。 */
+  snaps: PlannedSnap[];
   ids: string[];
   /** 这一周公开事件的状态位（PUBLIC_EVENT_KINDS）与观测了哪几位（不用公开事件时为 0）。 */
   evBits: number;
@@ -494,6 +546,8 @@ interface Plan {
   exo: ExoTable | null;
   /** 第 0 周到最后一组读数那一周之间没有外部输入记录、按纯世界线推的周数。 */
   exoMissing: number;
+  /** （M5 LKF）开局快照的推进速度进了似然：第 0 周的记录要算 REC_G1。 */
+  needG1: boolean;
 }
 
 /**
@@ -578,6 +632,7 @@ const REC_EXO: WorldExo = { extraComputeRel: 0, frontierG: null };
 const CMP_EXO_A: WorldExo = { extraComputeRel: 0, frontierG: null };
 const CMP_EXO_B: WorldExo = { extraComputeRel: 0, frontierG: null };
 const REC_D: WorldDerived = createDerived();
+const G1_D: WorldDerived = createDerived();
 const NO_STEP_OPTS: StepOptions = {};
 
 /** 小数年 → 周序号；不在周边界上返回 −1。 */
@@ -635,6 +690,12 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
       if (w0 === undefined || e.week < w0) evWeek[e.kind] = e.week;
     }
   }
+  const snapKeep = collectSnapshots(sorted, skipped);
+  for (const { w, wr } of snapKeep) {
+    weekSet.add(wr);
+    weekSet.add(w);
+    if (w >= 1) weekSet.add(w - 1);
+  }
   const weeks = [...weekSet].sort((a, b) => a - b);
   const rowOf = new Map<number, number>();
   weeks.forEach((w, i) => rowOf.set(w, i));
@@ -645,7 +706,7 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
     if (!g) {
       let bits = 0;
       if (evWeek) for (const k of PUBLIC_EVENT_KINDS) { const ew = evWeek[k]; if (ew !== undefined && ew <= w) bits |= EV_BIT[k]; }
-      g = { week: w, row: rowOf.get(w) as number, obs: [], ids: [], evBits: bits, evMask: evWeek ? EV_ALL : 0, evLnHit, evLnMiss };
+      g = { week: w, row: rowOf.get(w) as number, obs: [], snaps: [], ids: [], evBits: bits, evMask: evWeek ? EV_ALL : 0, evLnHit, evLnMiss };
       byWeek.set(w, g);
     }
     return g;
@@ -655,6 +716,7 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
     g.obs.push({ pred: predOf(o), kernel: observationKernel(o), iT: rowOf.get(w) as number, iS: ws >= 0 ? (rowOf.get(ws) as number) : -1, years: o.t - (o.tStart ?? o.t) });
     g.ids.push(o.id);
   }
+  const needG1 = planSnapshots(snapKeep, rowOf, group, skipped);
   const groups = [...byWeek.values()].sort((a, b) => a.week - b.week);
   const used: string[] = [];
   for (const g of groups) {
@@ -662,7 +724,84 @@ function buildPlan(readings: readonly SignalReading[], events: readonly PublicWo
     used.push(...g.ids);
   }
   const exo = buildExoTable(sorted);
-  return { weeks, groups, used, skipped, evWeek, exo, exoMissing: exoMissingWeeks(exo, weeks.length > 0 ? weeks[weeks.length - 1] : 0) };
+  return { weeks, groups, used, skipped, evWeek, exo, exoMissing: exoMissingWeeks(exo, weeks.length > 0 ? weeks[weeks.length - 1] : 0), needG1 };
+}
+
+/** （M5 LKF）收下的一份快照：数据日期对应的世界层周 w，和带着它的那组读数的周 wr（w ≤ wr）。 */
+interface SnapKeep {
+  o: MarketSnapObs;
+  w: number;
+  wr: number;
+}
+
+function snapId(day: number, c: number): string {
+  return `snap-${day}-${SNAP_FIELDS[c]}`;
+}
+
+/**
+ * （M5 LKF）按读数的先后收快照：数据日期必须是非负整数、严格递增（重复或倒退的跳过），仪器倍数为正、方差非负有限，
+ * 且取快照那一周不晚于带着它的读数那一周。只看前面的读数就能定下前面的部分，所以计划的前缀只由前缀的读数决定（增量缓存要它）。
+ */
+function collectSnapshots(sorted: readonly SignalReading[], skipped: { id: string; reason: string }[]): SnapKeep[] {
+  const out: SnapKeep[] = [];
+  let lastDay = -Infinity;
+  for (const r of sorted) {
+    if (r.snaps === undefined) continue;
+    const wr = weekOf(r.t);
+    for (const o of r.snaps) {
+      const id = `snap-${String(o.day)}`;
+      const varsOk = SNAP_VAR_FIELDS.every((k) => Number.isFinite(o[k]) && o[k] >= 0);
+      if (!(Number.isInteger(o.day) && o.day >= 0 && Number.isFinite(o.shockMult) && o.shockMult > 0 && varsOk)) {
+        skipped.push({ id, reason: '快照记录不合法（日期、仪器倍数或冲击方差）' });
+        continue;
+      }
+      const w = snapshotWorldWeek(o.day);
+      if (wr < 0 || w > wr) { skipped.push({ id, reason: '快照的日期晚于带着它的读数，或读数时刻不在周边界上' }); continue; }
+      if (!(o.day > lastDay)) { skipped.push({ id, reason: '快照的数据日期重复或倒退' }); continue; }
+      lastDay = o.day;
+      out.push({ o, w, wr });
+    }
+  }
+  return out;
+}
+
+/**
+ * （M5 LKF）把收下的快照排成似然项，挂进带着它们的那组读数（group(wr)）；返回开局快照的推进速度是否进了似然（needG1）。
+ * 每一项单独成链（同一种冲击、按数据日期）：方差为 0 的（真值对所有世界线都一样，冲击恰为 0）不进似然、断链；值不合法的跳过、
+ * 不断链（下一份按隔了几次取快照接上）；与前一份隔的天数不是取快照间隔的正整数倍、或方差对不上 AR(1) 递推的断链，从这一份重新起头。
+ */
+function planSnapshots(
+  keep: readonly SnapKeep[], rowOf: ReadonlyMap<number, number>, group: (w: number) => PlannedGroup, skipped: { id: string; reason: string }[],
+): boolean {
+  const last: (PlannedSnap | null)[] = [null, null, null, null];
+  const lastDay = [0, 0, 0, 0], lastVar = [0, 0, 0, 0];
+  let needG1 = false;
+  for (const { o, w, wr } of keep) {
+    const f = o.shockMult;
+    for (let c = 0; c < SNAP_FIELDS.length; c++) {
+      const y = o[SNAP_FIELDS[c]], v = o[SNAP_VAR_FIELDS[c]];
+      if (!(v > 0)) { last[c] = null; continue; }
+      const okY = Number.isFinite(y) && (c === SNAP_RATE ? y !== 0 : c === SNAP_POW ? y > 0 : true);
+      if (!okY) { skipped.push({ id: snapId(o.day, c), reason: '快照值不是有限数（推进速度不能为 0，用电须为正）' }); continue; }
+      let prev = last[c], rhoM = 0, condVar = v;
+      if (prev !== null) {
+        const m = (o.day - lastDay[c]) / MARKET_SNAPSHOT_INTERVAL_DAYS;
+        const r2m = Number.isInteger(m) && m >= 1 ? Math.pow(SNAP_RHO2, m) : NaN;
+        if (Math.abs(v - (r2m * lastVar[c] + 1 - r2m)) <= SNAP_VAR_TOL * Math.max(1, v)) { rhoM = Math.pow(MARKET_SHOCK_RHO, m); condVar = 1 - r2m; }
+        else prev = null;
+      }
+      const sdF = SNAP_SD[c] * f;
+      const mu = c === SNAP_HW || c === SNAP_SW ? (sdF * sdF * v * LN10) / 2 : (sdF * sdF * v) / 2;
+      const row1 = c === SNAP_RATE && w >= 1 ? (rowOf.get(w - 1) as number) : -1;
+      if (c === SNAP_RATE && w === 0) needG1 = true;
+      const sp: PlannedSnap = { kind: c, y, sdF, mu, row: rowOf.get(w) as number, row1, prev, rhoM, halfInvVar: 1 / (2 * condVar) };
+      const g = group(wr);   // 只在真有一项进似然时才建组（不凭空多出一组）
+      g.snaps.push(sp);
+      g.ids.push(snapId(o.day, c));
+      last[c] = sp; lastDay[c] = o.day; lastVar[c] = v;
+    }
+  }
+  return needG1;
 }
 
 /** 一条世界线（粒子）对一个观测的模型读数。 */
@@ -680,9 +819,38 @@ function predictRec(rec: ArrayLike<number>, o: PlannedObs): number {
   }
 }
 
+/**
+ * （M5 LKF）一条世界线在快照那一周的真值（与游戏的 world.reading 同口径）：算力、软件进步取那一周记录的 lnC/ln10、lnS/ln10，
+ * 用电取 REC_P；推进速度 = (这一周的 G − 上一周的 G) × 52，开局那份 = (纯世界线向前一步的 G − 第 0 周的 G) × 52。
+ */
+function snapPred(rec: ArrayLike<number>, sp: PlannedSnap): number {
+  const t = sp.row * REC_W;
+  switch (sp.kind) {
+    case SNAP_HW: return rec[t + REC_HW];
+    case SNAP_SW: return rec[t + REC_SW];
+    case SNAP_POW: return rec[t + REC_P];
+    default: return sp.row1 >= 0 ? (rec[t + REC_G] - rec[sp.row1 * REC_W + REC_G]) * STEPS_PER_YEAR : (rec[t + REC_G1] - rec[t + REC_G]) * STEPS_PER_YEAR;
+  }
+}
+
+/** （M5 LKF）由快照值与粒子的真值反解出的标准化冲击 z（真值与快照异号、为 0 时是 NaN 或 ±∞）。 */
+function snapZ(rec: ArrayLike<number>, sp: PlannedSnap): number {
+  const pred = snapPred(rec, sp);
+  return sp.kind === SNAP_HW || sp.kind === SNAP_SW ? (sp.y - pred + sp.mu) / sp.sdF : (Math.log(sp.y / pred) + sp.mu) / sp.sdF;
+}
+
+/** （M5 LKF）一项快照的对数似然（省略常数，≤ 0）：−(z − ρ^m·z_前)²/(2·条件方差)；反解不出（NaN）记 −∞。 */
+function snapLogLik(rec: ArrayLike<number>, sp: PlannedSnap): number {
+  const z = snapZ(rec, sp);
+  const e = sp.prev === null ? z : z - sp.rhoM * snapZ(rec, sp.prev);
+  const l = -e * e * sp.halfInvVar;
+  return Number.isNaN(l) ? -Infinity : l;
+}
+
 function groupLogLik(rec: ArrayLike<number>, g: PlannedGroup): number {
   let s = 0;
   for (const o of g.obs) s += kernelLogLik(o.kernel, predictRec(rec, o));
+  for (const sp of g.snaps) s += snapLogLik(rec, sp);
   if (g.evMask !== 0) {
     const miss = popcount((rec[g.row * REC_W + REC_EV] ^ g.evBits) & g.evMask);
     s += miss * g.evLnMiss + (popcount(g.evMask) - miss) * g.evLnHit;
@@ -700,7 +868,7 @@ interface Particle {
   p: WorldParams;
   /** 世界层状态：已推进 s.k 周。 */
   s: WorldState;
-  /** 记录：第 r 个记录周的六个量在 [r·REC_W, (r+1)·REC_W)。 */
+  /** 记录：第 r 个记录周的各量在 [r·REC_W, (r+1)·REC_W)。 */
   rec: number[];
   /** 各组观测的对数似然。 */
   ll: number[];
@@ -765,21 +933,34 @@ function stepParticle(pt: Particle, tab: ExoTable | null): WorldDerived {
   return d;
 }
 
-/** 记一行：d 是第 k 周状态的推导量，bits 是第 k 周的公开状态位，eff 是第 k 周状态的 eff。 */
-function pushRec(pt: Particle, d: WorldDerived, bits: number, eff: number): void {
-  pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, bits, eff);
+/**
+ * 记一行：d 是第 k 周状态的推导量，bits 是第 k 周的公开状态位，eff 是第 k 周状态的 eff，g1 是纯世界线向前一步的 G
+ * （只在第 0 周、且开局快照的推进速度进了似然时有值，否则 NaN）。
+ */
+function pushRec(pt: Particle, d: WorldDerived, bits: number, eff: number, g1: number): void {
+  pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, bits, eff, d.lnC / LN10, d.lnS / LN10, d.G, g1);
 }
 
 /**
  * 不推进，记下粒子现在这一周（第 k 周）的读数：游戏里第 k 周的读数是 observeWorld(第 k 周的状态, 第 k − 1 步喂的外部输入)
  * （tick.stepWorldWeek 推进之后用同一个 EXO 读），所以这里用时间线的第 k − 1 周（第 0 周没有）。
  */
-function recordNow(pt: Particle, tab: ExoTable | null, stats: SignalPanelStats | null): void {
+function recordNow(pt: Particle, tab: ExoTable | null, stats: SignalPanelStats | null, g1: number): void {
   const s = pt.s, k = s.k;
   const d = deriveWorld(s, pt.p, exoAt(tab, k - 1, REC_EXO), NO_STEP_OPTS, REC_D);
   seeWinter(pt, d.inWinter, k, d.G);
-  pushRec(pt, d, preBits(s) | pt.ev, s.eff);
+  pushRec(pt, d, preBits(s) | pt.ev, s.eff, g1);
   if (stats) stats.recordDerives++;
+}
+
+/**
+ * （M5 LKF）开局快照的推进速度要的 G：起点状态按纯世界线（不带外部输入）走一步之后的 G，与 state.startReading 同一算法
+ * （stepWorld 再 observeWorld）。用自己的推导缓冲；它会覆盖世界层共用的那份，所以要在 stepParticle 之前调。
+ */
+function pureG1(s: WorldState, p: WorldParams): number {
+  const s1 = cloneWorldState(s);
+  stepWorldInPlace(s1, p);
+  return deriveWorld(s1, p, undefined, NO_STEP_OPTS, G1_D).G;
 }
 
 /**
@@ -794,12 +975,15 @@ function advanceTo(pt: Particle, plan: Plan, row: number, stats: SignalPanelStat
     const r = pt.rec.length / REC_W, want = weeks[r];
     while (pt.s.k < want) { stepParticle(pt, tab); n++; }
     if (pt.s.k !== want) throw new Error('信号面板：粒子已经推进过了要记录的周');
+    // （M5 LKF）开局快照的推进速度：第 0 周另算纯世界线向前一步的 G（计入推进的周数）
+    let g1 = NaN;
+    if (want === 0 && plan.needG1) { g1 = pureG1(pt.s, pt.p); n++; }
     if (r < row && sameExoAt(tab, want - 1, want)) {
       const eff = pt.s.eff;
       const d = stepParticle(pt, tab);
       n++;
-      pushRec(pt, d, STEP_BITS, eff);
-    } else recordNow(pt, tab, stats);
+      pushRec(pt, d, STEP_BITS, eff, g1);
+    } else recordNow(pt, tab, stats, g1);
   }
   return n;
 }
@@ -848,7 +1032,7 @@ interface SmcState {
 }
 
 function emptyPlan(): Plan {
-  return { weeks: [], groups: [], used: [], skipped: [], evWeek: null, exo: null, exoMissing: 0 };
+  return { weeks: [], groups: [], used: [], skipped: [], evWeek: null, exo: null, exoMissing: 0, needG1: false };
 }
 
 function emptyStats(particles: number): SignalPanelStats {
@@ -1260,23 +1444,36 @@ function addGroup(st: SmcState, g: number): void {
 const BISECTION_STEPS = 50;
 const MIN_BETA_STEP = 1e-6;
 
-/** 新读数是否以已处理的读数为前缀（逐位比较；M5 P5 起含每瓦算力与外部输入时间线）。 */
+/** 新读数是否以已处理的读数为前缀（逐位比较；M5 P5 起含每瓦算力与外部输入时间线，M5 LKF 起含季度市场快照）。 */
 function sameReading(a: SignalReading, b: SignalReading): boolean {
   if (a.day !== b.day || !Object.is(a.t, b.t) || a.exo !== b.exo) return false;
   for (const k of ALL_SIGNAL_KINDS) if (!Object.is(a.values[k], b.values[k]) || !Object.is(a.logSd[k], b.logSd[k])) return false;
+  return sameSnaps(a.snaps, b.snaps);
+}
+
+/** 快照记录的每个字段（MarketSnapObs）。 */
+const SNAP_OBS_KEYS: readonly (keyof MarketSnapObs)[] = [
+  'day', 'hardwareOOM', 'softwareOOM', 'dGdtPerYear', 'aiPowerGW', 'shockMult', 'varHw', 'varSw', 'varRate', 'varPower',
+];
+
+function sameSnaps(a: readonly MarketSnapObs[] | undefined, b: readonly MarketSnapObs[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) for (const k of SNAP_OBS_KEYS) if (!Object.is(a[i][k], b[i][k])) return false;
   return true;
 }
 
 /**
- * 旧计划是否是新计划的前缀：记录周、各组（周、读数条数、公开事件的状态位）逐个相同；（M5 P5）旧计划的粒子用到的外部输入
- * （第 0 周到最后一个记录周之前）逐位相同。
+ * 旧计划是否是新计划的前缀：记录周、各组（周、读数条数、快照项数、公开事件的状态位）逐个相同；（M5 P5）旧计划的粒子用到的外部输入
+ * （第 0 周到最后一个记录周之前）逐位相同；（M5 LKF）已有记录时，第 0 周记不记纯世界线向前一步的 G 也要相同。
  */
 function isPrefixPlan(a: Plan, b: Plan): boolean {
   if (a.weeks.length > b.weeks.length || a.groups.length > b.groups.length) return false;
+  if (a.weeks.length > 0 && a.needG1 !== b.needG1) return false;
   for (let i = 0; i < a.weeks.length; i++) if (a.weeks[i] !== b.weeks[i]) return false;
   for (let i = 0; i < a.groups.length; i++) {
     const x = a.groups[i], y = b.groups[i];
-    if (x.week !== y.week || x.obs.length !== y.obs.length || x.evBits !== y.evBits || x.evMask !== y.evMask) return false;
+    if (x.week !== y.week || x.obs.length !== y.obs.length || x.snaps.length !== y.snaps.length || x.evBits !== y.evBits || x.evMask !== y.evMask) return false;
   }
   return sameExoPrefix(a.exo, b.exo, a.weeks.length > 0 ? a.weeks[a.weeks.length - 1] : 0);
 }
@@ -1523,6 +1720,38 @@ export function modelSignalValues(
   return [...byDay.entries()].sort((a, b) => a[0] - b[0]).map(([day, values]) => ({ day, values }));
 }
 
+/** modelSnapshotValues 的一项。 */
+export interface ModelSnapshotValue {
+  /** 快照的数据日期与哪一项（MarketSnapObs 的字段名）。 */
+  day: number;
+  field: (typeof SNAP_FIELDS)[number];
+  /** 参数 p 的世界线在快照那一周的真值（似然里用的同一个预测）。 */
+  truth: number;
+  /** 由快照值反解出的标准化冲击 z（未乘仪器倍数；真参数下应等于游戏的 markets.shock 那一项）。 */
+  z: number;
+  /** 这一项的对数似然（省略常数）。 */
+  logLik: number;
+}
+
+/**
+ * 测试与诊断（M5 LKF）：进了似然的每一项快照，在参数 p 的世界线下的真值、反解出的 z 与对数似然。useExo 同 modelSignalValues。
+ */
+export function modelSnapshotValues(p: WorldParams, readings: readonly SignalReading[], useExo = true): ModelSnapshotValue[] {
+  const plan = buildPlan(readings, null, SIGNAL_PANEL_EVENT_EPS);
+  if (!useExo) plan.exo = null;
+  const pt = particleFromParams(p);
+  const out: ModelSnapshotValue[] = [];
+  for (const g of plan.groups) {
+    if (g.snaps.length === 0) continue;
+    advanceTo(pt, plan, g.row);
+    g.snaps.forEach((sp, j) => {
+      const m = /^snap-(\d+)-/.exec(g.ids[g.obs.length + j]);
+      out.push({ day: m ? Number(m[1]) : NaN, field: SNAP_FIELDS[sp.kind], truth: snapPred(pt.rec, sp), z: snapZ(pt.rec, sp), logLik: snapLogLik(pt.rec, sp) });
+    });
+  }
+  return out;
+}
+
 /** freeSweepSelfCheck 的计数。 */
 export interface FreeSweepCheck {
   particles: number;
@@ -1637,6 +1866,9 @@ export interface CoverageOptions extends SignalPanelOptions {
 /**
  * 一条“真”世界线的季度读数：与游戏同一套生成函数（sim/signals.ts），噪声抽 'signals' 流（每瓦算力抽 'signalsFpw' 流，M5 P5）；
  * 算力租金不进似然，真值给 1 只为同样消耗随机数。纯世界线，读数不带外部输入时间线。
+ * （M5 LKF）每组读数带上季度市场快照（snaps，与游戏同口径）：冲击过程是游戏的同一段代码（markets.initialMarketShock、
+ * advanceMarketShock、shockedSnapshot，抽 'marketShock' 流，与读数噪声的流分开），不装市场情报仪器（倍数 1）。开局快照取
+ * state.startReading（与开局同一算法），第 q 份取第 13q − 1 周的读数（dG/dt 用第 13q − 2 周的 G），数据日期第 91q 天。
  */
 export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: number): { readings: SignalReading[]; state: WorldState } {
   const streams = createStreams(noiseSeed);
@@ -1644,15 +1876,30 @@ export function syntheticReadings(p: WorldParams, noiseSeed: number, quarters: n
   const o0 = observeWorld(s, p);
   let prev: SignalPrevTrue = { t: o0.t, horizonHours: o0.horizonHours, robotProductionPerYear: o0.robotProduction };
   const weeksPerQuarter = Math.round(SIGNAL_INTERVAL_YEARS * STEPS_PER_YEAR);
+  const { shock, shockVar } = initialMarketShock(streams);
+  let pending: MarketSnapObs[] = [snapshotObsOf(shockedSnapshot(startReading(s, p), shock, shockVar, 0), 1, shockVar)];
   const readings: SignalReading[] = [];
+  let gPrev = o0.G;
   for (let q = 1; q <= quarters; q++) {
-    for (let k = 0; k < weeksPerQuarter; k++) stepWorldInPlace(s, p);
+    for (let k = 0; k < weeksPerQuarter; k++) {
+      if (k === weeksPerQuarter - 2) gPrev = observeWorld(s, p).G;
+      else if (k === weeksPerQuarter - 1) {
+        // 第 13q − 1 周：快照（游戏在第 91q − 1 天、世界层那天走步之前取）
+        const rd = toReading(observeWorld(s, p), gPrev);
+        advanceMarketShock(shock, shockVar, streams);
+        pending.push(snapshotObsOf(shockedSnapshot(rd, shock, shockVar, q * MARKET_SNAPSHOT_INTERVAL_DAYS), 1, shockVar));
+      }
+      stepWorldInPlace(s, p);
+    }
     const o = observeWorld(s, p);
     const truth = {
       t: o.t, horizonHours: o.horizonHours, researchSpeedup: o.researchSpeedup, aiPowerGW: o.aiPowerGW, aCog: o.aCog, robotProductionPerYear: o.robotProduction,
       computeRentUsdPerWYear: 1, frontierFlopsPerWatt: frontierFlopsPerWattFromEff(s.eff),
     };
-    readings.push(makeSignalReading(streams, q * SIGNAL_INTERVAL_DAYS, o.t, trueSignalValues(truth, prev), 1));
+    const r = makeSignalReading(streams, q * SIGNAL_INTERVAL_DAYS, o.t, trueSignalValues(truth, prev), 1);
+    r.snaps = pending;
+    pending = [];
+    readings.push(r);
     prev = { t: o.t, horizonHours: o.horizonHours, robotProductionPerYear: o.robotProduction };
   }
   return { readings, state: s };

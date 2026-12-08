@@ -195,7 +195,10 @@ describe('信号面板', () => {
     const post1 = signalPosterior(11, readings.slice(0, 4), null, opts);
     const post4 = signalPosterior(11, readings, null, opts);
     const get = (r: { intervals: ParamInterval[] }, k: string): ParamInterval => r.intervals.find((x) => x.key === k)!;
-    expect(post4.used.length).toBe(16 * 7); // M5 P5：每组多一条每瓦算力
+    expect(post4.used.filter((id) => id.startsWith('signal-')).length).toBe(16 * 7); // M5 P5：每组多一条每瓦算力
+    // M5 LKF：每组读数带一份季度市场快照（四项），开局那份只有推进速度进似然（其余三项方差为 0）
+    expect(post4.used.filter((id) => id.startsWith('snap-')).length).toBe(1 + 16 * 4);
+    expect(post4.used.length).toBe(16 * 7 + 1 + 16 * 4);
     expect(post4.skipped.filter((x) => x.id.endsWith('computeRentUsdPerWYear')).length).toBe(16);
     expect(post4.ess).toBeGreaterThan(50);
     // 四年的季度读数能明显定住的几个参数（实测 w4/w0 约 0.2–0.4）；gRob、aR0、psiMax 这类只收窄到七八成，不在这里要求

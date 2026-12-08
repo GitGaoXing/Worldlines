@@ -90,11 +90,16 @@
 //     不受份额冲击，不加就能精确倒出世界产出，再经产出里按 tauDep 吸收的自动化增量（世界层 lnYa）反推 tauDep。
 //     电力是否封顶：取快照那天的值（布尔量，世界层自己的事件节奏，不加冲击）。
 //   开局：份额与推进速度的冲击取平稳分布；前沿两项、用电与世界产出从 0 起（开局读数是公开的 START 数据），按 AR(1) 在头几个季度长到
-//   平稳方差。开局快照 = 开局读数按开局冲击取（c_j、G、用电、世界产出原样，aHat 与推进速度带冲击）。存档迁移来的：快照 = 迁移时的真值，
+//   平稳方差。开局快照 = 开局读数按开局冲击取（c_j、G、用电、世界产出原样，aHat 与推进速度带冲击；不乘市场情报仪器的倍数）。存档迁移来的：快照 = 迁移时的真值，
 //   冲击全为 0。推演模式不用这些量，不受影响。
+//   （M5 LKF）信号面板的似然用快照里的前沿三项与 AI 用电（玩家在研究页、状态栏、建造页上能精确读出的值）：signals.ts 在每个季度边界把
+//   新快照的这几项连同冲击的公开口径（仪器倍数、当时的方差）记成 MarketSnapObs（snapshotObsOf / frontierSnapshotObs），随下一组季度读数
+//   进面板。冲击过程的三段（initialMarketShock、advanceMarketShock、shockedSnapshot）导出给面板的覆盖率检验造“真”世界线的快照，同一段代码。
+//   快照对应的世界层周数：第 asOfDay − 1 天 tick 8 取，那时世界层已走 floor((asOfDay − 1) / 7) 步（第 91q 天的快照是第 13q − 1 周），
+//   开局是第 0 周（snapshotWorldWeek）。
 
 import {
-  DAYS_PER_YEAR, MARKET_PHYS_CHANNELS, MARKET_SALEABLE_FLOOR, MARKET_SHOCK_ADOPT_COMMON_SD, MARKET_SHOCK_ADOPT_OWN_SD, MARKET_SHOCK_CAP_COMMON_SD,
+  DAYS_PER_WEEK, DAYS_PER_YEAR, MARKET_PHYS_CHANNELS, MARKET_SALEABLE_FLOOR, MARKET_SHOCK_ADOPT_COMMON_SD, MARKET_SHOCK_ADOPT_OWN_SD, MARKET_SHOCK_CAP_COMMON_SD,
   MARKET_SHOCK_CAP_OWN_SD, MARKET_SHOCK_FRONTIER_RATE_SD, MARKET_SHOCK_FRONTIER_SD_OOM, MARKET_SHOCK_GWP_SD, MARKET_SHOCK_POWER_SD,
   MARKET_SHOCK_RHO, MARKET_SNAPSHOT_INTERVAL_DAYS, OPTIMUS_REVENUE_PER_UNIT_YEAR, SERVE_DEMAND_HEADROOM_START,
 } from '../data/balance';
@@ -105,7 +110,7 @@ import { priceFactorStart, recordServeMirror, serveFlopsStart, servePriceFactor,
 import { earn } from './economy';
 import { marketShockFactor } from './meta';
 import { recallMarketCapFactor } from './optimus';
-import { gaussian } from './random';
+import { gaussian, type RngStreams } from './random';
 import { createRng } from './rng';
 import { techEffect, techUnlocked } from './tech';
 import { cloneWorldState, initWorld, logit, observeWorld, sig } from './world';
@@ -175,6 +180,8 @@ const Z_POWER = 5 + 2 * N_CATS;
 const Z_GWP = 6 + 2 * N_CATS;
 /** （M4-M）冲击状态的个数（state.markets.shock 的长度）。 */
 export const MARKET_SHOCK_COUNT = 7 + 2 * N_CATS;
+/** （M5 LKF）面板快照记录（MarketSnapObs）四项各对应哪一个冲击（测试核对面板反解出的 z 用）。 */
+export const SNAP_OBS_SHOCK_INDEX = { hardwareOOM: Z_FRONTIER_HW, softwareOOM: Z_FRONTIER_SW, dGdtPerYear: Z_FRONTIER_RATE, aiPowerGW: Z_POWER } as const;
 
 export interface MarketsState {
   /** 六个市场，顺序同 priors.CATS。 */
@@ -203,6 +210,64 @@ function stationaryAtStart(i: number): boolean {
   return i !== Z_FRONTIER_HW && i !== Z_FRONTIER_SW && i !== Z_POWER && i !== Z_GWP;
 }
 
+/**
+ * （M5 LKF）快照冲击的初值：开局取平稳分布的冲击从 'marketShock' 流按下标顺序各抽一个 N(0,1)（方差 1），其余为 0（方差 0）。
+ * initMarkets 用；信号面板的覆盖率检验造“真”世界线的快照也调它（同一段代码、同一种流的消耗）。
+ */
+export function initialMarketShock(rng: RngStreams): { shock: number[]; shockVar: number[] } {
+  const shock: number[] = [], shockVar: number[] = [];
+  for (let i = 0; i < MARKET_SHOCK_COUNT; i++) {
+    const st = stationaryAtStart(i);
+    shock.push(st ? gaussian(rng, 'marketShock') : 0);   // 按下标顺序抽，从 0 起的不抽
+    shockVar.push(st ? 1 : 0);
+  }
+  return { shock, shockVar };
+}
+
+/**
+ * （M5 LKF）信号面板的似然用的一份快照记录：快照里玩家能精确读出的前沿三项与全球 AI 用电（研究页的算力差距与软件差距、状态栏的
+ * 差距折合月数、建造页的现货上限都由它们算出），加上冲击的公开口径：写进快照时乘的仪器倍数，和取快照时各冲击的方差（未乘倍数；
+ * 方差只由取快照的次数和起点定，与世界线无关）。signals.ts 在季度边界记下，随下一组季度读数进面板（signals.SignalReading.snaps）。
+ */
+export interface MarketSnapObs {
+  /** 快照的数据日期（markets.snapshot.asOfDay：开局 0，之后第 91q 天）。 */
+  day: number;
+  /** 前沿的算力进步、软件效率进步，OOM；推进速度，OOM/年；全球 AI 用电，GW（快照值，含冲击）。 */
+  hardwareOOM: number;
+  softwareOOM: number;
+  dGdtPerYear: number;
+  aiPowerGW: number;
+  /** 写进这份快照的冲击乘的倍数（市场情报仪器，meta.marketShockFactor；开局快照不乘，记 1）。 */
+  shockMult: number;
+  /** 取快照时这四个冲击的方差（state.markets.shockVar 对应的几项，未乘倍数）。 */
+  varHw: number;
+  varSw: number;
+  varRate: number;
+  varPower: number;
+}
+
+/** （M5 LKF）快照 + 仪器倍数 + 当时的冲击方差 → 面板的快照记录（signals.ts 与覆盖率检验共用）。 */
+export function snapshotObsOf(snap: Readonly<MarketSnapshot>, shockMult: number, shockVar: readonly number[]): MarketSnapObs {
+  return {
+    day: snap.asOfDay, hardwareOOM: snap.hardwareOOM, softwareOOM: snap.softwareOOM, dGdtPerYear: snap.dGdtPerYear, aiPowerGW: snap.aiPowerGW,
+    shockMult, varHw: shockVar[Z_FRONTIER_HW], varSw: shockVar[Z_FRONTIER_SW], varRate: shockVar[Z_FRONTIER_RATE], varPower: shockVar[Z_POWER],
+  };
+}
+
+/** （M5 LKF）现在这份快照的面板记录（开局快照没乘仪器倍数，见 initMarkets；之后的乘 marketShockFactor）。 */
+export function frontierSnapshotObs(s: Readonly<GameState>): MarketSnapObs {
+  const snap = s.markets.snapshot;
+  return snapshotObsOf(snap, snap.asOfDay === 0 ? 1 : marketShockFactor(s), s.markets.shockVar);
+}
+
+/**
+ * （M5 LKF）数据日期为 asOfDay 的快照取自世界层的第几周：第 asOfDay − 1 天 tick 8 取（世界层在 tick 12 走步，第 d 天过完之后走一步的
+ * 条件是 (d + 1) % 7 = 0），那时已走 floor((asOfDay − 1) / 7) 步；开局快照是第 0 周。信号面板按它对齐粒子的记录周。
+ */
+export function snapshotWorldWeek(asOfDay: number): number {
+  return asOfDay <= 0 ? 0 : Math.floor((asOfDay - 1) / DAYS_PER_WEEK);
+}
+
 /** 第 day 天所在季度的最后一天（快照在那天 tick 8 的开头更新）。 */
 export function snapshotDueDay(day: number): number {
   return day - (day % MARKET_SNAPSHOT_INTERVAL_DAYS) + MARKET_SNAPSHOT_INTERVAL_DAYS - 1;
@@ -226,14 +291,8 @@ export function initMarkets(ctx: InitContext): MarketsState {
   for (let j = 0; j < N_CATS; j++) cats.push({ key: CATS[j].key, capPerYear: 0, playerShare: 0, serveFlops: 0, demandPerYear: 0, revenuePerYear: 0 });
   const phys = {} as Record<PhysKey, PhysMarket>;
   for (const k of PHYS_KEYS) phys[k] = { capUsdPerYear: 0, salesUsdPerYear: 0, revenueUsdPerYear: 0 };
-  const shock: number[] = [], shockVar: number[] = [];
-  for (let i = 0; i < MARKET_SHOCK_COUNT; i++) {
-    const st = stationaryAtStart(i);
-    shock.push(st ? gaussian(ctx.rng, 'marketShock') : 0);   // 按下标顺序抽，从 0 起的不抽
-    shockVar.push(st ? 1 : 0);
-  }
-  const snapshot = snapshotFromReading(ctx.reading, 0);
-  writeShockedSnapshot(snapshot, ctx.reading, shock, shockVar, 0, snapshotDueDay(0));
+  const { shock, shockVar } = initialMarketShock(ctx.rng);
+  const snapshot = shockedSnapshot(ctx.reading, shock, shockVar, 0);
   return { cats, totalRevenuePerYear: 0, totalDemandPerYear: 0, serveCapacityPerYear: 0, phys, snapshot, shock, shockVar };
 }
 
@@ -507,6 +566,27 @@ function scaledShock(xs: readonly number[], f: number): readonly number[] {
 }
 
 /**
+ * （M5 LKF）冲击按 AR(1) 推进一季：z ← ρ z + √(1 − ρ²) w，v ← ρ² v + 1 − ρ²，w 从 'marketShock' 流按下标顺序抽 MARKET_SHOCK_COUNT 个 N(0,1)。
+ * stepMarketSnapshot 用；信号面板的覆盖率检验同一段。
+ */
+export function advanceMarketShock(z: number[], v: number[], rng: RngStreams): void {
+  for (let i = 0; i < MARKET_SHOCK_COUNT; i++) {
+    z[i] = MARKET_SHOCK_RHO * z[i] + AR_INNOVATION * gaussian(rng, 'marketShock');
+    v[i] = RHO2 * v[i] + (1 - RHO2);
+  }
+}
+
+/**
+ * （M5 LKF）按读数 rd 与冲击（z、方差 v，已乘过仪器倍数的话照传）取一份新快照，数据日期 asOfDay、下次更新日 snapshotDueDay(asOfDay)。
+ * initMarkets（开局快照）用；信号面板的覆盖率检验造“真”世界线的季度快照也调它（与 stepMarketSnapshot 写快照的同一个 writeShockedSnapshot）。
+ */
+export function shockedSnapshot(rd: WorldReading, z: readonly number[], v: readonly number[], asOfDay: number): MarketSnapshot {
+  const snap = snapshotFromReading(rd, asOfDay);
+  writeShockedSnapshot(snap, rd, z, v, asOfDay, snapshotDueDay(asOfDay));
+  return snap;
+}
+
+/**
  * 到了更新日就更新快照（每季度最后一天；compute.stepCompute 在 tick 8 的开头调，见文件头）：先按 AR(1) 推进冲击
  * （'marketShock' 流按下标顺序抽 MARKET_SHOCK_COUNT 个 N(0,1)），再按当天的 world.reading 取快照，数据记作新季度第一天的。
  */
@@ -514,10 +594,7 @@ export function stepMarketSnapshot(s: GameState): void {
   const snap = s.markets.snapshot;
   if (s.day < snap.nextDay) return;
   const z = s.markets.shock, v = s.markets.shockVar;
-  for (let i = 0; i < MARKET_SHOCK_COUNT; i++) {
-    z[i] = MARKET_SHOCK_RHO * z[i] + AR_INNOVATION * gaussian(s.rng, 'marketShock');
-    v[i] = RHO2 * v[i] + (1 - RHO2);
-  }
+  advanceMarketShock(z, v, s.rng);
   // （M5，E5）市场情报仪器：写进快照的冲击标准差乘 marketShockFactor(s)（≤ 1；'marketShock' 流的消耗已经抽完，不受影响）。
   const mkf = marketShockFactor(s);
   writeShockedSnapshot(snap, s.world.reading, scaledShock(z, mkf), scaledShock(v, mkf * mkf), s.day + 1, snapshotDueDay(s.day + 1));

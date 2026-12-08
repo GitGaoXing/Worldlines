@@ -22,7 +22,7 @@ export const PANEL_CACHE_INDEX_KEY = 'ems.panel.index';
 /** 保留最近几局的侧缓存（设计 11.2）。 */
 export const PANEL_CACHE_KEEP_RUNS = 3;
 /** 面板算法版本：forecast/signalPanel.ts 的推断改了（不只是常数）就升这个字符串，旧缓存作废。 */
-export const PANEL_ALGO_VERSION = 'M5-P5';
+export const PANEL_ALGO_VERSION = 'M5-LKF';
 /** 每局最多记几条季度摘要（读档回滚会留下废弃时间线上的条目；超了丢最早的）。界面缓存的护栏，不是游戏性常数。 */
 export const PANEL_CACHE_QUARTERS_MAX = 2 * balance.SIGNAL_LOG_CAP;
 /** 最近几条摘要带全部隐藏参数的区间（揭晓页只用最后一条；多留几条给读档回滚之后的时间线）。 */
@@ -81,10 +81,15 @@ function fnv(text: string): string {
 }
 
 let versionMemo: string | null = null;
-/** 侧缓存的版本：MODEL_VERSION、面板算法版本、先验表与面板常数（balance 里 SIGNAL_PANEL_* 的全部）的指纹。 */
+/**
+ * 侧缓存的版本：MODEL_VERSION、面板算法版本、先验表与面板常数（balance 里 SIGNAL_PANEL_* 的全部；M5 LKF 起加上进了似然的
+ * 季度市场快照冲击 MARKET_SHOCK_* 与取快照的间隔）的指纹。
+ */
 export function panelCacheVersion(): string {
   if (versionMemo !== null) return versionMemo;
-  const consts = Object.entries(balance).filter(([k]) => k.startsWith('SIGNAL_PANEL_')).sort(([a], [b]) => (a < b ? -1 : 1));
+  const consts = Object.entries(balance)
+    .filter(([k]) => k.startsWith('SIGNAL_PANEL_') || k.startsWith('MARKET_SHOCK_') || k === 'MARKET_SNAPSHOT_INTERVAL_DAYS')
+    .sort(([a], [b]) => (a < b ? -1 : 1));
   versionMemo = `${MODEL_VERSION}|${PANEL_ALGO_VERSION}|${fnv(JSON.stringify([PRIORS, consts]))}`;
   return versionMemo;
 }

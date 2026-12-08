@@ -2585,7 +2585,8 @@ export function selectWorldTab(s: GameState): WorldTabView {
 }
 
 /**
- * 信号面板后验的输入（交给 Web Worker 算，见 ui/game/signalClient.ts）：主种子、全部季度读数（复制）和日志里已经公开的世界线事件。
+ * 信号面板后验的输入（交给 Web Worker 算，见 ui/game/signalClient.ts）：主种子、全部季度读数（复制；M5 LKF 起读数里带季度市场快照的
+ * 面板记录 snaps）和日志里已经公开的世界线事件。
  * 读数里带着生成时各信号的噪声大小（似然要用），所以它不是给界面显示的视图，不放进 selectAllViews；显示用的读数在
  * selectWorldTab 里（读档检查由它覆盖）。
  */
@@ -2599,10 +2600,12 @@ export interface SignalPanelInput {
 export function signalPanelInput(s: GameState): SignalPanelInput {
   return {
     seed: s.seed,
-    // （M5 P5）读数连同每瓦算力（values / logSd 里的可选项）与外部输入时间线（exo，字符串，原样共用）
+    // （M5 P5）读数连同每瓦算力（values / logSd 里的可选项）与外部输入时间线（exo，字符串，原样共用）；
+    // （M5 LKF）与季度市场快照的面板记录（snaps，逐条复制）
     readings: s.signals.readings.map((r) => {
       const c: SignalReading = { day: r.day, t: r.t, values: { ...r.values }, logSd: { ...r.logSd } };
       if (r.exo !== undefined) c.exo = r.exo;
+      if (r.snaps !== undefined) c.snaps = r.snaps.map((x) => ({ ...x }));
       return c;
     }),
     events: publicWorldEvents(s),

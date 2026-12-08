@@ -1,5 +1,6 @@
 // SignalPanel.tsx — 世界页签的信号面板：季度读数（带噪声的公开观测），和由它推断的隐藏参数、AR / AGI / COG50 年份的 80% 可信区间。
 // 推断也用日志里已经公开的世界线事件（寒冬、监管减速、里程碑）：已经发生的直接按日志写（ParamInterval.known）。
+// （M5 LKF）还用每季度的市场快照（前沿算力与软件进步、推进速度、全球 AI 用电），按快照偏差逐季延续的规律算。
 // 后验在 Web Worker 里算（signalClient.ts）：算的时候显示“正在更新”，旧结果照常显示；出错给原因和重试。
 // 区间是这局游戏的候选世界线算出的情景分布，不是预测。
 
@@ -186,6 +187,7 @@ function ResultBlock({ result }: { result: SignalPanelResult }) {
   const others = result.skipped.filter((x) => !isDisplayOnlyObs(x.id));
   const otherSkips = [...new Set(others.map((x) => x.reason))];
   const usedEvents = result.used.some((id) => id.startsWith('public-'));
+  const usedSnaps = result.used.some((id) => id.startsWith('snap-'));
   return (
     <>
       {result.lowEss && <Hint>有效样本只剩约 {formatNumber(result.ess, 2)} 条候选世界线，区间可能偏窄、不稳；再来几组读数会好一些。</Hint>}
@@ -203,6 +205,9 @@ function ResultBlock({ result }: { result: SignalPanelResult }) {
       </Disclosure>
       {usedEvents && (
         <p class="fineprint">已按日志里公开的世界线事件校正（投资寒冬开始与结束、监管减速开始、研发自动化、AGI、认知工作过半）：已经发生的按日志写；推断按每次季度读数那天日志里有没有算，两次读数之间公开的事件从下一次读数起计入。</p>
+      )}
+      {usedSnaps && (
+        <p class="fineprint">也用上了每季度的市场快照（前沿的算力与软件效率进步、前沿推进速度、全球 AI 用电；研究页的差距与折合月数、建造页的现货上限都由它们算出）：快照的偏差会延续好几个季度，推断按这个规律算，不把快照当成真值。</p>
       )}
       {others.length > 0 && <p class="fineprint">有 {others.length} 个读数没有用上：{otherSkips.join('；')}。</p>}
       {exoMissingText(result.exoMissingWeeks) && <p class="fineprint">{exoMissingText(result.exoMissingWeeks)}</p>}

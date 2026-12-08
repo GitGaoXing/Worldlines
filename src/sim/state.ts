@@ -217,6 +217,17 @@ export function toReading(o: WorldObservation, prevG: number | null): WorldReadi
   };
 }
 
+/**
+ * 开局读数（world.reading 的初值）：起点状态的读数，dG/dt 向前看一周（纯函数 stepWorld，不改 ws，不带外部输入）。
+ * （M5 LKF）抽出来给信号面板的覆盖率检验造“真”世界线的开局快照用（同一段代码）。
+ */
+export function startReading(ws: WorldState, params: WorldParams): WorldReading {
+  const g1 = observeWorld(stepWorld(ws, params), params).G;
+  const reading = toReading(observeWorld(ws, params), null);
+  reading.dGdtPerYear = (g1 - reading.G) * 52;
+  return reading;
+}
+
 /** 新开一局：从 START 数据和一条抽样（或参考）世界线构造 2027-01-01 的状态。开局的合并决策已经待决。 */
 export function createInitialState(seed: number, options: NewGameOptions = {}): GameState {
   const worldLine: WorldLineMode = options.worldLine ?? 'sampled';
@@ -229,9 +240,7 @@ export function createInitialState(seed: number, options: NewGameOptions = {}): 
   borrowed.commit();
   const ws = initWorld(params);
   // 起点读数的 dG/dt：向前看一周（纯函数 stepWorld，不改 ws）。
-  const g1 = observeWorld(stepWorld(ws, params), params).G;
-  const reading = toReading(observeWorld(ws, params), null);
-  reading.dGdtPerYear = (g1 - reading.G) * 52;
+  const reading = startReading(ws, params);
   const ctx: InitContext = { rng, params, reading };
 
   const s: GameState = {
