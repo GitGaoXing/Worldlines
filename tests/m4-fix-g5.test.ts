@@ -154,8 +154,9 @@ describe('R-33：玩家这一侧的研究只读公开量', () => {
       expect(Math.abs(publicLnLh(s) - s.world.state.lnLh)).toBeLessThan(1e-12);
       const G = s.grok.G;
       expect(G).toBeLessThan(w.G_AR);
-      // 改之前的式子：世界线参数、世界层的 lnL_h，不超过前沿研究提速真值换成的 m_L
-      const old = Math.min(researchLaborMultiplier(w, G, s.world.state.lnLh), Math.pow(s.world.reading.researchSpeedup, 1 / w.aL));
+      // 改之前的式子：世界线参数、世界层的 lnL_h，不超过前沿研究提速真值换成的 m_L。v1.3.1 起读数是 CES 口径，不能再用 读数^(1/α_L)
+      // 反解 m_L，直接取世界层这一周的 m_L（与 deriveWorld 同一条式子，读数 G 就是世界层这一步用的 G）
+      const old = Math.min(researchLaborMultiplier(w, G, s.world.state.lnLh), researchLaborMultiplier(w, s.world.reading.G, s.world.state.lnLh));
       expect(Math.abs(playerResearchMultiplier(s, G) / old - 1)).toBeLessThan(1e-12);
     }
     expect(quarters).toBeGreaterThanOrEqual(8);   // 参考线 2029 年以后才公开

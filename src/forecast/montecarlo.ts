@@ -4,7 +4,7 @@
 
 import { sampleParams, T_END, type WorldParams } from '../data/priors';
 import { createRng } from '../sim/rng';
-import { horizonHours, runWorldLine, type MilestoneKey, type MilestoneRecord } from '../sim/world';
+import { horizonHours, researchSpeedup, runWorldLine, type MilestoneKey, type MilestoneRecord } from '../sim/world';
 
 // ============================================================================
 // 统计工具（原型 pct / spearman 的逐字移植）
@@ -88,11 +88,11 @@ export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
   ['不设寒冬与监管', { winter: false, gov: false }],
 ];
 
-/** 敏感度：目标里程碑与参与排序的参数。 */
+/** 敏感度：目标里程碑与参与排序的参数（与原型同一张清单；v1.3.1 起 AR、COG50、ASI 三组加 σ_R）。 */
 export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
-  ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
-  ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'stall']],
-  ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
+  ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
+  ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
+  ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
   ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
 ];
 
@@ -157,9 +157,9 @@ export interface ForecastDetails {
   explosiveShare: number;
   r: Tri;
   G_AR: Tri;
-  /** AR 时研究提速倍数 mL^aL。 */
+  /** AR 时研究提速倍数（v1.3.1 起 CES 口径，world.researchSpeedup；σ_R = 1 时是 mL^aL）。 */
   mAR: Tri;
-  /** 起点软件研究提速倍数 (1/(1−aR0))^aL。 */
+  /** 起点软件研究提速倍数：researchSpeedup(p, 0, 1/(1−aR0), 0)（v1.3.1 起 CES 口径；σ_R = 1 时是 (1/(1−aR0))^aL）。 */
   startSpeedup: Tri;
   /** ASI 之前电力封顶的时间占比 [p25, p50, p75]。 */
   capShare: Tri;
@@ -203,6 +203,8 @@ export interface ForecastOptions {
   conditionalRuns?: number;
   /** 进度回调：已完成的世界线条数 / 总条数（主抽样 + 电力重跑 + 条件推演）。 */
   onProgress?: (done: number, total: number) => void;
+  /** 所有世界线都关掉工业复制的能源封顶（v1.3.1 的对照，原型命令行 --no-energy-cap）：结果与 v1.3 相同。 */
+  noEnergyCap?: boolean;
 }
 
 interface RunRecord { p: WorldParams; ms: MilestoneRecord }
@@ -228,6 +230,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const N = opts.n, seed = opts.seed;
   const overrides = opts.overrides;
   const onProgress = opts.onProgress;
+  const noEnergyCap = !!opts.noEnergyCap;
   const M = Math.min(N, opts.powerDelayRuns ?? POWER_DELAY_MAX_RUNS);
   const nCond = opts.conditionalRuns ?? CONDITIONAL_RUNS;
   const total = N + M + CONDITIONAL_CASES.length * nCond;
@@ -242,7 +245,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const runs: RunRecord[] = [];
   for (let i = 0; i < N; i++) {
     const p = overrides ? sampleParams(rng, overrides) : sampleParams(rng);
-    runs.push({ p, ms: runWorldLine(p).ms });
+    runs.push({ p, ms: runWorldLine(p, { noEnergyCap }).ms });
     tick();
   }
 
@@ -279,7 +282,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const rQ = q3(runs.map((r) => r.p.r));
   const gArQ = q3(runs.map((r) => r.p.G_AR));
   const mArQ = q3(runs.filter((r) => r.ms.mAR).map((r) => r.ms.mAR!));
-  const startSpeedup = q3(runs.map((r) => Math.pow(1 / (1 - r.p.aR0), r.p.aL)));
+  const startSpeedup = q3(runs.map((r) => researchSpeedup(r.p, 0, 1 / (1 - r.p.aR0), 0)));   // v1.3.1：CES 口径，起点 lnL_h = lnC = 0
 
   // ---- 路标：按 AR 年份分组，看 2027、2028 年底能观测到什么
   const hz = (r: RunRecord, G: number | undefined): number => horizonHours(r.p, G as number);
@@ -332,7 +335,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const capShareOverHalf = capShareV.filter((x) => x > 0.5).length / N;
   const dAR: number[] = [], dASI: number[] = [];
   for (let i = 0; i < M; i++) {
-    const m2 = runWorldLine(runs[i].p, { noPowerCap: true }).ms;
+    const m2 = runWorldLine(runs[i].p, { noPowerCap: true, noEnergyCap }).ms;
     if (m2.AR && runs[i].ms.AR) dAR.push(runs[i].ms.AR! - m2.AR);
     if (m2.ASI && runs[i].ms.ASI) dASI.push(runs[i].ms.ASI! - m2.ASI);
     tick();
@@ -348,7 +351,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   for (const [name, caseOver] of CONDITIONAL_CASES) {
     const over = overrides ? { ...overrides, ...caseOver } : caseOver;
     const r2 = createRng(seed + 1), sub: MilestoneRecord[] = [];
-    for (let i = 0; i < nCond; i++) { sub.push(runWorldLine(sampleParams(r2, over)).ms); tick(); }
+    for (let i = 0; i < nCond; i++) { sub.push(runWorldLine(sampleParams(r2, over), { noEnergyCap }).ms); tick(); }
     const med = (k: MilestoneKey): number => +quantile(sub.map((m) => date(m, k)), 0.5).toFixed(1);
     conditional[name] = { AR: med('AR'), AGI: med('AGI'), COG50: med('COG50'), ASI: med('ASI') };
   }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createRng } from '../src/sim/rng';
 import { CATS, LH_GROWTH0, P0_GW, PRIORS, PSI0, sampleParams, T0 } from '../src/data/priors';
 import {
-  DEFAULT_WORLD_START, initWorld, makeWorldStart, observeWorld, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
+  DEFAULT_WORLD_START, initWorld, makeWorldStart, observeWorld, researchSpeedup, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
 } from '../src/sim/world';
 import {
   ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, STANDALONE_SEED_SALT,
@@ -206,11 +206,12 @@ describe('backtest2019.ts data', () => {
     }
   });
 
-  it('the 2027 start speed-up datum matches what the 2027 priors imply (sampled m_0^α_L)', () => {
-    // 与原型打印的“起点软件研究提速倍数”同一个量；先验改了而这个数据项没跟着改，这里会失败。
+  it('the 2027 start speed-up datum matches what the 2027 priors imply (sampled, CES reading since v1.3.1)', () => {
+    // 与原型打印的“起点软件研究提速倍数”同一个量（v1.3.1 起 CES 口径 researchSpeedup，起点 lnL_h = lnC = 0、m_L = 1/(1 − a_R0)）；
+    // 先验改了而这个数据项没跟着改，这里会失败。
     const rng = createRng(20270101);
     const xs: number[] = [];
-    for (let i = 0; i < 5000; i++) { const p = sampleParams(rng); xs.push(Math.pow(1 / (1 - p.aR0), p.aL)); }
+    for (let i = 0; i < 5000; i++) { const p = sampleParams(rng); xs.push(researchSpeedup(p, 0, 1 / (1 - p.aR0), 0)); }
     xs.sort((a, b) => a - b);
     const q = (f: number): number => xs[Math.round(f * (xs.length - 1))];
     const d = ACTUAL_2026.researchSpeedup2027;

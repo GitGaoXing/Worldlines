@@ -1,5 +1,6 @@
 // forecast.ts — 无头推演命令行。输出与 prototype/world_v1.mjs 的命令行逐行相同。
-// 用法：npm run forecast -- [条数=5000] [种子=20270101] [--json 输出文件] [--trace]
+// 用法：npm run forecast -- [条数=5000] [种子=20270101] [--json 输出文件] [--trace] [--no-energy-cap]
+//   --no-energy-cap：所有世界线关掉工业复制的能源封顶（v1.3.1 的对照，同原型命令行），输出与 v1.3 相同（研究提速两行除外）。
 
 import { writeFileSync } from 'node:fs';
 import { MEDIAN, sampleParams } from '../src/data/priors';
@@ -11,9 +12,10 @@ const args = process.argv.slice(2);
 const flag = (name: string): string | true | null => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
 const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--json'));
 const N = +(pos[0] || 5000), seed = +(pos[1] || 20270101);
+const noEnergyCap = args.includes('--no-energy-cap');
 
 if (flag('--trace')) {
-  const { ms, rec } = runWorldLine(sampleParams(createRng(1), MEDIAN), { record: true });
+  const { ms, rec } = runWorldLine(sampleParams(createRng(1), MEDIAN), { record: true, noEnergyCap });
   console.log('参考世界线（全部先验取中位数）');
   console.table(rec!.filter((r) => r.t <= 2045));
   console.log(Object.fromEntries(Object.entries(ms).filter(([k]) => /^[A-Z]+\d*[A-Z]*$/.test(k) && !/^[GSPA]20/.test(k)).map(([k, v]) => [k, +(v as number).toFixed(1)])));
@@ -21,7 +23,7 @@ if (flag('--trace')) {
 }
 
 const t0 = performance.now();
-const rep = runForecast({ n: N, seed });
+const rep = runForecast({ n: N, seed, noEnergyCap });
 const elapsed = (performance.now() - t0) / 1000;
 const d = rep.details;
 const q3s = (v: Tri): string => v.map((x) => x.toFixed(1)).join(' / ');

@@ -35,7 +35,7 @@ export type ObservationQuantity =
   | 'aiPowerGW'
   /** 认知工作已替代份额（0–1）。 */
   | 'cogShareInUse'
-  /** 研究提速倍数 mL^aL。 */
+  /** 研究提速倍数：同样的人和实验算力，有 AI 助力的研究速度 ÷ 没有的（v1.3.1 起 CES 口径，world.researchSpeedup；σ_R = 1 时是 mL^aL）。 */
   | 'researchSpeedup'
   /** 通用机器人年出货量，台/年；给了 tStart 时是窗口内的平均年产量。 */
   | 'robotShipmentsPerYear'

@@ -769,6 +769,17 @@ const world = {
     value: 19e12, unit: 'W', label: '一次能源平均功率', asOf: '2025', source: '调研汇总，M0 核对原始出处',
     note: '600 EJ / 一年 ≈ 19 TW；推算值',
   },
+  primaryEnergyUseW: {
+    value: 600.31 * 3.169e10, unit: 'W', label: '全球总能源供应（平均功率，世界模型的 E_WORLD0_W）', asOf: '2025',
+    source: 'https://www.energyinst.org/__data/assets/file/0004/1827616/Statistical-Review-of-World-Energy-PDF-Report.pdf',
+    real: '2025 年全球总能源供应（TES）600.31 EJ（2024 年 592.18 EJ，增 1.7%）',
+    note: '世界模型 v1.3.1 加：工业复制的上限 = (地面上限 10¹⁵ W + 当时的太空功率) / 这一项（priors.ts 的 E_WORLD0_W，原型同值）。'
+      + '来源：Energy Institute《Statistical Review of World Energy 2026》（第 75 版，2026-06-30 发布）完整版 PDF 第 23 页「Total energy Supply」表的 Total World 行，'
+      + '2026-12-07 打开原文核对。口径：表注写明只含商品能源（含发电用的现代可再生能源），不含传统生物质；EI 自 2025 年起改用物理能量含量法'
+      + '（非燃烧的可再生能源按发电量计，不再按化石燃料等效折算），所以比旧口径的“一次能源消费”小。IEA 的总能源供应另计传统生物质，没有核对。'
+      + '换算：按 1 EJ/年 = 3.169×10¹⁰ W，600.31 × 3.169×10¹⁰ W ≈ 1.902×10¹³ W；推算值。',
+    verified: true,
+  },
   electricityGeneration: {
     value: 32200e12 * 3600, unit: 'J/yr', label: '世界发电量', asOf: '2025',
     source: '调研汇总，M0 核对原始出处',

@@ -77,7 +77,7 @@
 //   越过中位、夹在 m_AR 的玩家一公开就掉速（抽样线种子 3：333 → 102），玩家只会当成 bug；两套都只用公开量，取大者不泄露。
 //   锚点 ≥ 中位时 G 到了锚点两套相等，再往上锚点那套接手；参考线锚点都低于中位，下限不咬住。
 //   上限不用信号面板的“实验室研发提速”读数：读数带噪声（对数标准差约 0.16，换成 m_L 还要乘 1/α_L），本身又随世界线走，抽样线上
-//   35% 的日子会咬住，玩家的研究反而跟着读数和世界线变。
+//   35% 的日子会咬住，玩家的研究反而跟着读数和世界线变。（v1.3.1 起读数是 CES 口径 world.researchSpeedup，读数^(1/α_L) 已不是 m_L。）
 
 import {
   AUTORESEARCH_SHARE_BY_AUTONOMY, DAYS_PER_YEAR, DIFFUSION_LAMBDA, GROK_EXTRA_TRAIN_BONUS_OOM, GROK_EXTRA_TRAIN_DAYS, GROK_GAP_SOFTWARE_SHARE,

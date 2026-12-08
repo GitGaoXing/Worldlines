@@ -18,6 +18,12 @@
 // v1.3：研究投入里人力与实验算力的替代弹性不再固定为 1（柯布-道格拉斯），改成逐世界线抽样的先验 σ_R，研究投入写成在 2027 年初归一的
 // CES（researchRateLn），起点的研究速度不变；σ_R < 1 时 AI 研究员远多于实验算力之后研究被算力卡住（WORLD_MODEL.md「研究与软件」「局限」）。
 // σ_R 从派生子流抽（auxRng），不消耗主发生器的随机数，其余参数与 v1.2 逐条相同；σ_R 取 1 时输出与 v1.2 逐位相同。
+//
+// v1.3.1（WORLD_MODEL.md「研究与软件」「世界产出」「局限」）：两处方程、一处输出。
+// 1. 观测量“研究提速倍数”改成 CES 口径：同样的人、同样的实验算力，有 AI 助力的研究速度 ÷ 没有 AI 助力的（researchSpeedup）；σ_R = 1 时就是 m_L^α_L。
+// 2. 工业复制按能源封顶：lnRep 对水平量做逻辑斯蒂，上限是（地面上限 10¹⁵ W + 当时的太空功率）÷ 起点全球一次能源使用 E_WORLD0_W；
+//    run(p, { noEnergyCap: true })（命令行 --no-energy-cap）关掉它，世界线与 v1.3 逐位相同。
+// 3. 敏感度的参数清单在 AR、COG50、ASI 三组加 σ_R。
 
 const LN10 = Math.log(10), LN2 = Math.log(2);
 const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
@@ -31,7 +37,12 @@ const P0_GW = 35;                 // 全球 AI 数据中心 IT 功率，GW（由
 const Y0_USD = 128.0e12;          // 世界年产出（名义），美元/年（IMF《世界经济展望》2026 年 10 月）
 const AI_CAPEX_USD_PER_W = 38;    // AI 数据中心每瓦 IT 功率的全部造价（含芯片），美元/W（Epoch 造价拆分，2026；其他估计约 35–60）
 const PSI0 = P0_GW * 1e9 * AI_CAPEX_USD_PER_W / Y0_USD;   // 起点 AI 装机重置价值占世界年产出的比例 ψ0 ≈ 0.0104
-const LN_P_EARTH = Math.log(1e6 / P0_GW);   // 地面废热上限取 1e15 W = 1e6 GW
+const P_EARTH_W = 1e15;           // 地面废热上限，W（约全球平均 2 W/m²）；AI 用电上限和 v1.3.1 的工业复制上限共用
+const LN_P_EARTH = Math.log(P_EARTH_W / 1e9 / P0_GW);   // 地面 AI 用电上限，相对 P0（1e15/1e9 = 1e6 精确，与 v1.3 的 Math.log(1e6 / P0_GW) 逐位相同）
+// v1.3.1：起点的全球一次能源使用（平均功率），W。Energy Institute《Statistical Review of World Energy 2026》（2026-06-30）
+// 第 23 页「Total energy supply」表，2025 年世界合计 600.31 EJ（物理能量含量法；只含商品能源与发电用的现代可再生能源，不含传统生物质），
+// 按 1 EJ/年 = 3.169×10¹⁰ W 换算 ≈ 1.902×10¹³ W。与 src/data/start2027.ts 的 START.world.primaryEnergyUseW 相同。
+const E_WORLD0_W = 600.31 * 3.169e10;
 const G_L_HIST = 0.35;            // 前沿实验室研究人力的历史增速，nat/年
 const G_X_HIST = Math.log(3.0);   // 实验算力的历史增速，约 3 倍/年
 
@@ -160,6 +171,15 @@ export function researchRateLn(p, lnL, lnX) {
   return Math.log(p.rhoHist) + p.aL * lnmL0 + (sumA / rho) * lse;
 }
 
+// v1.3.1：观测量“研究提速倍数”——同样的人（lnLh）、同样的实验算力（lnC），有 AI 助力（研究人力放大 mL）的研究速度 ÷ 没有 AI 助力的：
+// exp(researchRateLn(p, lnLh + ln mL, lnC) − researchRateLn(p, lnLh, lnC))；监管减速两边相同，约掉。
+// |ρ_R| < RESEARCH_CES_RHO_EPS（researchRateLn 按柯布-道格拉斯算）时两式之差就是 α_L·ln mL，直接写成 v1.3 的 mL^α_L（逐位不变）。
+// 与 src/sim/world.ts 的 researchSpeedup 相同；所有用到这个读数的地方都调它。
+export function researchSpeedup(p, lnLh, mL, lnC) {
+  if (Math.abs((p.sigR - 1) / p.sigR) < RESEARCH_CES_RHO_EPS) return Math.pow(mL, p.aL);   // 柯布-道格拉斯：m_L^α_L
+  return Math.exp(researchRateLn(p, lnLh + Math.log(mL), lnC) - researchRateLn(p, lnLh, lnC));
+}
+
 export function run(p, opts = {}) {
   const rec = opts.record ? [] : null;
   let k = 0, t = T0;    // 整数周数 k，t = T0 + k/52（v1）
@@ -253,7 +273,15 @@ export function run(p, opts = {}) {
 
     // ---- GWP：潜在增量经过一段吸收时滞才进入产出
     if (lnMult0 === null) lnMult0 = lnMult;
-    lnRep += (LN2 / TindEff) * aHat[4] * aHat[5] * (closed ? 1 : 0) * DT;
+    // v1.3.1：工业复制按能源封顶——对水平量的逻辑斯蒂（在对数里写），上限 = (地面上限 + 当时的太空功率) / 起点全球一次能源使用。
+    // 太空功率取上一步太空段更新后的值（太空扩张开始前为 0）。只封复制这一项；没闭环时这一项本来就是 0，不必算。
+    // opts.noEnergyCap：不封顶（room = 1，乘 1 精确，世界线与 v1.3 逐位相同）。
+    let room = 1;
+    if (closed && !opts.noEnergyCap) {
+      const lnRepMax = Math.log((P_EARTH_W + (lnPspace === null ? 0 : 1e9 * Math.exp(lnPspace))) / E_WORLD0_W);
+      room = Math.max(0, 1 - Math.exp(lnRep - lnRepMax));
+    }
+    lnRep += (LN2 / TindEff) * aHat[4] * aHat[5] * (closed ? 1 : 0) * room * DT;
     const tauAbs = p.tauDep / (1 + 2 * sig(2 * (G - p.G_ASI)));   // ASI 之后经济调整最多快到 3 倍
     lnYa += (((lnMult - lnMult0) + lnRep - lnYa) / tauAbs) * DT;
     const lnYnew = 0.03 * (t - T0) + lnYa;
@@ -274,7 +302,7 @@ export function run(p, opts = {}) {
     if (aPhys >= 0.5) mark('PHYS50');
     if (gYsm >= 0.1) mark('GWP10');
     if (gYsm >= 0.3) mark('GWP30');
-    if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = Math.pow(mL, p.aL);
+    if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = researchSpeedup(p, lnLh, mL, lnC);   // v1.3.1：CES 口径
     if (nRob >= 1e9) mark('ROBOT1B');
     if (P0_GW * Math.exp(lnP) >= 1000) mark('P1TW');
     if (lnP >= LN_P_EARTH) mark('PEARTH');
@@ -336,9 +364,10 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const flag = (name) => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
   const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--json'));
   const N = +(pos[0] || 5000), seed = +(pos[1] || 20270101);
+  const noEnergyCap = args.includes('--no-energy-cap');   // v1.3.1 对照：所有 run() 都不按能源封顶工业复制（输出与 v1.3 相同，只有研究提速两行不同）
 
   if (flag('--trace')) {
-    const { ms, rec } = run(sampleParams(mulberry32(1), MEDIAN), { record: true });
+    const { ms, rec } = run(sampleParams(mulberry32(1), MEDIAN), { record: true, noEnergyCap });
     console.log('参考世界线（全部先验取中位数）');
     console.table(rec.filter((r) => r.t <= 2045));
     console.log(Object.fromEntries(Object.entries(ms).filter(([k]) => /^[A-Z]+\d*[A-Z]*$/.test(k) && !/^[GSPA]20/.test(k)).map(([k, v]) => [k, +v.toFixed(1)])));
@@ -347,7 +376,7 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
 
   const rng = mulberry32(seed);
   const runs = [];
-  for (let i = 0; i < N; i++) { const p = sampleParams(rng); runs.push({ p, ms: run(p).ms }); }
+  for (let i = 0; i < N; i++) { const p = sampleParams(rng); runs.push({ p, ms: run(p, { noEnergyCap }).ms }); }
   const date = (r, k) => (r.ms[k] === undefined ? T_END + 1 : r.ms[k]);
   const keys = ['AR', 'AGI', 'ROUTINE50', 'COG50', 'COG90', 'ROB', 'ASI', 'GWP10', 'GWP30', 'ROBOT1B', 'PHYS50', 'P1TW', 'K1', 'K2', 'C0', 'C1', 'C2', 'C3', 'C4', 'C5'];
   const out = { N, seed, milestones: {}, byYear: {} };
@@ -376,7 +405,8 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   console.log('AGI → COG50 间隔（年）p10/p50/p90:', q3(runs.filter((r) => r.ms.AGI && r.ms.COG50).map((r) => r.ms.COG50 - r.ms.AGI)));
   console.log('r·aL > 1 的世界线占比: %s%%', ((runs.filter((r) => r.p.explosive > 1).length / N) * 100).toFixed(0));
   console.log('r p10/p50/p90:', q3(runs.map((r) => r.p.r)), '  G_AR:', q3(runs.map((r) => r.p.G_AR)), '  AR 时研究提速倍数:', q3(runs.filter((r) => r.ms.mAR).map((r) => r.ms.mAR)));
-  console.log('起点软件研究提速倍数 p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => Math.pow(1 / (1 - r.p.aR0), r.p.aL)), q).toFixed(2)).join(' / '));
+  // v1.3.1：CES 口径（researchSpeedup）；起点 lnLh = 0、lnC = 0、m_L = m_L0 = 1/(1 − a_R0)
+  console.log('起点软件研究提速倍数 p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => researchSpeedup(r.p, 0, 1 / (1 - r.p.aR0), 0)), q).toFixed(2)).join(' / '));
 
   // 路标：按 AR 年份分组，看 2027、2028 年底能观测到什么
   const hz = (r, k) => r.p.H0 * Math.pow(10, r.p.kappa * r.ms[k]);
@@ -418,7 +448,7 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const capShare = runs.filter((r) => r.ms.capShare !== undefined).map((r) => r.ms.capShare);
   console.log('\nASI 之前电力约束生效的时间占比 p25/p50/p75: %s；占比超过一半的世界线: %s%%', [0.25, 0.5, 0.75].map((q) => pct(capShare, q).toFixed(2)).join(' / '), ((capShare.filter((x) => x > 0.5).length / N) * 100).toFixed(0));
   const M = Math.min(N, 2000), dAR = [], dASI = [];
-  for (let i = 0; i < M; i++) { const m2 = run(runs[i].p, { noPowerCap: true }).ms; if (m2.AR && runs[i].ms.AR) dAR.push(runs[i].ms.AR - m2.AR); if (m2.ASI && runs[i].ms.ASI) dASI.push(runs[i].ms.ASI - m2.ASI); }
+  for (let i = 0; i < M; i++) { const m2 = run(runs[i].p, { noPowerCap: true, noEnergyCap }).ms; if (m2.AR && runs[i].ms.AR) dAR.push(runs[i].ms.AR - m2.AR); if (m2.ASI && runs[i].ms.ASI) dASI.push(runs[i].ms.ASI - m2.ASI); }
   console.log('电力约束造成的推迟（年，前 %d 条）AR p50/p90: %s / %s；ASI p50/p90: %s / %s', M, pct(dAR, 0.5).toFixed(2), pct(dAR, 0.9).toFixed(2), pct(dASI, 0.5).toFixed(2), pct(dASI, 0.9).toFixed(2));
   console.log('AI 用电 2030 年初 p10/p50/p90: %s GW；2035 年初: %s GW', q3(runs.map((r) => r.ms.P2030)), q3(runs.map((r) => r.ms.P2035)));
   out.power = { capShareMedian: +pct(capShare, 0.5).toFixed(2), delayASI: [+pct(dASI, 0.5).toFixed(2), +pct(dASI, 0.9).toFixed(2)] };
@@ -429,7 +459,7 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const cases = [['H_AR = 2,000 h', { H_AR: 2000 }], ['H_AR = 20,000 h', { H_AR: 20000 }], ['H_AR = 200,000 h', { H_AR: 200000 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]];
   for (const [name, over] of cases) {
     const r2 = mulberry32(seed + 1), sub = [];
-    for (let i = 0; i < 1500; i++) sub.push(run(sampleParams(r2, over)).ms);
+    for (let i = 0; i < 1500; i++) sub.push(run(sampleParams(r2, over), { noEnergyCap }).ms);
     const med = (k) => +pct(sub.map((m) => (m[k] === undefined ? T_END + 1 : m[k])), 0.5).toFixed(1);
     out.conditional[name] = { AR: med('AR'), AGI: med('AGI'), COG50: med('COG50'), ASI: med('ASI') };
     console.log(name.padEnd(28), Object.values(out.conditional[name]).map((x) => String(x).padStart(7)).join(' '));
@@ -438,7 +468,7 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   // 敏感度
   const rankCorr = (target, names) => names.map((k) => [k, spearman(runs.map((r) => (typeof r.p[k] === 'boolean' ? +r.p[k] : r.p[k])), runs.map((r) => date(r, target)))]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   out.sensitivity = {};
-  for (const [target, names] of [['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'stall']], ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]]) {
+  for (const [target, names] of [['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']], ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]]) {
     const s = rankCorr(target, names);
     out.sensitivity[target] = Object.fromEntries(s.map(([k, v]) => [k, +v.toFixed(2)]));
     console.log(`\n与 ${target} 日期的 Spearman 秩相关: ` + s.slice(0, 8).map(([k, v]) => `${k} ${v.toFixed(2)}`).join('  '));

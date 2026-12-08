@@ -227,7 +227,7 @@ export const ANCHORS: readonly Observation[] = [
     id: 'rd-speedup-2026-11', quantity: 'researchSpeedup', t: decimalYear('2026-11'),
     value: RD_SPEEDUP_2026, ci95: RD_SPEEDUP_CI95, distribution: 'lognormal', role: 'anchor',
     label: '实验室内部能力进展提速倍数（METR 对 Anthropic 的评估）', source: METR_RD_ASSESSMENT, asOf: '2026-11',
-    note: '评估的是能力进展的速度相对 2025-10 之前的倍数（用了未公开的模型），约八成归因于 AI；员工主观估计约 2 倍（1.3–3）。模型的 mL^aL 是软件研究里劳动一项的放大，口径不完全相同：a_R0 取中位 0.70 时是 1.62（v1.1 中位 0.75 时是 1.74）。只看公开模型，同一断点前后的斜率变化是 1.10 倍（0.59–1.91），Anthropic 1.26、OpenAI 0.94；Google 没有这类评估',
+    note: '评估的是能力进展的速度相对 2025-10 之前的倍数（用了未公开的模型），约八成归因于 AI；员工主观估计约 2 倍（1.3–3）。模型的研究提速倍数（v1.3.1 起 CES 口径：同样的人和实验算力，有 AI 助力的研究速度 ÷ 没有的；v1.3 及以前是只算人力一项的 mL^aL）口径不完全相同：先验中位那条线（a_R0 0.70、α_L 0.40、α_X 0.35、σ_R 0.8）起点是 1.67（按 mL^aL 是 1.62；v1.1 中位 a_R0 0.75 时是 1.74），全部先验的 p10 / p50 / p90 是 1.25 / 1.66 / 2.76。只看公开模型，同一断点前后的斜率变化是 1.10 倍（0.59–1.91），Anthropic 1.26、OpenAI 0.94；Google 没有这类评估',
   },
 ];
 

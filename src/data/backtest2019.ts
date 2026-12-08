@@ -327,10 +327,12 @@ export const ACTUAL_2026 = {
       + '原始依据：OpenAI 与 Anthropic 年化收入约 1,500 亿美元 ÷ 认知类工资约 39 万亿 ≈ 0.4%，再假设 AI 售价约为所替代工资的七分之一。没有区间。',
   },
   researchSpeedup2027: {
-    value: 1.59, unit: '×', label: '2027 年初研究提速倍数', asOf: '2026-11',
-    source: 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment', range: [1.23, 2.44],
-    note: '不是观测值：是 2027 先验隐含的起点软件研究提速倍数 m_0^α_L（m_0 = 1/(1 − a_R0)）。原型 v1.2（5,000 条，种子 20270101）打印的 p10 / p50 / p90 是 1.23 / 1.59 / 2.44'
-      + '（v1.1 是 1.29 / 1.72 / 2.60；v1 是 1.2 / 1.4 / 1.9）。a_R0 或 α_L 的先验改了要跟着改，tests/backtest.test.ts 用抽样核对这三个数。'
+    value: 1.66, unit: '×', label: '2027 年初研究提速倍数', asOf: '2026-11',
+    source: 'https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment', range: [1.25, 2.76],
+    note: '不是观测值：是 2027 先验隐含的起点研究提速倍数。v1.3.1 起是 CES 口径（world.researchSpeedup：同样的人和实验算力，有 AI 助力的研究速度 ÷ 没有的；'
+      + '起点 m_L = m_0 = 1/(1 − a_R0)，σ_R = 1 时就是 m_0^α_L）。原型 v1.3.1（5,000 条，种子 20270101）打印的 p10 / p50 / p90 是 1.25 / 1.66 / 2.76'
+      + '（v1.2、v1.3 按 m_0^α_L 是 1.23 / 1.59 / 2.44；v1.1 是 1.29 / 1.72 / 2.60；v1 是 1.2 / 1.4 / 1.9）。a_R0、α_L、α_X 或 σ_R 的先验改了要跟着改，'
+      + 'tests/backtest.test.ts 用抽样核对这三个数。'
       + '对照：METR 2026-11 对 Anthropic 的评估是能力进展约为此前的 1.9 倍（95% 区间 1.5–2.8）——口径不完全相同，见 priors.ts 的 a_R0 注释（R-22）。',
   },
   launchCostPerKg: {

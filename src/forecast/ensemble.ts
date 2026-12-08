@@ -14,7 +14,7 @@
 
 import { CATS, LN10, N_CATS, P0_GW, PRIORS, sampleParams, STEPS_PER_YEAR, T0, T_END, type PriorSpec, type WorldParams } from '../data/priors';
 import { createRng } from '../sim/rng';
-import { initWorld, stepWorldInPlace, type MilestoneKey, type SnapshotKey, type StepOptions, type WorldDerived } from '../sim/world';
+import { initWorld, researchSpeedup, stepWorldInPlace, type MilestoneKey, type SnapshotKey, type StepOptions, type WorldDerived } from '../sim/world';
 
 // ============================================================================
 // 键表
@@ -44,7 +44,7 @@ type CatIndex = 0 | 1 | 2 | 3 | 4 | 5;
  * - aHat0–5、target0–5、aCog、aPhys：份额（0–1），线性。
  * - G：OOM，线性。gwpGrowth：一年平滑的 GWP 增速，nat/年，线性。
  * - log10HorizonH：log10(时间跨度/小时)。log10AiPowerGW：log10(AI 用电/GW)。
- *   log10ResearchSpeedup：log10(mL^aL)。log10RobotStock：log10(机器人存量/台)。log10RobotProdPerYr：log10(机器人年产量/台每年)。
+ *   log10ResearchSpeedup：log10(研究提速倍数)（v1.3.1 起 CES 口径，world.researchSpeedup；σ_R = 1 时是 mL^aL）。log10RobotStock：log10(机器人存量/台)。log10RobotProdPerYr：log10(机器人年产量/台每年)。
  *   这五个跨很多量级（时间跨度到后期会超出 Float32 的范围），所以存 log10。
  */
 export type SeriesKey =
@@ -268,7 +268,7 @@ function writeRow(cols: Float32Array[], at: number, d: WorldDerived, p: WorldPar
   cols[COL_G][at] = d.G;
   cols[COL_H][at] = log10H0 + p.kappa * d.G;                     // log10(H0 · 10^(κG))
   cols[COL_P][at] = Math.log10(P0_GW) + d.lnP / LN10;            // log10(P0 · e^lnP)
-  cols[COL_SPEED][at] = p.aL * Math.log10(d.mL);                 // log10(mL^aL)
+  cols[COL_SPEED][at] = Math.log10(researchSpeedup(p, d.lnLh, d.mL, d.lnC));   // v1.3.1：CES 口径（v1.3 是 log10(mL^aL)）
   cols[COL_NROB][at] = Math.log10(d.nRob);
   cols[COL_PROD][at] = Math.log10(d.prod);
   cols[COL_GWP][at] = d.gYsm;

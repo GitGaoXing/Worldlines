@@ -3,12 +3,14 @@
 // v1 相对 v0 的改动（详见原型文件头）：基线算力需求增速按 ψ = c_W·P/Y 饱和而不是按日历衰减；AR 之前 AI 研究劳动力供给取 AR 时的值；
 // 整数时钟 t = t0 + k/52；六类工作工资份额重新校准（数据在 priors.ts）。
 // v1.3：研究投入由柯布-道格拉斯改成在 2027 年初归一的 CES，替代弹性是先验 σ_R（researchRateLn；σ_R = 1 时逐位等于 v1.2）。
+// v1.3.1：观测量“研究提速倍数”改成 CES 口径（researchSpeedup）；工业复制按能源封顶（deriveWorld 的 lnRep，StepOptions.noEnergyCap 关掉，
+// 关掉时与 v1.3 逐位相同）。
 // 每一步 = 原型 while 循环的一次迭代，顺序不变：推导（deriveWorld）→ 写回本周更新 → 标记里程碑 → 积分。
 // 单位：时间为小数年；算力、软件、电力用相对起点（默认 2027-01-01，见 WorldStart）的自然对数；G 是有效算力高出起点前沿的量级数（OOM）。
 
 import {
   ABSORB_SPEEDUP_EXTRA, ABSORB_SPEEDUP_SLOPE, AHAT_MAX, AMDAHL_AT_AR, AMDAHL_POST_AR_EXP, AR_SHARE_AT_AR, CATS,
-  CLOSURE_CAP, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, FAB_CAP_OOM, GOV_SLOW,
+  CLOSURE_CAP, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, E_WORLD0_W, FAB_CAP_OOM, GOV_SLOW,
   GOV_TRIGGER_OOM, GWP_BASE_GROWTH, G_THRESHOLD_FLOOR, IND_PRECLOSURE_FACTOR, K1_W, K2_W, LH_GROWTH0,
   LH_GROWTH_HALFLIFE, LN10, LN2, LOGIT95, MANUAL_WORKERS, MS_COG90, MS_GWP10, MS_GWP30, MS_HALF,
   MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PSI0, P_EARTH_W, PHYS_COVER_FLOOR, RESEARCH_CES_RHO_EPS, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
@@ -164,6 +166,8 @@ export interface WorldExo {
 export interface StepOptions {
   /** 关掉地面电力建设速度的封顶（原型 opts.noPowerCap）。 */
   noPowerCap?: boolean;
+  /** 关掉工业复制的能源封顶（v1.3.1；原型 opts.noEnergyCap）。开着时世界线与 v1.3 逐位相同，只作对照。 */
+  noEnergyCap?: boolean;
   /** 世界线的起点；默认 DEFAULT_WORLD_START（2027）。必须与 initWorld 时用的起点相同。 */
   start?: WorldStart;
 }
@@ -177,6 +181,8 @@ export interface WorldDerived {
   /** 积分前的 lnC、lnP（原型记录行用它们）。 */
   lnC: number;
   lnP: number;
+  /** 积分前的人类研究人力 lnL_h（v1.3.1：研究提速读数 researchSpeedup 要它）。 */
+  lnLh: number;
   lnS: number;
   G: number;
   aR: number;
@@ -218,7 +224,7 @@ export interface WorldDerived {
 
 export function createDerived(): WorldDerived {
   return {
-    t: 0, lnC: 0, lnP: 0, lnS: 0, G: 0, aR: 0, mL: 0, psi: 0, head: 0, gC: 0, govUntil: null, slow: 1, inWinter: false, dlnQ: 0,
+    t: 0, lnC: 0, lnP: 0, lnLh: 0, lnS: 0, G: 0, aR: 0, mL: 0, psi: 0, head: 0, gC: 0, govUntil: null, slow: 1, inWinter: false, dlnQ: 0,
     target: new Float64Array(N_CATS), aHat: new Float64Array(N_CATS), aCog: 0, aPhys: 0, lnMult: 0, TindEff: 0,
     closed: false, prod: 0, nRob: 0, gEff: 0, gP: 0, capBinds: false, gB: 0, gLh: 0, lnMult0: 0, lnRep: 0,
     lnYa: 0, lnYnew: 0, gYsm: 0,
@@ -308,6 +314,18 @@ export function researchRateLn(p: WorldParams, lnL: number, lnX: number): number
   if (rho === 0) return Math.log(p.rhoHist) + p.aL * lnL + p.aX * lnX;   // v1.2 原式
   const lnmL0 = Math.log(1 / (1 - p.aR0));
   return Math.log(p.rhoHist) + p.aL * lnmL0 + researchCesIndexLn(p, rho, lnL - lnmL0, lnX);
+}
+
+/**
+ * 观测量“研究提速倍数”（v1.3.1，CES 口径）：同样的人（lnLh）、同样的实验算力（lnX），有 AI 助力（研究人力放大 mL）的研究速度
+ * ÷ 没有 AI 助力的研究速度 = exp(researchRateLn(p, lnLh + ln mL, lnX) − researchRateLn(p, lnLh, lnX))。监管减速两边相同，约掉。
+ * ρ_R 近于 0（researchRateLn 按柯布-道格拉斯算）时两式之差就是 α_L·ln mL，直接写成 v1.3 的 mL^α_L（逐位不变）。
+ * σ_R < 1 时比 mL^α_L 小得多的地方在 AR 之后（人力远多于算力，研究被算力卡住）；起点（lnLh = lnX = 0、mL = m_L0）时 σ_R < 1 反而略大。
+ * 世界层的读数（observeWorld）、AR 时的快照 ms.mAR、推演的起点提速、加权汇总的序列和信号面板的预测都调它。与原型 researchSpeedup 逐位相同。
+ */
+export function researchSpeedup(p: WorldParams, lnLh: number, mL: number, lnX: number): number {
+  if (researchCesRho(p) === 0) return Math.pow(mL, p.aL);   // 柯布-道格拉斯：m_L^α_L
+  return Math.exp(researchRateLn(p, lnLh + Math.log(mL), lnX) - researchRateLn(p, lnLh, lnX));
 }
 
 // ============================================================================
@@ -406,7 +424,16 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
 
   // ---- GWP：潜在增量经过一段吸收时滞才进入产出
   const lnMult0 = s.lnMult0 === null ? lnMult : s.lnMult0;
-  const lnRep = s.lnRep + (LN2 / TindEff) * aHatD[4] * aHatD[5] * (closed ? 1 : 0) * DT;
+  // v1.3.1：工业复制按能源封顶——对水平量的逻辑斯蒂（在对数里写）：
+  //   lnRepMax = ln((P_EARTH_W + 当时的太空功率) / E_WORLD0_W)，增量乘 max(0, 1 − e^(lnRep − lnRepMax))。
+  // 太空功率是上一步太空段更新后的值（observeWorld 的 spacePowerW 同一口径；太空扩张开始前为 0）。只封复制这一项：自动化乘数
+  // lnMult − lnMult0 本身有界（â ≤ 0.98），AI 用电与经济用能的重叠不计。没闭环时这一项本来是 0，不算；noEnergyCap 时 room = 1（乘 1 精确）。
+  let room = 1;
+  if (closed && !opts.noEnergyCap) {
+    const lnRepMax = Math.log((P_EARTH_W + (s.lnPspace === 0 ? 0 : SPACE_SEED_W * Math.exp(s.lnPspace))) / E_WORLD0_W);
+    room = Math.max(0, 1 - Math.exp(s.lnRep - lnRepMax));
+  }
+  const lnRep = s.lnRep + (LN2 / TindEff) * aHatD[4] * aHatD[5] * (closed ? 1 : 0) * room * DT;
   const tauAbs = p.tauDep / (1 + ABSORB_SPEEDUP_EXTRA * sig(ABSORB_SPEEDUP_SLOPE * (G - p.G_ASI)));   // ASI 之后最多快到 3 倍
   const lnYa = s.lnYa + (((lnMult - lnMult0) + lnRep - s.lnYa) / tauAbs) * DT;
   const lnYnew = GWP_BASE_GROWTH * (t - t0) + lnYa;
@@ -415,7 +442,7 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   // ---- 人类研究人力的增速（积分时用）
   const gLh = inWinter ? 0 : st.lhGrowth0 * Math.pow(0.5, (t - t0) / LH_GROWTH_HALFLIFE);
 
-  d.t = t; d.lnC = lnC; d.lnP = lnP; d.lnS = lnS; d.G = G; d.aR = aR; d.mL = mL; d.psi = psi; d.head = head; d.gC = gC;
+  d.t = t; d.lnC = lnC; d.lnP = lnP; d.lnLh = lnLh; d.lnS = lnS; d.G = G; d.aR = aR; d.mL = mL; d.psi = psi; d.head = head; d.gC = gC;
   d.govUntil = govUntil; d.slow = slow; d.inWinter = inWinter; d.dlnQ = dlnQ;
   d.aCog = aCog; d.aPhys = aPhys; d.lnMult = lnMult; d.TindEff = TindEff; d.closed = closed;
   d.prod = prod; d.nRob = nRob; d.gEff = gEff; d.gP = gP; d.capBinds = capBinds; d.gB = gB; d.gLh = gLh;
@@ -469,7 +496,7 @@ export function stepWorldInPlace(s: WorldState, p: WorldParams, exo?: WorldExo, 
   if (aPhys >= MS_HALF && ms.PHYS50 === undefined) ms.PHYS50 = t;
   if (d.gYsm >= MS_GWP10 && ms.GWP10 === undefined) ms.GWP10 = t;
   if (d.gYsm >= MS_GWP30 && ms.GWP30 === undefined) ms.GWP30 = t;
-  if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = Math.pow(d.mL, p.aL);
+  if (ms.AR !== undefined && ms.mAR === undefined) ms.mAR = researchSpeedup(p, d.lnLh, d.mL, d.lnC);   // v1.3.1：CES 口径
   if (d.nRob >= MS_ROBOT1B && ms.ROBOT1B === undefined) ms.ROBOT1B = t;
   if (P_GW >= MS_P1TW_GW && ms.P1TW === undefined) ms.P1TW = t;
   if (lnP >= st.lnPEarth && ms.PEARTH === undefined) ms.PEARTH = t;
@@ -525,7 +552,7 @@ export interface WorldObservation {
   aiPowerGW: number;
   /** 研究任务自动化份额。 */
   aR: number;
-  /** 研究速度倍数 mL^aL。 */
+  /** 研究提速倍数（v1.3.1 起 CES 口径，见 researchSpeedup；σ_R = 1 时是 mL^aL）。 */
   researchSpeedup: number;
   /** 各类工作 AI 能做的份额 c_j(G)。 */
   capTarget: number[];
@@ -562,7 +589,7 @@ export function observeWorld(s: WorldState, p: WorldParams, exo?: WorldExo, opts
     horizonHours: horizonHours(p, d.G),
     aiPowerGW: (opts.start ?? DEFAULT_WORLD_START).p0GW * Math.exp(d.lnP),
     aR: d.aR,
-    researchSpeedup: Math.pow(d.mL, p.aL),
+    researchSpeedup: researchSpeedup(p, d.lnLh, d.mL, d.lnC),
     capTarget: Array.from(d.target),
     aHat: Array.from(d.aHat),
     aCog: d.aCog,
@@ -598,6 +625,8 @@ function recordRow(d: WorldDerived, p: WorldParams, start: WorldStart): WorldRec
 export interface RunWorldLineOptions {
   record?: boolean;
   noPowerCap?: boolean;
+  /** 关掉工业复制的能源封顶（v1.3.1 的对照；原型 opts.noEnergyCap）。 */
+  noEnergyCap?: boolean;
   /** 终点，小数年；默认 2200（原型 T_END）。 */
   tEnd?: number;
   /** 起点；默认 DEFAULT_WORLD_START（2027）。 */
@@ -609,7 +638,7 @@ export function runWorldLine(p: WorldParams, opts: RunWorldLineOptions = {}): { 
   const rec: WorldRecordRow[] | null = opts.record ? [] : null;
   const tEnd = opts.tEnd ?? T_END;
   const start = opts.start ?? DEFAULT_WORLD_START;
-  const stepOpts: StepOptions = { noPowerCap: !!opts.noPowerCap, start };
+  const stepOpts: StepOptions = { noPowerCap: !!opts.noPowerCap, noEnergyCap: !!opts.noEnergyCap, start };
   const s = initWorld(p, start);
   while (s.t < tEnd) {
     const d = stepWorldInPlace(s, p, undefined, stepOpts);

@@ -4,6 +4,7 @@
 
 import { clamp, createRng, gauss, logn, norm, type Rng } from '../sim/rng';
 import { deriveStreamSeed } from '../sim/random';
+import { START } from './start2027';
 
 // ============================================================================
 // 模型版本
@@ -12,8 +13,12 @@ import { deriveStreamSeed } from '../sim/random';
 /**
  * 世界模型的版本。方程或先验表有改动时提升；界面和报告用它标明结果来自哪一版。
  * v1.3：研究投入里人力与实验算力的替代弹性由固定 1 改成先验 σ_R（sigR），研究投入写成在 2027 年初归一的 CES（world.researchRateLn）。
+ * v1.3.1：观测量“研究提速倍数”改成 CES 口径（world.researchSpeedup）；工业复制按能源封顶（上限 (P_EARTH_W + 太空功率) / E_WORLD0_W，
+ * world.deriveWorld，StepOptions.noEnergyCap 关掉）；敏感度的参数清单加 σ_R（forecast/montecarlo.ts 的 SENSITIVITY_SETS）。
+ * 版本进了推演报告的缓存键（ui/forecast/config.modelFingerprint）、信号面板侧缓存的版本（ui/meta/panelCache）和揭晓记录（ui/meta/runMeta），
+ * 改版本即作废前两者；存档不带它。
  */
-export const MODEL_VERSION = 'v1.3';
+export const MODEL_VERSION = 'v1.3.1';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -43,8 +48,14 @@ export const DT = 1 / STEPS_PER_YEAR;
 export const H0_MEDIAN = 60;
 /** 全球 AI 数据中心 IT 功率，GW（由 Epoch 2026-12 数据推算）。 */
 export const P0_GW = 35;
-/** 地面废热上限，W（约全球平均 2 W/m²）。 */
+/** 地面废热上限，W（约全球平均 2 W/m²）。AI 用电的上限，也是 v1.3.1 工业复制上限的地面部分。 */
 export const P_EARTH_W = 1e15;
+/**
+ * 起点的全球一次能源使用（平均功率），W（v1.3.1）：工业复制的上限 lnRepMax = ln((P_EARTH_W + 太空功率) / E_WORLD0_W)。
+ * 起点数据，值在 start2027.ts（Energy Institute《Statistical Review of World Energy 2026》2025 年总能源供应 600.31 EJ，不含传统生物质，
+ * 按 1 EJ/年 = 3.169×10¹⁰ W 换算）；原型 E_WORLD0_W 同值。
+ */
+export const E_WORLD0_W = START.world.primaryEnergyUseW.value;
 /** 1 GW = 1e9 W。 */
 export const W_PER_GW = 1e9;
 /** 地面 AI 用电上限，相对 P0 的自然对数。与原型 `Math.log(1e6 / P0_GW)` 逐位相同（1e15/1e9 = 1e6 精确）。 */
@@ -165,12 +176,15 @@ export const PRIORS: readonly PriorSpec[] = [
   // v1.1：0.4–0.8 → 0.6–0.9（人力放大 1/(1−a_R0) = 2.5–10 倍，中位 4 倍）。依据是前沿实验室自己的数：METR 2026-11 对 Anthropic 的评估
   // （能力进展速度是 2025-10 之前的 1.9 倍，95% 区间 1.5–2.8，其中约八成归因于 AI）、Anthropic 披露合并的代码八成以上由 Claude 写、
   // 人均合并代码量约为 2024 年的 8 倍、员工自评中位约 4 倍；Google 披露约 75% 的新代码由 AI 生成；OpenAI 每个人类工作日对应 3.1 个 agent 工作日。
-  // v1.2（R-22）：这批证据口径不齐，等级从 B 降到 C，下沿放宽到 0.5。METR 的 1.9 倍量的是能力指数的斜率，不是 m_L0^α_L 本身；
+  // v1.2（R-22）：这批证据口径不齐，等级从 B 降到 C，下沿放宽到 0.5。METR 的 1.9 倍量的是能力指数的斜率，不是模型的研究提速读数本身
+  // （v1.3.1 起读数是 CES 口径：同样的人、同样的实验算力，有 AI 助力的研究速度 ÷ 没有 AI 助力的，world.researchSpeedup；v1.2 时是 m_L0^α_L）；
   // 代码份额（八成以上由 Claude 写）不等于研究任务份额；员工自评中位约 4 倍本身就是主观估计。两头都取极端——METR 口径的下端
-  // （1.9 倍的 95% 区间下沿 1.5）配 α_L 先验的上端（0.65）——反推 m_L0 = 1.5^(1/0.65) ≈ 1.87，a_R0 ≈ 1 − 1/1.87 ≈ 0.46；下沿取 0.5。
+  // （1.9 倍的 95% 区间下沿 1.5）配 α_L 先验的上端（0.65）——按当时的柯布-道格拉斯口径反推 m_L0 = 1.5^(1/0.65) ≈ 1.87，
+  // a_R0 ≈ 1 − 1/1.87 ≈ 0.46；下沿取 0.5。CES 口径下同一反推还取决于 σ_R（σ_R < 1 时同样的 m_L0 读数更大），下沿没有为 v1.3.1 重算。
   // 上沿仍是 0.9（前沿实验室自己披露的数仍支持高位）。
-  // 中位 0.70 时起点的软件进步提速 3.33^0.4 ≈ 1.62 倍，参考线起点的时间跨度翻倍约 121 天（v1.1 的中位 0.75 约 117 天，v1 约 133 天；
-  // 2026 年的四个读数是 105、107、110、116 天）。
+  // 中位 0.70 时起点的软件进步是历史速度的 3.33^0.4 ≈ 1.62 倍（起点的研究速度与柯布-道格拉斯相同，这个比值不随 σ_R 变）；
+  // v1.3.1 口径的起点研究提速读数在先验中位那条线上（σ_R 0.8）是 1.67 倍。参考线起点的时间跨度翻倍约 121 天（v1.1 的中位 0.75 约 117 天，
+  // v1 约 133 天；2026 年的四个读数是 105、107、110、116 天）。
   { key: 'aR0', kind: 'uniform', min: 0.5, max: 0.9, unit: '份额', label: '起点已自动化的研究任务', tier: 'C' },
   { key: 'nu', kind: 'lognormal', median: 1000, p5: 30, p95: 30000, unit: '× 人类研究队伍', label: '到 AR 时 AI 研究员数量', tier: 'C' },
   { key: 'Smax', kind: 'normal', mean: 10, p5: 6, p95: 14, clampLo: 3, clampHi: 16, unit: 'OOM', label: '软件效率剩余空间', tier: 'C' },

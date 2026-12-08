@@ -85,7 +85,7 @@ import {
   SIGNAL_LABELS, trueSignalValues, type AnySignalKind, type SignalPrevTrue, type SignalReading,
 } from '../sim/signals';
 import {
-  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, horizonHours, initWorld, observeWorld, stepWorldInPlace, type MilestoneKey,
+  cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, horizonHours, initWorld, observeWorld, researchSpeedup, stepWorldInPlace, type MilestoneKey,
   type StepOptions, type WorldDerived, type WorldExo, type WorldState,
 } from '../sim/world';
 import {
@@ -938,7 +938,8 @@ function stepParticle(pt: Particle, tab: ExoTable | null): WorldDerived {
  * （只在第 0 周、且开局快照的推进速度进了似然时有值，否则 NaN）。
  */
 function pushRec(pt: Particle, d: WorldDerived, bits: number, eff: number, g1: number): void {
-  pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, Math.pow(d.mL, pt.p.aL), d.prod, bits, eff, d.lnC / LN10, d.lnS / LN10, d.G, g1);
+  // 研究提速：v1.3.1 起 CES 口径，与世界层读数 observeWorld().researchSpeedup 同一个函数（d.lnLh、d.lnC 是第 k 周积分前的值）
+  pt.rec.push(horizonHours(pt.p, d.G), P0_GW_START * Math.exp(d.lnP), d.aCog, researchSpeedup(pt.p, d.lnLh, d.mL, d.lnC), d.prod, bits, eff, d.lnC / LN10, d.lnS / LN10, d.G, g1);
 }
 
 /**

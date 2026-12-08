@@ -9,7 +9,7 @@ import {
   ANCHORS, decimalYear, ECI_FRONTIER_START, ECI_IMPLIED_DOUBLING_DAYS_2026, ECI_POINTS_PER_DOUBLING, HYPOTHETICAL_READINGS, LAB_REVENUE_START_USD,
   READINGS, validateReading,
 } from '../src/data/observations';
-import { initWorld, horizonHours, stepWorldInPlace } from '../src/sim/world';
+import { initWorld, horizonHours, researchSpeedup, stepWorldInPlace } from '../src/sim/world';
 import { P0_GW } from '../src/data/priors';
 
 const obs = (o: Partial<Observation> & Pick<Observation, 'quantity' | 't' | 'value'>): Observation => ({
@@ -24,10 +24,10 @@ describe('predict', () => {
   const RUN = 5;
   const p = params[RUN];
   const s = initWorld(p);
-  const rows: { G: number; lnP: number; aCog: number; prod: number; mL: number }[] = [];
+  const rows: { G: number; lnP: number; aCog: number; prod: number; mL: number; lnLh: number; lnC: number }[] = [];
   for (let k = 0; k <= 160; k++) {
     const d = stepWorldInPlace(s, p);
-    rows.push({ G: d.G, lnP: d.lnP, aCog: d.aCog, prod: d.prod, mL: d.mL });
+    rows.push({ G: d.G, lnP: d.lnP, aCog: d.aCog, prod: d.prod, mL: d.mL, lnLh: d.lnLh, lnC: d.lnC });
   }
   const rel = (a: number, b: number): number => Math.abs(a / b - 1);
 
@@ -37,7 +37,8 @@ describe('predict', () => {
     expect(rel(predict(ens, obs({ quantity: 'horizonHours', t, value: 1 }))[RUN], horizonHours(p, r.G))).toBeLessThan(1e-5);
     expect(rel(predict(ens, obs({ quantity: 'aiPowerGW', t, value: 1 }))[RUN], P0_GW * Math.exp(r.lnP))).toBeLessThan(1e-5);
     expect(predict(ens, obs({ quantity: 'cogShareInUse', t, value: 0.1 }))[RUN]).toBeCloseTo(r.aCog, 6);
-    expect(rel(predict(ens, obs({ quantity: 'researchSpeedup', t, value: 1 }))[RUN], Math.pow(r.mL, p.aL))).toBeLessThan(1e-5);
+    // v1.3.1：研究提速是 CES 口径（world.researchSpeedup），v1.3 是 mL^aL
+    expect(rel(predict(ens, obs({ quantity: 'researchSpeedup', t, value: 1 }))[RUN], researchSpeedup(p, r.lnLh, r.mL, r.lnC))).toBeLessThan(1e-5);
     expect(rel(predict(ens, obs({ quantity: 'robotShipmentsPerYear', t, value: 1 }))[RUN], r.prod)).toBeLessThan(1e-5);
     expect(rel(predict(ens, obs({ quantity: 'labRevenueUSDPerYear', t, value: 1 }))[RUN], r.aCog * LAB_REVENUE_PER_COG_SHARE)).toBeLessThan(1e-6);
   });

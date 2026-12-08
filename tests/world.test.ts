@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import * as proto from '../prototype/world_v1.mjs';
 import { createRng, restoreRng } from '../src/sim/rng';
-import { AI_CAPEX_USD_PER_W, CATS, DT, MEDIAN, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
+import { AI_CAPEX_USD_PER_W, CATS, DT, E_WORLD0_W, MEDIAN, P_EARTH_W, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
 import { START } from '../src/data/start2027';
 import {
   cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, researchCesIndexLn, researchCesRho, researchLaborMultiplier,
-  researchRateLn, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
+  researchRateLn, researchSpeedup, runWorldLine, stepWorld, stepWorldInPlace, worldLineEnded,
   type WorldState,
 } from '../src/sim/world';
 
@@ -14,8 +14,9 @@ type ProtoParams = Record<string, number | boolean>;
 const P = proto as unknown as {
   mulberry32: (seed: number) => () => number;
   sampleParams: (rng: () => number, over?: object) => ProtoParams;
-  run: (p: ProtoParams, opts?: { record?: boolean; noPowerCap?: boolean }) => { ms: Record<string, number>; rec: Record<string, number>[] | null };
+  run: (p: ProtoParams, opts?: { record?: boolean; noPowerCap?: boolean; noEnergyCap?: boolean }) => { ms: Record<string, number>; rec: Record<string, number>[] | null };
   researchRateLn: (p: ProtoParams, lnL: number, lnX: number) => number;
+  researchSpeedup: (p: ProtoParams, lnLh: number, mL: number, lnX: number) => number;
   MEDIAN: object;
   CATS: { key: string; w: number; off: number; lag: number; phys: boolean; can0: number; done0: number }[];
 };
@@ -219,8 +220,8 @@ describe('v1 changes', () => {
   });
 
   it('research labour multiplier: mL0 at the start, Amdahl or 1 + ν/L_h before AR, continuous at AR', () => {
-    // aL = 1，读数 researchSpeedup 就是 mL 本身。
-    const p = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3 });
+    // aL = 1、σ_R = 1（柯布-道格拉斯），读数 researchSpeedup 就是 mL 本身（v1.3.1 起读数是 CES 口径，σ_R ≠ 1 时不等于 mL^aL）。
+    const p = sampleParams(createRng(1), { ...MEDIAN, aL: 1, sigR: 1, G_AR: 3 });
     const s = initWorld(p);
     const mL = (G: number): number => observeWorld(s, p, { frontierG: G }).researchSpeedup;
     const amdahl = (G: number): number => 1 / (1 - observeWorld(s, p, { frontierG: G }).aR);
@@ -230,11 +231,11 @@ describe('v1 changes', () => {
     // AR 处供给项连续；ν = 1000 时两侧都由 Amdahl 决定，左侧 1/(1 − 0.997) = 333.3、右侧 AMDAHL_AT_AR = 333（v0 就有的 0.1% 台阶）
     const eps = 1e-9;
     expect(Math.abs(mL(3 - eps) / mL(3 + eps) - 1)).toBeLessThan(1.1e-3);
-    const r = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3, nu: 100 });   // ν < 333：两侧都由供给决定，严格连续
+    const r = sampleParams(createRng(1), { ...MEDIAN, aL: 1, sigR: 1, G_AR: 3, nu: 100 });   // ν < 333：两侧都由供给决定，严格连续
     const sr = initWorld(r);
     expect(observeWorld(sr, r, { frontierG: 3 - eps }).researchSpeedup).toBeCloseTo(observeWorld(sr, r, { frontierG: 3 + eps }).researchSpeedup, 6);
     // ν 很小时 AR 之前停在 1 + ν/L_h（L_h 起点为 1）
-    const q = sampleParams(createRng(1), { ...MEDIAN, aL: 1, G_AR: 3, nu: 5 });
+    const q = sampleParams(createRng(1), { ...MEDIAN, aL: 1, sigR: 1, G_AR: 3, nu: 5 });
     const sq = initWorld(q);
     expect(observeWorld(sq, q, { frontierG: 2.5 }).researchSpeedup).toBeCloseTo(6, 12);
   });
@@ -349,5 +350,86 @@ describe('v1.3：研究投入的 CES 与先验 σ_R', () => {
       expect(pb.sigR).toBe(pa.sigR);
       for (const [lnL, lnX] of [[1, 0], [8, 2], [30, 5], [-2, 10]]) expect(researchRateLn(pb, lnL, lnX)).toBe(P.researchRateLn(pa, lnL, lnX));
     }
+  });
+});
+
+describe('v1.3.1：研究提速读数的 CES 口径与工业复制的能源封顶', () => {
+  it('研究提速 = 同样的人和实验算力下有 AI 助力与没有的研究速度之比；σ_R = 1 时逐位是 mL^α_L；与原型逐位相同', () => {
+    const p = sampleParams(createRng(1), MEDIAN), cd = { ...p, sigR: 1 };
+    const mL0 = 1 / (1 - p.aR0);
+    for (const [lnLh, mL, lnX] of [[0, mL0, 0], [0.5, 40, 2], [1, 5e4, 6], [0.8, 1e9, 3]]) {
+      expect(researchSpeedup(cd, lnLh, mL, lnX)).toBe(Math.pow(mL, cd.aL));
+      expect(researchSpeedup(p, lnLh, mL, lnX)).toBeCloseTo(Math.exp(researchRateLn(p, lnLh + Math.log(mL), lnX) - researchRateLn(p, lnLh, lnX)), 12);
+    }
+    // 先验中位那条线（σ_R 0.8）起点 1.674，柯布-道格拉斯口径 1.619；σ_R < 1 时人力远多于算力后被算力卡住，比 mL^α_L 小
+    expect(researchSpeedup(p, 0, mL0, 0)).toBeCloseTo(1.6737, 4);
+    expect(researchSpeedup(p, 0.5, 1e6, 1)).toBeLessThan(Math.pow(1e6, p.aL));
+    const ra = P.mulberry32(20270101), rb = createRng(20270101);
+    for (let i = 0; i < 50; i++) {
+      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      for (const [lnLh, mL, lnX] of [[0, 1 / (1 - pb.aR0), 0], [0.4, 300, 2], [1.2, 1e7, 7]]) {
+        expect(researchSpeedup(pb, lnLh, mL, lnX)).toBe(P.researchSpeedup(pa, lnLh, mL, lnX));
+      }
+    }
+  });
+
+  it('读数、AR 快照都调 researchSpeedup（积分前的 lnL_h、lnC）', () => {
+    const p = sampleParams(createRng(7));
+    const s = initWorld(p);
+    for (let k = 0; k < 52 * 6; k++) {
+      const o = observeWorld(s, p);
+      const d = deriveWorld(s, p, undefined, {}, createDerived());
+      expect(d.lnLh).toBe(s.lnLh);
+      expect(o.researchSpeedup).toBe(researchSpeedup(p, s.lnLh, d.mL, s.lnC));
+      const hadAR = s.ms.AR !== undefined;
+      const lnLh = s.lnLh, lnC = s.lnC;
+      const dd = stepWorldInPlace(s, p);
+      if (!hadAR && s.ms.AR !== undefined) expect(s.ms.mAR).toBe(researchSpeedup(p, lnLh, dd.mL, lnC));
+    }
+  });
+
+  it('E_WORLD0_W 读起点数据（EI 2025 年总能源供应 600.31 EJ）', () => {
+    expect(E_WORLD0_W).toBe(START.world.primaryEnergyUseW.value);
+    expect(E_WORLD0_W).toBe(600.31 * 3.169e10);
+    expect(Math.log(P_EARTH_W / E_WORLD0_W)).toBeCloseTo(3.962, 3);
+  });
+
+  it('工业复制按能源封顶：太空扩张之前 lnRep 不超过 ln(P_EARTH_W / E_WORLD0_W)；noEnergyCap 时与原型的 noEnergyCap 逐位相同', () => {
+    const cap = Math.log(P_EARTH_W / E_WORLD0_W);
+    const rng = createRng(20270101);
+    let closedLines = 0;
+    for (let i = 0; i < 40; i++) {
+      const p = sampleParams(rng);
+      const s = initWorld(p);
+      let maxBeforeSpace = 0;
+      while (!worldLineEnded(s, 2080)) {
+        stepWorldInPlace(s, p);
+        if (s.lnPspace === 0) maxBeforeSpace = Math.max(maxBeforeSpace, s.lnRep);
+      }
+      if (s.lnRep > 0) closedLines++;
+      expect(maxBeforeSpace).toBeLessThanOrEqual(cap);
+    }
+    expect(closedLines).toBeGreaterThan(20);
+    const ra = P.mulberry32(11), rb = createRng(11);
+    for (let i = 0; i < 8; i++) {
+      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      expect(runWorldLine(pb, { noEnergyCap: true }).ms).toEqual(P.run(pa, { noEnergyCap: true }).ms);
+      expect(runWorldLine(pb, { noEnergyCap: true, noPowerCap: true }).ms).toEqual(P.run(pa, { noEnergyCap: true, noPowerCap: true }).ms);
+    }
+  });
+
+  it('封顶只压低工业闭环之后的世界产出：闭环之前与不封顶逐位相同，之后不高于不封顶', () => {
+    const p = sampleParams(createRng(1), MEDIAN);
+    const a = initWorld(p), b = initWorld(p);
+    let closedSeen = false;
+    while (!worldLineEnded(a, 2060)) {
+      stepWorldInPlace(a, p);
+      stepWorldInPlace(b, p, undefined, { noEnergyCap: true });
+      if (!closedSeen && a.lnRep === 0) expect(a).toEqual(b);
+      if (a.lnRep > 0) closedSeen = true;
+      expect(a.lnRep).toBeLessThanOrEqual(b.lnRep);
+    }
+    expect(closedSeen).toBe(true);
+    expect(b.lnY - a.lnY).toBeGreaterThan(1);
   });
 });
