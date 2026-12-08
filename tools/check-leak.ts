@@ -1,7 +1,7 @@
 // tools/check-leak.ts — M4-M 验收（R-21）：只用界面（selectors）给出的数，世界页签的市场与前沿读数能把隐藏参数反推到多准，
 // 与同一局信号面板的 80% 区间宽度比。
 //
-// 做法：默认策略在抽样世界线上跑 N 局（默认种子 1–8），到阶段二后 --after 天（默认 364）。开局和之后每周（第 7k+1 天）记下
+// 做法：默认策略在抽样世界线上跑 N 局（默认种子 1–32；M5 收尾前是 1–8，见下面“种子数”），到阶段二后 --after 天（默认 364）。开局和之后每周（第 7k+1 天）记下
 // selectWorldTab 给的六个市场（上限、能卖进去的、可卖份额）、前沿卡（差距、服务定价系数）、市场数据的日期，以及玩家自己的量
 // （grok.G、阶段、科技倍数、召回折扣：都是玩家自己的，界面上看得到，直接给攻击者）。前沿 G = 玩家 G − 差距。
 // 每个游戏年末（第 364k+1 天，当季信号读数已生成）算一次信号面板的后验：forecast/signalPanel.signalPosteriorSamples（与游戏里的面板
@@ -22,6 +22,9 @@
 //            部署加速用前沿 G 与四种 G_AGI 估计的中位。
 // 判据：第 1–3 年末，G_AGI 与 tauDep 各取误差中位最小的那种攻击（精确视图），误差中位 ≥ 面板 80% 区间宽度中位的 1/4
 // （复核的判据：市场页签不比面板尖 4 倍以上）。
+// 种子数（M5 收尾，用户 2026-12-07 定）：默认 32 个种子。判据“面板宽 ÷ 误差中位 ≤ 4”在攻击与面板一样准时的期望约 3.8（80% 宽
+// 2×1.2816σ ÷ 误差中位 0.6745σ），8 个种子的误差中位相对抖动约 40%，边界上近乎掷硬币；LKF 之后“推进速度”κ 第 3 年末在种子 1–8 上
+// 是 4.2 倍、种子 9–16 上 1.7 倍、1–32 上 2.9 倍。判据 4 倍不变；改种子数是看到 8 个种子的结果之后定的，PROGRESS 里照实写了。
 // 研究页签（修复包 G5，调度方 R-33；J 的攻击 m4j/leak/research_leak.mts，进退出码）：研究速度 = L0·e^{CES(ln(L/L0), ln X)}·m(G_p)·监管倍数
 // （tech.techResearchSpeed；先验 v1.3 起是在 2027 年初归一的 CES，world.researchCesIndexLn，替代弹性取公开参数的 σ_R = 0.8；
 // M5 I5c 之前这里按柯布-道格拉斯 L0·(L/L0)^α_L·X^α_X 拟合，式子与游戏不符）。每个观测日记研究页签的研究速度、研发人力、监管倍数、
@@ -1159,7 +1162,7 @@ function main(): void {
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
-const N = Number(pos[0] ?? 8), SEED0 = Number(pos[1] ?? 1), AFTER = Number(flag('--after') ?? 364), JSON_OUT = flag('--json');
+const N = Number(pos[0] ?? 32), SEED0 = Number(pos[1] ?? 1), AFTER = Number(flag('--after') ?? 364), JSON_OUT = flag('--json');
 const fmt = (x: number, d = 2): string => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 
 const panel = panelPosterior;
