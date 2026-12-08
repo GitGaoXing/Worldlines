@@ -30,9 +30,9 @@ export const EARTH_MOON_DISTANCE_M = 3.844e8;
 export const ASTEROID_BELT_CENTER_AU = 2.7;
 /** 小行星带总质量，kg（EPM2017：(4.008 ± 0.029)×10⁻⁴ 个地球质量，3σ；Pitjeva & Pitjev 2018，arXiv 1811.05191，摘要页核实；地球质量 5.9722×10²⁴ kg）。 */
 export const ASTEROID_BELT_MASS_KG = 2.39e21;
-/** 火星质量，kg（0.64169×10²⁴ kg；NASA NSSDC 火星数据页，2025-05-19 更新，M5 R5 核实）。 */
+/** 火星质量，kg（0.64169×10²⁴ kg；NASA NSSDC 火星数据页 https://nssdc.gsfc.nasa.gov/planetary/factsheet/marsfact.html，2025-05-19 更新，M5 R5 核实）。 */
 export const MARS_MASS_KG = 6.4169e23;
-/** 金星质量，kg（4.8673×10²⁴ kg；NASA NSSDC 金星数据页，2024-01-11 更新，M5 R5 核实）。 */
+/** 金星质量，kg（4.8673×10²⁴ kg；NASA NSSDC 金星数据页 https://nssdc.gsfc.nasa.gov/planetary/factsheet/venusfact.html，2024-01-11 更新，M5 R5 核实）。 */
 export const VENUS_MASS_KG = 4.8673e24;
 /** 火星逃逸速度，m/s（5.03 km/s；NASA NSSDC 火星数据页，M5 R5 核实）。 */
 export const MARS_ESCAPE_VELOCITY_M_S = 5030;

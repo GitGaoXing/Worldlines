@@ -205,3 +205,36 @@
 | 整流天线面积（spsRectennaAreaPerSatellite） | 78.54 km²（10 km × 13 km，对应单星 5 GW，约 15.7 km²/GW）；纬度高时地面面积最多再加约 35 km² | 整流天线的占地按功率比例折算 | DOE 1978 |
 | 波束中心功率密度上限（spsBeamCenterPowerDensity） | 230 W/m²（23 mW/cm²）；整流天线边缘 1 mW/cm²，第一旁瓣约 0.08 mW/cm²（距中心约 9 km） | 只作核对 | DOE 1978 |
 | 设计寿命（spsDesignLife） | 30 年，没有残值，也不计处置成本 | 只作核对；游戏按每年退化 2%、碰撞 0.1% 计损耗 | DOE 1978 |
+
+## M5 补充：小行星带、水星、戴森群与套娃脑
+
+做阶段四至六时补查的数（2026-12-07），都已写进 `src/data/start2027.ts` 和 `src/sim/physics.ts`。标法同上；“待核”是查不到现成数、游戏取的设定值，区间和查到的数写在现实值一栏。
+
+**工程与材料**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 戴森群采集面的面密度（filmArealDensity） | 没有整套采集面的现成数。查到的：裸薄膜钙钛矿电池约 0.005 kg/m²（JKU 2024-09，44 W/g、20.1%，自行换算）；Caltech 空间太阳能整星设计 0.16 kg/m²（2022-06，设计值）；已做出的功率瓦片 4.5 kg/m²（Caltech 2018-06）。Armstrong & Sandberg 2013 的反射膜 3.92 kg/m² 只见二手转述 | 1 kg/m²，设定，待核（区间 0.16–4.5）；把质量换成面积 | [arXiv 2206.08373](https://arxiv.org/abs/2206.08373)、[Caltech](https://chic.caltech.edu/publication/ultralight-energy-converter-tile-for-the-space-solar-power-initiative/)、[JKU](https://research.jku.at/en/publications/resilient-ultrathin-and-high-specific-power-flexible-quasi-2d-per/) |
+| 采集面的光电效率（filmEfficiency） | 薄膜钙钛矿冠军 20.1%（JKU 2024-09，地面光强）；四结聚光电池 47.6%（Fraunhofer ISE 2022-05，665 倍聚光）；太空光强（AM0）下的薄膜记录没查到 | 0.25，设定，待核（区间 0.2–0.476）；科技节点“采集薄膜”乘在它算出的 W/kg 上 | [JKU](https://research.jku.at/en/publications/resilient-ultrathin-and-high-specific-power-flexible-quasi-2d-per/)、[Fraunhofer ISE](https://www.ise.fraunhofer.de/en/press-media/press-releases/2022/fraunhofer-ise-develops-the-worlds-most-efficient-solar-cell-with-47-comma-6-percent-efficiency.html) |
+| 计算芯片的最高工作温度（chipMaxTempK） | 商用硅约 125 °C（398 K）以上可靠性明显变差（打开过原文）；Honeywell 硅 SOI 连续 225 °C（厂商自称）；NASA Glenn 的 SiC JFET 集成电路在 500 °C 空气中连续工作一年（约 200 个晶体管） | 398 K；节点“耐温芯片”加 100 K。阶段六终局要求第 1 层不超过它 | [arXiv 2404.03510](https://arxiv.org/abs/2404.03510) |
+| 计算层的面密度（computeLayerArealDensity） | 芯片层的面密度没查到；散热板潜力值 2 kg/m²（NASA 1987）、碳-碳推算 1.45 kg/m² | 2 kg/m²，设定，待核（区间 1.45–3，上沿给芯片留余量） | [NASA NTRS](https://ntrs.nasa.gov/citations/19870010920) |
+| 今天的芯片离兰道尔极限的倍数（landauerEfficiency） | 推算值：H100 级约 1.4×10¹² FLOP/J × 300 K 兰道尔能量 2.87×10⁻²¹ J/bit × 每 FLOP 擦除的比特数 N；N 没有公认值，取 1–32 时为 4×10⁻⁹–1.3×10⁻⁷。逻辑门层面离下限“一千倍以上”（IEEE Spectrum 2025-01，没标出处）；CMOS 物理上限约为现有能效的 200 倍 | 6.4×10⁻⁸（N = 16），推算，待核；只进文明报告的比特率，不进门槛 | [IEEE Spectrum](https://spectrum.ieee.org/reversible-computing)、[arXiv 2312.08595](https://arxiv.org/abs/2312.08595) |
+| AU 尺度激光送电的端到端效率（powerBeamEfficiencyAu） | 没有 AU 尺度的实验。微波直流到直流 54%（JPL 1975）；激光到电 20% 以上（DARPA 2025-05，短距离）；Caltech 整星设计端到端 7–14%。衍射估计：1.06 µm 激光跨 2.5×10¹¹ m，收发口径各约 0.7 km，微波要各约 157 km，所以按激光 | 0.3，设定，待核（区间 0.07–0.54） | [NASA NTRS](https://ntrs.nasa.gov/citations/19760009531)、[DARPA](https://www.darpa.mil/news/2025/darpa-program-distance-record-power-beaming)、[arXiv 2206.08373](https://arxiv.org/abs/2206.08373) |
+
+**自复制**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 自复制工厂进口的配套占新工厂质量的比例（replicationVitaminShare） | 进口 4–10%（材料闭合度 90–96%，Freitas & Merkle 转述 NASA 1980 之前的引导研究，打开过原文）；NASA 1980 月面工厂的设计目标是完全闭合，100 吨种子里造芯片的设施约 7 吨 | 0.05 作起步值；成熟闭合度靠科技推进，芯片厂建成后为 0 | [Kinematic Self-Replicating Machines 3.13.2.2](https://www.molecularassembler.com/KSRM/3.13.2.2.htm)、[Advanced Automation for Space Missions 第 5 章](https://en.wikisource.org/wiki/Advanced_Automation_for_Space_Missions/Chapter_5) |
+| 种子套件里地球配套的比例（replicationSeedVitaminShare） | 没有现成数；按工厂起步时的进口占比取（4–10%） | 0.05，设定，待核 | 同上 |
+| 自复制每 kg 的能耗（replicationEnergyPerKg） | 常见材料的隐含能：钢 20.1、铝 155、玻璃 15、铜 42 MJ/kg（维基百科转述 Hammond & Jones 2006，原件没打开）；含芯片与机器人的整机没查到 | 0.5 GJ/kg，设定，待核（区间 0.05–1.6 GJ/kg）；一轮 0.5 年时持续用电约 32 W/kg。舰队用电不随倍增时间变，否则功率读数会泄露它 | [Wikipedia](https://en.wikipedia.org/wiki/Embodied_energy) |
+
+**水星、太阳与其他天体**
+
+| 项目 | 现实值 | 游戏初值 | 来源 |
+| --- | --- | --- | --- |
+| 水星铁核占质量的份额（mercuryCoreMassShare） | 约 0.74（0.69–0.81），推算值：用 Margot 等 2018 的核半径 2002 km（占行星半径 0.8209）、核密度约 7245 kg/m³、幔加壳密度约 3182 kg/m³ 自行计算（打开过原文） | 0.74 | [arXiv 1806.02024](https://arxiv.org/abs/1806.02024) |
+| 水星可采质量份额（mercuryMinableShare） | 幔加壳约 0.26；取 0.8 意味着要采一部分铁核 | 0.8，设定，待核（区间 0.26–1）；阶段五按拆整颗水星、含铁核实现 | 同上 |
+| 太阳高能粒子事件总通量随日心距衰减的指数（flareDistanceExponent） | 总通量 R^−α，α 约 1.4–2.7；峰值通量 α 约 2–3.7（Parker Solar Probe 与 Solar Orbiter 的统计，打开过原文）；0.1 AU 以内没查到 | 2；水星轨道（0.387 AU）的事件频率约为地球轨道的 6.7 倍 | [ESA Solar Orbiter](https://www.cosmos.esa.int/web/solar-orbiter/-/science-nugget-radial-dependence-of-solar-energetic-particle-peak-fluxes-and-fluences)、[arXiv 1706.05443](https://arxiv.org/abs/1706.05443) |
+| 小行星带总质量（ASTEROID\_BELT\_MASS\_KG） | (4.008 ± 0.029)×10⁻⁴ 个地球质量（3σ），约 2.39×10²¹ kg（EPM2017，Pitjeva & Pitjev 2018，摘要页核实） | 2.39×10²¹ kg；小行星带的代表半径 2.7 AU | [arXiv 1811.05191](https://arxiv.org/abs/1811.05191) |
+| 火星、金星的质量与逃逸速度 | 火星 6.4169×10²³ kg、5.03 km/s；金星 4.8673×10²⁴ kg、10.36 km/s（2026-12-07 打开 NSSDC 数据页核实） | 第二物质来源的可采量与提升能 | [NASA NSSDC 火星](https://nssdc.gsfc.nasa.gov/planetary/factsheet/marsfact.html)、[金星](https://nssdc.gsfc.nasa.gov/planetary/factsheet/venusfact.html) |
