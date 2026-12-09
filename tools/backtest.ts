@@ -1,18 +1,19 @@
 // backtest.ts — 回测命令行：世界层从 2019-01-01 起跑，推到 2026 年底，和实际值比。
-// 用法：npm run backtest -- [条数=2000] [种子=20190101] [--json 输出文件] [--ar-threshold horizon]
+// 用法：npm run backtest -- [条数=2000] [种子=20190101] [--json 输出文件] [--ar-threshold horizon] [--model v1.4]
 //   --ar-threshold horizon：AR 门槛用 v1.3.1 的旧式 log10(H_AR/H0)/κ（v1.4 的对照）；其余检验与 v1.3.1 逐位相同，另多出“2027 年前没到 AR”一行。
+//   --model v1.4：v1.4 的先验（v 0.95，0.58–1.47；θ = 1；v1.5 的对照），全部检验与 v1.4 逐位相同。
 // 指标分四类分别打印（src/forecast/backtest.ts 的 INDICATOR_CLASSES）：观测检验、自洽性检验、参考、待 M2。
 // 退出码：只有观测检验（observed）的指标落在模型 80% 区间外才返回 1。自洽性检验（与 2027 起点设定比）照样判定并单独汇总，
 // 不通过不改退出码，但会在输出和 JSON 里列出。
 
 import { writeFileSync } from 'node:fs';
 import {
-  ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, PRIORS_2019, SENSITIVITY_2019, STANDALONE_SEED_SALT,
+  ACTUAL_2026, FALCON_2019, FALCON_2026, PRIOR_2019_KEPT, PRIOR_2019_REPLACED, priors2019For, SENSITIVITY_2019, STANDALONE_SEED_SALT,
   STARLINK_BACKTEST, STARLINK_SUBSCRIBERS_TABLE, START_2019, type BacktestDatum,
 } from '../src/data/backtest2019';
-import { PRIORS, type PriorSpec } from '../src/data/priors';
+import { PRIOR_MODELS, PRIORS, type PriorModel, type PriorSpec } from '../src/data/priors';
 import {
-  anyObservedMiss, evaluateIndicators, falconCostInputs, falconMidDraw, INDICATOR_CLASSES, INDICATORS, judge, quantileOf, runBacktest,
+  anyObservedMiss, backtestModel, evaluateIndicators, falconCostInputs, falconMidDraw, INDICATOR_CLASSES, INDICATORS, judge, quantileOf, runBacktest,
   sensitivitySetup, starlinkByCountPointForecast, starlinkByCountSample, starlinkCapacityIndexAt, starlinkCapacityPointForecast,
   starlinkCapacitySample, starlinkCapacitySetups, START_2019_WORLD, summarizeClass,
   type Indicator, type IndicatorResult, type Verdict,
@@ -20,9 +21,13 @@ import {
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | true | null => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
-const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && (args[i - 1] === '--json' || args[i - 1] === '--ar-threshold')));
+const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && (args[i - 1] === '--json' || args[i - 1] === '--ar-threshold' || args[i - 1] === '--model')));
 const N = +(pos[0] || 2000), seed = +(pos[1] || 20190101);
 const arThreshold = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
+const modelFlag = flag('--model');
+if (modelFlag !== null && !PRIOR_MODELS.includes(modelFlag as PriorModel)) throw new Error(`--model 只认 ${PRIOR_MODELS.join(' / ')}`);
+const model = backtestModel({ arThreshold, model: (modelFlag as PriorModel | null) ?? undefined });
+const PRIORS_2019 = priors2019For(model);
 
 // ---------------------------------------------------------------------------
 // 格式
@@ -84,10 +89,10 @@ function verdictText(ind: Indicator, v: Verdict): string {
 // ---------------------------------------------------------------------------
 
 const t0 = performance.now();
-const run = runBacktest({ n: N, seed, arThreshold });
+const run = runBacktest({ n: N, seed, arThreshold, model });
 const results = evaluateIndicators(run);
 
-console.log(`回测：世界层从 ${START_2019_WORLD.label} 起跑到 2026 年底　N=${N}　种子=${seed}${arThreshold === 'horizon' ? '　AR 门槛：v1.3.1 旧式（对照）' : ''}`);
+console.log(`回测：世界层从 ${START_2019_WORLD.label} 起跑到 2026 年底　N=${N}　种子=${seed}${arThreshold === 'horizon' ? '　AR 门槛：v1.3.1 旧式（对照）' : model === 'v1.4' ? '　先验：v1.4（对照）' : ''}`);
 console.log('这是情景检验，不是预测；不构成任何投资建议。\n');
 
 console.log('== 2019 年初的起点 ==');
@@ -161,8 +166,8 @@ const cell = (r: IndicatorResult): string => {
 };
 const sensRows: { id: string; label: string; results: IndicatorResult[] }[] = [{ id: 'base', label: '主运行', results }];
 for (const alt of SENSITIVITY_2019) {
-  const { priors, start } = sensitivitySetup(alt);
-  sensRows.push({ id: alt.id, label: alt.label, results: evaluateIndicators(runBacktest({ n: N, seed, priors, start, arThreshold }), counted) });
+  const { priors, start } = sensitivitySetup(alt, model);
+  sensRows.push({ id: alt.id, label: alt.label, results: evaluateIndicators(runBacktest({ n: N, seed, priors, start, arThreshold, model }), counted) });
 }
 for (const row of sensRows) {
   const rs = row.results.filter((r) => r.verdict);

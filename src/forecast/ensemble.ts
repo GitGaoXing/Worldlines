@@ -25,9 +25,9 @@ export const MILESTONE_KEYS = [
   'AR', 'AGI', 'ROB', 'ASI', 'ROUTINE50', 'COG50', 'COG90', 'PHYS50', 'GWP10', 'GWP30',
   'ROBOT1B', 'P1TW', 'PEARTH', 'K1', 'K2', 'C0', 'C1', 'C2', 'C3', 'C4', 'C5',
 ] as const satisfies readonly MilestoneKey[];
-/** 原型的快照读数（某年年初的读数、capShare、mAR）。 */
+/** 原型的快照读数（某年年初的读数、capShare、mAR；v1.5 加 A2027：第一步的认知类在用份额）。 */
 export const SNAPSHOT_KEYS = [
-  'G2028', 'S2028', 'P2028', 'A2028', 'G2029', 'S2029', 'P2030', 'A2030', 'P2035', 'A2035', 'capShare', 'mAR',
+  'A2027', 'G2028', 'S2028', 'P2028', 'A2028', 'G2029', 'S2029', 'P2030', 'A2030', 'P2035', 'A2035', 'capShare', 'mAR',
 ] as const satisfies readonly SnapshotKey[];
 // 编译期检查：键表覆盖 world.ts 的全部键。
 type _MsComplete = Exclude<MilestoneKey, (typeof MILESTONE_KEYS)[number]> extends never ? true : never;

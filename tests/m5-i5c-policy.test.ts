@@ -30,8 +30,11 @@ const W10_MIN_WORLD_AR_YEAR = 2029.0;
  * 种子 14 不在表里：v1.4 下这条线研发自动化门槛低，世界层 2027.87 就越过（2027 年底公开），世界算力在玩家阶段二暴涨，默认策略追前沿
  * 把现金饿死，阶段三拿到配角结局（2038.75），不在 W-10 的适用范围里。种子 20 v1.4 下阶段一至三从没落后，挤出了表。
  * “世界算力爆发时玩家的追赶手段”（例如租世界的算力训练、买前沿权重）留作 M6 设计候选。
+ * 世界模型 v1.5（v 中位 0.95 → 1.2、认知四类 Bass 部署）下按同一规则重选（scratchpad v15 probe_i5c.txt）：世界层研发自动化早于 2029 的
+ * 抽样线变成种子 6（2028.65）、10（2028.73）、12（2028.48）、14（2027.56），出了适用范围（v1.5 下这样的线约占 10%，v1.4 约 3%）；
+ * 范围内阶段一至三最长连续落后不为 0 的正好六个：7 → 6，3、9 → 5，8、11 → 4，5 → 3。所以种子 10 换成 9，其余不变，不用排并列。
  */
-const SAMPLED_SEEDS = [3, 5, 7, 8, 10, 11];
+const SAMPLED_SEEDS = [3, 5, 7, 8, 9, 11];
 const refRuns: PhasesRun[] = REF_SEEDS.map((seed) => runPhases(seed, { line: 'reference', toPhase: 4, maxYears: 30, lean: true }));
 const samRuns: PhasesRun[] = SAMPLED_SEEDS.map((seed) => runPhases(seed, { line: 'sampled', toPhase: 4, maxYears: 30, lean: true }));
 const phaseOf = (r: PhasesRun, p: number): PhaseRun => r.phases.find((x) => x.phase === p)!;

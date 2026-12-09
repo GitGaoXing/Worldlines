@@ -401,8 +401,12 @@ export const BOARD_INTERVAL_MINUTES = DAYS_PER_QUARTER / BASE_DAYS_PER_MINUTE;
 /**
  * 模型发布事件的平均间隔，游戏日（R-36 拍板：仍按游戏日，不随阶段流速变——发布节奏决定玩家的 Grok 多快跟上前沿，是游戏机制，
  * 改它会改世界结局；“发布决策”与“模型更新”拆开留给 M5）。
+ * 世界模型 v1.5 后 120 → 130（平衡子代理，2026-12-08）：认知部署改成 Bass 形，COG90 等部署里程碑推迟（参考线 2039.2 → 2046.7），
+ * 阶段三的年终预测题一再重开同一道（COG90 每 3 年问一次）。参考线种子 1–20 的阶段三平均每局多 1.65 个决策（v1.4 44.65 → 46.30），
+ * 决策间隔 0.93 → 0.87 分钟。发布决策是阶段三里最密的定期决策（按游戏日排，2 倍流速下约 2 分钟一个），放稀约 8%（同样的个数），
+ * 间隔回到 0.92（种子 1 0.88 → 0.97，m4-fix-g2 守 0.9）。阶段一、二同样稀约 8%（1.23 → 1.26、1.03 → 1.04 分钟，仍在 1–2 分钟内）。
  */
-export const MODEL_RELEASE_INTERVAL_DAYS = 120;
+export const MODEL_RELEASE_INTERVAL_DAYS = 130;
 /** 目标决策密度：现实分钟/个（PLAN：每 1–2 分钟一个）。 */
 export const DECISION_DENSITY_MINUTES: readonly [number, number] = [1, 2];
 

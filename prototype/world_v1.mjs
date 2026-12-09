@@ -1,5 +1,5 @@
 // world_v1.mjs — 世界模型原型 v1：周步长，对隐藏的「世界线参数」做蒙特卡洛。
-// 用法：node prototype/world_v1.mjs [条数=5000] [种子=20270101] [--json 输出文件] [--trace] [--no-energy-cap] [--ar-threshold horizon]
+// 用法：node prototype/world_v1.mjs [条数=5000] [种子=20270101] [--json 输出文件] [--trace] [--no-energy-cap] [--ar-threshold horizon] [--model v1.4]
 // 单位：时间为年；算力、软件、电力用相对 2027-01-01 的自然对数；G 是有效算力高出 2026 年底前沿的量级数（OOM）。
 // 方程、先验和来源见设计文档的「世界模型」与「2027 起点」两个页签。这里的先验区间一律是 90% 区间（5%–95%）。
 //
@@ -35,6 +35,18 @@
 // 4. 旧式开关：sampleParams(rng, over, 'horizon')（命令行 --ar-threshold horizon）时 G_AR 用 v1.3.1 的 log10(H_AR/H0)/κ，
 //    条件推演与敏感度清单也换回 v1.3.1 的，输出与 v1.3.1 逐位相同。
 // 5. 条件推演的门槛三行换成 v = 0.6 / 0.95 / 1.5；敏感度清单 H_AR 换成 v，a_R0 进 COG50、ASI、PHYS50 三组（它现在直接进 G_AR）。
+//
+// v1.5（世界模型原理 session 的改模型提案“能力偏慢、部署偏快”，用户 2026-12-08 同意；快尾权重 W 用户 2026-12-08 定为 0，即不加快尾）：
+// 1. v 的先验：对数正态，中位 0.95 → 1.2，90% 区间 0.58–1.47 → 0.7–2.0，证据等级 C（依据见 priors.ts 的 v 一项）。抽法不变：
+//    'priorAR' 子流第一个抽、同一个高斯数做分位映射，λ_AL 第二个抽，不动。
+// 2. 部署候选 A（只用于认知四类，CATS 的 bass 为真）：dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ（Bass 形：θ 是“自发采用”的份额，
+//    其余随已在用的份额 â/c 加速；θ = 1 就是 v1.4 的一阶追赶，逐位相同）。θ = min(1, 对数正态(中位 0.07，90% 区间 0.02–0.25))，证据等级 D，
+//    从新派生子流 'priorDep' 抽（种子 = deriveStreamSeed(抽这条世界线之前主发生器的状态, 'priorDep')）。体力两类 θ 恒为 1（不改）。
+//    主发生器和 'priorAux'、'priorAR' 两条子流都不动，其余参数与 v1.4 逐条配对。
+// 3. 旧式开关：sampleParams(rng, over, arMode, 'v1.4')（命令行 --model v1.4）用 v1.4 的 v 先验、θ = 1，条件推演与敏感度清单也换回 v1.4 的，
+//    输出与 v1.4 逐位相同；arMode 'horizon'（--ar-threshold horizon）照旧是 v1.3.1，先验自动取 v1.4 那套（θ = 1），输出与 v1.3.1 逐位相同。
+// 4. 条件推演的 v 三行换成 0.8 / 1.2 / 2.0，加一行“θ = 1”；敏感度加 ROUTINE50、COG90 两组，θ 进 ROUTINE50、COG50、COG90。
+// 5. 里程碑多记一个 A2027（第一步，即 2027.0 的认知类在用份额），命令行打印 2027 年内认知在用份额的增量（部署增速检验；JSON 不变）。
 
 const LN10 = Math.log(10), LN2 = Math.log(2);
 const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
@@ -84,6 +96,10 @@ const auxRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), AUX_PRIOR_STREA
 // （src/data/priors.ts 的 arPriorRng 同一办法；与分析试算 lib_ar.mjs 的 drawNew 同一条流，所以 v 逐位相同）。
 const AR_PRIOR_STREAM_ID = 'priorAR';
 const arRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), AR_PRIOR_STREAM_ID));
+// v1.5：认知四类部署的 Bass 参数 θ 从第三条派生子流抽，种子同样取自抽这条世界线之前主发生器的状态（src/data/priors.ts 的 depPriorRng
+// 同一办法；与实验副本 experiment_code/world_v1.mjs 的 variant.theta 同一条流，所以 θ 逐位相同）。
+const DEP_PRIOR_STREAM_ID = 'priorDep';
+const depRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), DEP_PRIOR_STREAM_ID));
 function gauss(rng) {
   let u = 0, v = 0;
   while (u === 0) u = rng();
@@ -101,13 +117,14 @@ const logit = (p) => Math.log(p / (1 - p));
 // 向体力类加权。需要身体在场的护理、餐饮、照护算体力类（与 WORLD_MODEL.md 把护理列入非结构化体力一致）。拆分比例是判断，各份额的合理范围约 ±0.04。
 // 六类工作：工资份额、能力门槛的偏移（OOM，认知类相对 G_AGI，体力类相对 G_ROB）、部署时滞倍数、
 // 起点 AI 已经能做的任务份额 can0、起点已经在用的份额 done0
+// bass（v1.5）：部署走 Bass 形（θ 取这条世界线的 depTheta）；否则 θ 恒为 1（v1.4 的一阶追赶）。认知四类为真，体力两类为假。
 export const CATS = [
-  { key: 'remoteRoutine', w: 0.14, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
-  { key: 'remoteLongHorizon', w: 0.17, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
-  { key: 'inPersonRelational', w: 0.20, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
-  { key: 'licensedAccountable', w: 0.09, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
-  { key: 'physStructured', w: 0.18, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
-  { key: 'physUnstructured', w: 0.22, off: 0.0, lag: 1.5, phys: true, can0: 0.01, done0: 0.005 },
+  { key: 'remoteRoutine', w: 0.14, off: -1.0, lag: 0.7, phys: false, bass: true, can0: 0.20, done0: 0.06 },
+  { key: 'remoteLongHorizon', w: 0.17, off: 0.0, lag: 1.0, phys: false, bass: true, can0: 0.06, done0: 0.02 },
+  { key: 'inPersonRelational', w: 0.20, off: 0.3, lag: 2.0, phys: false, bass: true, can0: 0.03, done0: 0.01 },
+  { key: 'licensedAccountable', w: 0.09, off: 0.0, lag: 3.0, phys: false, bass: true, can0: 0.04, done0: 0.01 },
+  { key: 'physStructured', w: 0.18, off: -1.0, lag: 1.0, phys: true, bass: false, can0: 0.04, done0: 0.02 },
+  { key: 'physUnstructured', w: 0.22, off: 0.0, lag: 1.5, phys: true, bass: false, can0: 0.01, done0: 0.005 },
 ];
 const LOGIT95 = Math.log(0.95 / 0.05);
 const LOGIT_AR = logit(0.997);   // v1.4：AR 处的研究自动化份额的 logit（run() 里的 logitA1 同值）
@@ -117,16 +134,24 @@ export function arThresholdRaw(p, mode = 'share') {
   return mode === 'horizon' ? Math.log10(p.H_AR / p.H0) / p.kappa : (LOGIT_AR - logit(p.aR0)) / p.v;
 }
 
-export function sampleParams(rng, over = {}, arMode = 'share') {
+// v1.5：先验的版本。'v1.5'（默认）：v ~ 对数正态(1.2; 0.7–2.0)，θ 从 'priorDep' 抽；'v1.4'（旧式开关）：v ~ 对数正态(0.95; 0.58–1.47)，θ = 1。
+// arMode 'horizon'（v1.3.1 旧式）时默认取 'v1.4'（v 不进门槛，θ = 1），输出与 v1.3.1 逐位相同。
+export const PRIOR_MODELS = ['v1.5', 'v1.4'];
+const V_PRIOR = { 'v1.5': [1.2, 0.7, 2.0], 'v1.4': [0.95, 0.58, 1.47] };
+
+export function sampleParams(rng, over = {}, arMode = 'share', model = arMode === 'horizon' ? 'v1.4' : 'v1.5') {
+  if (!V_PRIOR[model]) throw new Error('sampleParams: 未知的先验版本 ' + model);
   const aux = auxRng(rng);   // v1.3：σ_R 的子流，取自抽这条世界线之前的状态
   const arR = arRng(rng);    // v1.4：v、λ_AL 的子流，同上
+  const dep = depRng(rng);   // v1.5：θ 的子流，同上
+  const [vMed, vLo, vHi] = V_PRIOR[model];
   const z = gauss(rng);
   const p = {
     // 能力与研发反馈
     H0: H0_MEDIAN * Math.pow(10, (z < 0 ? 0.25 : 0.4) * z),   // 起点时间跨度，测量误差上宽下窄（v1.1：90% 区间 23–273 h，上沿与 v1 的 265 h 基本不变）
     kappa: clamp(norm(rng, 0.75, 0.55, 0.95), 0.4, 1.2),      // 有效算力每涨 1 个量级，时间跨度涨多少量级
     H_AR: logn(rng, 20000, 800, 500000),                      // v1.4 起不用，只为随机流对齐（旧式开关 'horizon' 时才是 AR 门槛的 50% 时间跨度，小时）
-    v: logn(arR, 0.95, 0.58, 1.47),                           // v1.4：研究自动化份额的 logit 每个量级有效算力涨多少（子流第一个抽；依据见 priors.ts）
+    v: logn(arR, vMed, vLo, vHi),                             // 研究自动化份额的 logit 每个量级有效算力涨多少（v1.4 起；v1.5 先验 1.2，0.7–2.0；子流第一个抽；依据见 priors.ts）
     stall: rng() < 0.12 ? 1.5 + 1.5 * rng() : 1,              // 12% 的世界线里现有范式撞墙，门槛乘 1.5–3
     dAGI: logn(rng, 0.5, 0.1, 2),                             // 从 AR 到全部认知工作还差多少量级
     dROB: logn(rng, 1.0, 0.2, 3),                             // 从 AGI 到非结构化体力工作还差多少量级
@@ -160,6 +185,8 @@ export function sampleParams(rng, over = {}, arMode = 'share') {
     gov: rng() < 0.15, govLen: 1 + 2 * rng(),                                         // 临近 AR 时的监管减速
     // 观测口径（v1.4，只用于观测加权，不进推演）
     lamAL: logn(arR, 1.5, 0.75, 3.0),                         // AL4+ 份额读数的 logit 斜率 ÷ a_R 的 logit 斜率（子流第二个抽）
+    // 部署（v1.5）：认知四类 Bass 形的 θ（'priorDep' 子流；封顶 1；依据见 priors.ts）。旧式开关 'v1.4' 时恒为 1、不抽
+    depTheta: model === 'v1.4' ? 1 : Math.min(1, logn(dep, 0.07, 0.02, 0.25)),
   };
   Object.assign(p, over);
   if (over.G_AR === undefined) p.G_AR = Math.max(0.3, arThresholdRaw(p, arMode)) * p.stall;
@@ -172,12 +199,15 @@ export function sampleParams(rng, over = {}, arMode = 'share') {
   return p;
 }
 
-// 先验中位数组成的参考世界线，--trace 用
+// 先验中位数组成的参考世界线，--trace 用（v1.5：v 1.2、θ 0.07）
 export const MEDIAN = {
-  H0: 60, kappa: 0.75, H_AR: 20000, v: 0.95, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, v: 1.2, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
-  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false, lamAL: 1.5,
+  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false, lamAL: 1.5, depTheta: 0.07,
 };
+// 旧式开关 'v1.4'（及 'horizon'）的参考世界线：v1.4 的中位（v 0.95、θ = 1）
+export const MEDIAN_V14 = { ...MEDIAN, v: 0.95, depTheta: 1 };
+export const medianFor = (model) => (model === 'v1.4' ? MEDIAN_V14 : MEDIAN);
 
 // v1.3：|ρ_R| 小于它时按柯布-道格拉斯算（v1.2 的原式，逐位不变）。两式之差约 ρ_R·方差/2，CES 式的舍入误差约 1e-16/ρ_R，
 // 两者在 1e-9 附近相当（都约 1e-7）。与 src/data/priors.ts 的 RESEARCH_CES_RHO_EPS 相同。
@@ -225,6 +255,7 @@ export function run(p, opts = {}) {
   const logitA0 = logit(p.aR0), logitA1 = logit(0.997);
   const mL0 = 1 / (1 - p.aR0);
   let gYsm = 0.03, lnMult0 = null, lnRep = 0;
+  const theta = p.depTheta === undefined ? 1 : p.depTheta;   // v1.5：认知四类部署的 Bass 参数（缺省 1 = v1.4）
   const mark = (k) => { if (ms[k] === undefined) ms[k] = t; };
 
   while (t < T_END) {
@@ -255,7 +286,11 @@ export function run(p, opts = {}) {
       let target = sig(l0 + (LOGIT95 - l0) * (G / Gj));   // 从今天能做的份额出发，到门槛处达到 95%
       if (c.phys) target = Math.min(target, Math.max(cover, 0.02));
       const tau = (p.tauDep * c.lag) / speed;
-      const next = Math.min(0.98, aHat[j] + ((target - aHat[j]) / tau) * DT);
+      // v1.5：部署候选 A。Bass 形 dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ，只用于 bass 为真的认知四类；θ = 1 或体力两类走 v1.4 的原式
+      // （逐位不变）。x = â/c 在 c = 0 时取 1（与实验副本相同）。运算顺序与实验副本 experiment_code/world_v1.mjs 相同。
+      let next;
+      if (theta === 1 || !c.bass) next = Math.min(0.98, aHat[j] + ((target - aHat[j]) / tau) * DT);
+      else { const x = target > 0 ? Math.min(1, aHat[j] / target) : 1; next = Math.min(0.98, aHat[j] + ((target - aHat[j]) / tau) * (theta + (1 - theta) * x) * DT); }
       if (next > aHat[j]) aHat[j] = next;
       if (aHat[j] >= 0.5 && ms['C' + j] === undefined) ms['C' + j] = t;
       if (c.phys) { lnXp -= c.w * Math.log(1 - aHat[j]); aPhys += c.w * aHat[j]; wPhys += c.w; }
@@ -313,6 +348,7 @@ export function run(p, opts = {}) {
     gYsm += ((lnYnew - lnY) / DT - gYsm) * DT;         // 一年平滑
 
     // ---- 里程碑
+    if (ms.A2027 === undefined) ms.A2027 = aCog;   // v1.5：第一步（2027.0）更新后的认知类在用份额（部署增速检验用；与实验副本同一口径）
     if (ms.G2028 === undefined && t >= 2028) { ms.G2028 = G; ms.S2028 = lnS / LN10; ms.P2028 = P0_GW * Math.exp(lnP); ms.A2028 = aCog; }
     if (ms.G2029 === undefined && t >= 2029) { ms.G2029 = G; ms.S2029 = lnS / LN10; }
     if (ms.P2030 === undefined && t >= 2030) { ms.P2030 = P0_GW * Math.exp(lnP); ms.A2030 = aCog; }
@@ -387,15 +423,21 @@ function spearman(x, y) {
 if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? true); };
-  const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && (args[i - 1] === '--json' || args[i - 1] === '--ar-threshold')));
+  const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && (args[i - 1] === '--json' || args[i - 1] === '--ar-threshold' || args[i - 1] === '--model')));
   const N = +(pos[0] || 5000), seed = +(pos[1] || 20270101);
   const noEnergyCap = args.includes('--no-energy-cap');   // v1.3.1 对照：所有 run() 都不按能源封顶工业复制（输出与 v1.3 相同，只有研究提速两行不同）
   // v1.4 对照：--ar-threshold horizon 时 AR 门槛用 v1.3.1 的旧式，条件推演与敏感度清单也换回 v1.3.1 的（输出与 v1.3.1 逐位相同）
   const arMode = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
   const legacy = arMode === 'horizon';
+  // v1.5 对照：--model v1.4 时用 v1.4 的先验（v 0.95，0.58–1.47；θ = 1），条件推演与敏感度清单也换回 v1.4 的（输出与 v1.4 逐位相同）。
+  // --ar-threshold horizon 时先验自动取 v1.4 那套。
+  const modelFlag = flag('--model');
+  if (modelFlag !== null && !PRIOR_MODELS.includes(modelFlag)) throw new Error('--model 只认 ' + PRIOR_MODELS.join(' / '));
+  const model = legacy ? 'v1.4' : (modelFlag ?? 'v1.5');
+  const v14 = !legacy && model === 'v1.4';
 
   if (flag('--trace')) {
-    const { ms, rec } = run(sampleParams(mulberry32(1), MEDIAN, arMode), { record: true, noEnergyCap });
+    const { ms, rec } = run(sampleParams(mulberry32(1), medianFor(model), arMode, model), { record: true, noEnergyCap });
     console.log('参考世界线（全部先验取中位数）');
     console.table(rec.filter((r) => r.t <= 2045));
     console.log(Object.fromEntries(Object.entries(ms).filter(([k]) => /^[A-Z]+\d*[A-Z]*$/.test(k) && !/^[GSPA]20/.test(k)).map(([k, v]) => [k, +v.toFixed(1)])));
@@ -404,7 +446,7 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
 
   const rng = mulberry32(seed);
   const runs = [];
-  for (let i = 0; i < N; i++) { const p = sampleParams(rng, {}, arMode); runs.push({ p, ms: run(p, { noEnergyCap }).ms }); }
+  for (let i = 0; i < N; i++) { const p = sampleParams(rng, {}, arMode, model); runs.push({ p, ms: run(p, { noEnergyCap }).ms }); }
   const date = (r, k) => (r.ms[k] === undefined ? T_END + 1 : r.ms[k]);
   const keys = ['AR', 'AGI', 'ROUTINE50', 'COG50', 'COG90', 'ROB', 'ASI', 'GWP10', 'GWP30', 'ROBOT1B', 'PHYS50', 'P1TW', 'K1', 'K2', 'C0', 'C1', 'C2', 'C3', 'C4', 'C5'];
   const out = { N, seed, milestones: {}, byYear: {} };
@@ -435,6 +477,9 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   console.log('r p10/p50/p90:', q3(runs.map((r) => r.p.r)), '  G_AR:', q3(runs.map((r) => r.p.G_AR)), '  AR 时研究提速倍数:', q3(runs.filter((r) => r.ms.mAR).map((r) => r.ms.mAR)));
   // v1.3.1：CES 口径（researchSpeedup）；起点 lnLh = 0、lnC = 0、m_L = m_L0 = 1/(1 − a_R0)
   console.log('起点软件研究提速倍数 p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => researchSpeedup(r.p, 0, 1 / (1 - r.p.aR0), 0)), q).toFixed(2)).join(' / '));
+  // v1.5：部署增速检验——2027 年内认知类在用份额的增量（2028.0 的值 − 2027.0 第一步的值），百分点；θ 的实现分位（只打印，JSON 不变）
+  console.log('2027 年认知在用份额增量（百分点）p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => 100 * (r.ms.A2028 - r.ms.A2027)), q).toFixed(2)).join(' / '),
+    '  θ p10/p50/p90:', [0.1, 0.5, 0.9].map((q) => pct(runs.map((r) => r.p.depTheta), q).toFixed(3)).join(' / '));
 
   // 路标：按 AR 年份分组，看 2027、2028 年底能观测到什么
   const hz = (r, k) => r.p.H0 * Math.pow(10, r.p.kappa * r.ms[k]);
@@ -484,13 +529,16 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   // 条件推演：固定一个假设，其余照常抽样
   out.conditional = {};
   console.log('\n条件推演的中位数（各 1500 条）      AR      AGI     COG50   ASI');
-  // v1.4：门槛三行换成 v（高 → AR 早）；旧式开关时用 v1.3.1 的 H_AR 三行
+  // v1.4：门槛三行换成 v（高 → AR 早）；旧式开关时用 v1.3.1 的 H_AR 三行。
+  // v1.5：v 三行换成新先验的 0.8 / 1.2 / 2.0（约 p10、中位、p95），加一行 θ = 1（认知四类部署照 v1.4 的一阶追赶）；--model v1.4 时用 v1.4 的五行。
   const cases = legacy
     ? [['H_AR = 2,000 h', { H_AR: 2000 }], ['H_AR = 20,000 h', { H_AR: 20000 }], ['H_AR = 200,000 h', { H_AR: 200000 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]]
-    : [['v = 0.6', { v: 0.6 }], ['v = 0.95', { v: 0.95 }], ['v = 1.5', { v: 1.5 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]];
+    : v14
+      ? [['v = 0.6', { v: 0.6 }], ['v = 0.95', { v: 0.95 }], ['v = 1.5', { v: 1.5 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]]
+      : [['v = 0.8', { v: 0.8 }], ['v = 1.2', { v: 1.2 }], ['v = 2.0', { v: 2.0 }], ['θ = 1（部署照 v1.4）', { depTheta: 1 }], ['不设撞墙情景', { stall: 1 }], ['不设寒冬与监管', { winter: false, gov: false }]];
   for (const [name, over] of cases) {
     const r2 = mulberry32(seed + 1), sub = [];
-    for (let i = 0; i < 1500; i++) sub.push(run(sampleParams(r2, over, arMode), { noEnergyCap }).ms);
+    for (let i = 0; i < 1500; i++) sub.push(run(sampleParams(r2, over, arMode, model), { noEnergyCap }).ms);
     const med = (k) => +pct(sub.map((m) => (m[k] === undefined ? T_END + 1 : m[k])), 0.5).toFixed(1);
     out.conditional[name] = { AR: med('AR'), AGI: med('AGI'), COG50: med('COG50'), ASI: med('ASI') };
     console.log(name.padEnd(28), Object.values(out.conditional[name]).map((x) => String(x).padStart(7)).join(' '));
@@ -500,9 +548,13 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const rankCorr = (target, names) => names.map((k) => [k, spearman(runs.map((r) => (typeof r.p[k] === 'boolean' ? +r.p[k] : r.p[k])), runs.map((r) => date(r, target)))]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   out.sensitivity = {};
   // v1.4：H_AR 换成 v；a_R0 直接进 G_AR，加进 COG50、ASI、PHYS50 三组（AR 组本来就有）。旧式开关时用 v1.3.1 的清单。
+  // v1.5：加 ROUTINE50、COG90 两组（清单同 COG50），θ（depTheta）进 ROUTINE50、COG50、COG90 三组；--model v1.4 时用 v1.4 的四组。
+  const COG_SENS = ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'depTheta', 'gS0', 'gK0', 'aL', 'sigR', 'stall'];
   const sensSets = legacy
     ? [['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']], ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['H_AR', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]]
-    : [['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']], ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]];
+    : v14
+      ? [['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['COG50', ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']], ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]]
+      : [['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']], ['ROUTINE50', COG_SENS], ['COG50', COG_SENS], ['COG90', COG_SENS], ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']], ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']]];
   for (const [target, names] of sensSets) {
     const s = rankCorr(target, names);
     out.sensitivity[target] = Object.fromEntries(s.map(([k, v]) => [k, +v.toFixed(2)]));

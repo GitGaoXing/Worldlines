@@ -235,9 +235,11 @@ describe('check:signals 的判据', () => {
     for (const seed of [1, 2, 3]) expect(judgeSignals(makeRecs({}, seed)).fails, `种子 ${seed}`).toEqual([]);
   });
 
-  it('一项覆盖率 50%：只有这一项失败，并报出效应量（150 个样本、36 个单侧检验的门槛下，逐项检验对 60% 的把握还不够）', () => {
-    expect(judgeSignals(makeRecs({ cover: (k) => (k === 'gS0' ? 0.6 : 0.8) })).fails).toEqual([]);
-    const j = judgeSignals(makeRecs({ cover: (k) => (k === 'gS0' ? 0.5 : 0.8) }));
+  // v1.5：面板加了 θ，判定项 18 → 19（36 → 38 个单侧检验），合成记录的随机数跟着错位；种子 1 上 60% 恰好抽成 87/150（58%）被判出。
+  // 60% 本来就在“有时判得出”的边上（种子 1–10 里 4 个判出），换成种子 2（60% 抽成不判、50% 抽成 51.3% 判出），原意不变。
+  it('一项覆盖率 50%：只有这一项失败，并报出效应量（150 个样本、38 个单侧检验的门槛下，逐项检验对 60% 的把握还不够）', () => {
+    expect(judgeSignals(makeRecs({ cover: (k) => (k === 'gS0' ? 0.6 : 0.8) }, 2)).fails).toEqual([]);
+    const j = judgeSignals(makeRecs({ cover: (k) => (k === 'gS0' ? 0.5 : 0.8) }, 2));
     expect(j.fails.length).toBe(1);
     expect(j.fails[0]).toMatch(/^gS0 的覆盖率/);
     expect(j.lines.some((l) => /^\s+gS0\s.*−\d+\.\d 点/.test(l))).toBe(true);

@@ -64,6 +64,7 @@ describe('runForecast', () => {
   it('reports progress up to the total', () => {
     let last = [0, 0];
     runForecast({ n: 20, seed: 1, powerDelayRuns: 5, conditionalRuns: 2, onProgress: (d, t) => { last = [d, t]; } });
-    expect(last).toEqual([35, 35]);
+    // 20 条主推演 + 5 条电力推迟 + 条件推演 2 条 × 6 组（v1.5 加了“θ = 1（部署照 v1.4）”一组，原来 5 组）
+    expect(last).toEqual([37, 37]);
   });
 });

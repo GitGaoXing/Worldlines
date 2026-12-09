@@ -58,6 +58,9 @@ const DYNAMIC_KEY_PATHS = new Set(['tech.progress', 'tech.doneDay', 'events.publ
  * 两个状态的形状差异：只比对象的键与值的类别（对象 / 数组 / 标量的 typeof）；任一边是 null 的不比（可空字段）；
  * 数组两边都非空时比第一个元素。返回差异的说明，形状相同返回空数组。
  */
+/** 世界模型 v1.5：世界层第一步（k = 0）记的快照 ms.A2027 只在没存过档的一局里有（旧存档读档后不补，见 world.ts）。 */
+const V15_A2027_ONLY_FRESH = 'world.state.ms.A2027：只在后者';
+
 function shapeDiff(a: unknown, b: unknown, path = '', out: string[] = []): string[] {
   if (a === null || b === null) return out;
   const kind = (x: unknown): string => (Array.isArray(x) ? 'array' : typeof x === 'object' ? 'object' : typeof x);
@@ -271,7 +274,7 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     // M5 P5：读数的 exo 与每瓦算力是可选项，P5 之前出的读数没有（面板跳过、按纯世界线推那几周），只在当前代码这一局里有；
     // M5 LKF：读数的 snaps（季度市场快照的面板记录）同样是可选项
     const p5Optional = /^signals\.readings\[0\]\.(exo|snaps|values\.frontierFlopsPerWatt|logSd\.frontierFlopsPerWatt)：只在后者$/;
-    expect(shapeDiff(m, fresh).filter((d) => !p5Optional.test(d))).toEqual([]);
+    expect(shapeDiff(m, fresh).filter((d) => !p5Optional.test(d) && d !== V15_A2027_ONLY_FRESH)).toEqual([]);
     // M5 D5a：安全节点的效果从 alignmentRiskRate 挪到 safetyResearch，6 → 7 按当前节点表重算科技缓存，这两个键跟着变
     expect(carriedOverDiff(v4.state, JSON.parse(json(m))).sort()).toEqual([
       'companies.optimus', 'companies.targets.optimusPerYear', 'schema', 'tech.effects.alignmentRiskRate', 'tech.effects.safetyResearch',
@@ -282,7 +285,8 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     // 先验 v1.3：6 → 7 给旧世界线补 σ_R = 1（存档那一局是在 v1.2 下抽的，研究投入是柯布-道格拉斯），没存过档的一局是新抽的，另比
     const sigR = 'world.params.sigR';
     // 世界模型 v1.4：6 → 7 再补 AR 门槛的斜率 v（由存档的 G_AR 反推）与 λ_AL（先验中位），没存过档的一局是新抽的，另比
-    const v14 = ['world.params.v', 'world.params.lamAL'];
+    // 世界模型 v1.5：同样补认知类部署的 θ = 1（旧世界线照 v1.4 的式子走），没存过档的一局是新抽的，另比
+    const v14 = ['world.params.v', 'world.params.lamAL', 'world.params.depTheta'];
     // M5 P5：6 → 7 补每瓦算力的流（派生种子；没存过档的一局抽过）、公开事件的登记周数（由存档的世界层状态还原）、外部输入时间线（从空串记起）、
     // 公开每瓦算力（W-22：置为存档当时的真值，没存过档的一局是读数的累计最大值），另比
     const p5 = ['rng.signalsFpw', 'events.publicWeeks', 'signals.exoPending', 'signals.fpwPublic'];
@@ -291,6 +295,7 @@ describe('M4 地基：存档 4 → 5（fixture）', () => {
     expect(m.world.params.sigR).toBe(1);
     expect(m.world.params.G_AR).toBe((v4.state as { world: { params: { G_AR: number } } }).world.params.G_AR);
     expect(m.world.params.lamAL).toBe(1.5);
+    expect(m.world.params.depTheta).toBe(1);
     expect(Number.isFinite(m.world.params.v)).toBe(true);
     expect(m.rng.signalsFpw).toBe(deriveStreamSeed(42, 'signalsFpw'));
     expect(m.events.publicWeeks).toEqual(reconstructPublicWeeks(m));
@@ -380,7 +385,8 @@ describe('M4 地基：存档 3 → 4 → 5（fixture）与冻结的 3 → 4', ()
     const s = r.state;
     expect(s.schema).toBe(7); // 3 → 4 → 5 → 6（M4-M）→ 7（M5 地基）
     expect(findJsonHazard(s)).toBeNull();
-    expect(shapeDiff(s, freshAt800())).toEqual([]);
+    // 世界模型 v1.5：世界层在第一步（k = 0）记快照 ms.A2027，旧存档里没有、读档后也不补（不是起点那一步），只在当前代码这一局里有
+    expect(shapeDiff(s, freshAt800()).filter((d) => d !== V15_A2027_ONLY_FRESH)).toEqual([]);
     expect(Object.keys(s.rng).sort()).toEqual([...STREAM_IDS].sort());
     checkInvariants(s);
     const day0 = s.day;

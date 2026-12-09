@@ -18,10 +18,14 @@ import { START } from './start2027';
  * v1.4：AR 门槛不再由时间跨度 H_AR 定，改成研究自动化份额的斜率 v（份额的 logit 每个量级有效算力涨多少）：
  * G_AR = max(G_THRESHOLD_FLOOR, (logit 0.997 − logit a_R0)/v)·stall（arThresholdRaw）；v 与 Anthropic AL4+ 份额的口径映射 λ_AL
  * 从派生子流 'priorAR' 抽（stream: 'ar'）。H_AR 照旧在主发生器里抽，只为随机流对齐。arMode = 'horizon' 退回 v1.3.1 的式子。
+ * v1.5（改模型提案“能力偏慢、部署偏快”，用户 2026-12-08 同意；快尾权重 W 用户 2026-12-08 定为 0，即不加快尾）：
+ * v 的先验中位 0.95 → 1.2、90% 区间 0.58–1.47 → 0.7–2.0（抽法不变）；认知四类的部署改成 Bass 形（CATS 的 bass，world.deriveWorld），
+ * 参数 θ（depTheta）从第三条派生子流 'priorDep' 抽（stream: 'dep'）。θ = 1 时部署与 v1.4 逐位相同；旧式开关 PRIORS_V14（v1.4 的 v 先验、
+ * θ 固定 1）推演输出与 v1.4 逐位相同（PriorModel、priorsFor）。
  * 版本进了推演报告的缓存键（ui/forecast/config.modelFingerprint）、信号面板侧缓存的版本（ui/meta/panelCache）和揭晓记录（ui/meta/runMeta），
- * 改版本即作废前两者；存档不带它（v1.4 给旧存档补 v、λ_AL 的办法见 patchWorldParamsV14）。
+ * 改版本即作废前两者；存档不带它（v1.4 给旧存档补 v、λ_AL 的办法见 patchWorldParamsV14，v1.5 补 θ = 1 见 patchWorldParamsV15）。
  */
-export const MODEL_VERSION = 'v1.4';
+export const MODEL_VERSION = 'v1.5';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -98,6 +102,11 @@ export interface SampledParams {
   gov: boolean; govLen: number;
   /** v1.4：Anthropic AL4+ 份额读数的口径映射（两个 logit 斜率之比）。只用于观测加权，不进推演。 */
   lamAL: number;
+  /**
+   * v1.5：认知四类部署的 Bass 参数 θ = p/(p+q)（无量纲，0 < θ ≤ 1）：dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ。
+   * θ = 1 就是 v1.4 的一阶追赶。体力两类不用它（CATS 的 bass 为假）。
+   */
+  depTheta: number;
 }
 
 /** 由抽样参数算出的派生量。 */
@@ -133,16 +142,21 @@ interface PriorBase {
    * 不推进主发生器），所以加这样的先验不挪动其他参数的随机数流，其余参数与上一版逐条相同。v1.3 的 σ_R 用 'aux'。
    * 'ar'（v1.4）：另一条派生子流 arPriorRng（名字 'priorAR'，同样取自抽这条世界线之前主发生器的状态），AR 门槛的斜率 v 第一个抽、
    * AL4+ 口径映射 λ_AL 第二个抽（按表的顺序）。单开一条流，是为了让 v 与分析试算（AR.md 的 drawNew）逐位相同，且 'priorAux' 上的 σ_R 不动。
+   * 'dep'（v1.5）：第三条派生子流 depPriorRng（名字 'priorDep'，同样取自抽这条世界线之前主发生器的状态），认知四类部署的 Bass 参数 θ 从它抽，
+   * 与实验副本（experiment_code/world_v1.mjs 的 variant.theta）逐位相同，其余参数与 v1.4 逐条相同。
    */
-  stream?: 'aux' | 'ar';
+  stream?: 'aux' | 'ar' | 'dep';
 }
 
 /** H0 专用：中位 × 10^(s·z)，z<0 时 s = scaleLo，否则 scaleHi（测量误差上宽下窄）。消耗 1 个 gauss。 */
 export interface PriorAsymLog10 extends PriorBase { kind: 'asymLog10'; median: number; scaleLo: number; scaleHi: number }
 /** clamp(norm(mean, p5, p95), clampLo, clampHi)。消耗 1 个 gauss。 */
 export interface PriorNormal extends PriorBase { kind: 'normal'; mean: number; p5: number; p95: number; clampLo: number; clampHi: number }
-/** logn(median, p5, p95)。消耗 1 个 gauss。 */
-export interface PriorLogNormal extends PriorBase { kind: 'lognormal'; median: number; p5: number; p95: number }
+/**
+ * logn(median, p5, p95)。消耗 1 个 gauss。max（v1.5，可缺）：封顶，取 min(max, 抽样值)（θ 用；封顶处是一个点质量，
+ * 信号面板的先验密度按它处理，见 signalPanel.paramLogPrior）。
+ */
+export interface PriorLogNormal extends PriorBase { kind: 'lognormal'; median: number; p5: number; p95: number; max?: number }
 /** min + (max − min)·u。消耗 1 个均匀数。 */
 export interface PriorUniform extends PriorBase { kind: 'uniform'; min: number; max: number }
 /** 以概率 prob 取 min + (max − min)·u，否则取 off。消耗 1 个均匀数，命中时再消耗 1 个。 */
@@ -171,7 +185,28 @@ export const PRIORS: readonly PriorSpec[] = [
   // （中位约 4.1）；v = (logit a_R0 − logit a_R,2023)/ΔG，a_R0 照现行先验 U(0.5, 0.9)，a_R,2023 按对数均匀取 2%–10%（判断：2023 年 AI 能接手的
   // 研究工作份额，没有测量）。敏感度：a_R,2023 取 1–3% 时 v 中位 1.2（0.79–1.74），取 10–20% 时 0.64（0.38–1.05）。不借用 2019 回测，
   // 所以回测的“2027 年前没到 AR”是样本外检验。从派生子流 'priorAR' 第一个抽（stream: 'ar'），与分析试算逐位相同，其余参数与 v1.3.1 逐条配对。
-  { key: 'v', kind: 'lognormal', median: 0.95, p5: 0.58, p95: 1.47, unit: 'logit/OOM', label: '研究自动化斜率 v', tier: 'C', stream: 'ar' },
+  // v1.5（用户 2026-12-08 同意改模型提案“能力偏慢、部署偏快”）：中位 0.95 → 1.2，90% 区间 0.58–1.47 → 0.7–2.0，证据等级仍是 C。抽法不变
+  // （'priorAR' 子流第一个抽，同一个高斯数做分位映射；λ_AL 第二个抽，不动），v1.4 的先验留在 PRIORS_V14 作旧式开关。
+  // 依据（照抄经世界模型原理 session 的研究笔记 explainer/research_notes/AR 前沿实验室与 AI Futures/ 的 frontier_labs.md 第 6 节、ai_futures.md
+  // 第 0、8 节；没有再上网核实）：
+  // - 实验室在固定任务集上跨代重测（能力受控的序列），执行类任务每个量级有效算力涨约 1.4–2.1 个 logit：
+  //   · Anthropic CoBench v2（5 个模型，对 AECI 做最小二乘）≈ 1.9 logit/OOM（按 85% 上限归一 2.1）——Risk Report（2026-08）
+  //     图 3.4.3.A，第 100 页，https://assets.claude.com/f61d49fa5596956a5dec75fea0e973bf6a6a8378.pdf
+  //   · OpenAI Internal Research Debugging（评分均值，不是解决份额，噪声大）≈ 1.75/OOM——GPT-6.2 Astra & Sol 系统卡表 5（2026-11-17），
+  //     https://deploymentsafety.openai.com/gpt-6-2-astra-sol
+  //   · 由 METR 时间跨度推出的固定任务 ≈ 1.4/OOM（此前的研究笔记）。
+  // - 判断类任务（唯一测“判断力”的实验室序列）：Anthropic next-step judgment（冻结的 129 个会话、5 个前沿模型，对 AECI 最小二乘）
+  //   ≈ 0.47–0.56/OOM，比执行类平 3–4 倍——https://www.anthropic.com/institute/recursive-self-improvement
+  //   （图 https://assets.claude.com/0ed72fd112ff124fb78bc5db700a36e4fcae7835.png）。5 个点、一家实验室、LLM 评判，置信低。
+  //   AR 要最慢的那一类也到约 99%，判断力会拖住后期，所以不取更高；“判断力斜率 0.5 管住 AR”只当敏感度（条件推演 v = 0.5 的原型对照），不进先验。
+  // - 每量级的换算：12.5 个 ECI 类点 ≈ 1 个量级有效算力（Epoch“约 5 分 ≈ 时间跨度翻倍一次” × 仓库 κ = 0.75）。这是假设，不确定约 ±50%。
+  // - AI Futures Project 用研发提速（uplift）锚定：提速超额部分的翻倍时间 D 换算成 v_equiv = ln2 / (D 年 × 1.14)——Eli 6.5 个月 → 1.12、
+  //   Brendan 5.5 个月 → 1.33、Daniel 5 个月 → 1.46（Q2.5 更新 https://blog.aifutures.org/p/q25-2026-timelines-update-uplift ；
+  //   Q3.5 更新 https://blog.aifutures.org/p/q35-timelines-update-looks-like-the ；METR 2026-11-05 对 Anthropic 研发提速的评估
+  //   https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment/ ）。v1.4 的 90% 区间上沿 1.47 只到 Daniel 的中位。
+  // 中位 1.2 取执行类经任务异质性压平后的 1.0–1.5 与 AI Futures 1.1–1.5 的中间；下沿 0.7 给判断力拖后期留余地，上沿 2.0 是执行类的上端
+  // （实验室数据不支持 v ≥ 2）。
+  { key: 'v', kind: 'lognormal', median: 1.2, p5: 0.7, p95: 2.0, unit: 'logit/OOM', label: '研究自动化斜率 v', tier: 'C', stream: 'ar' },
   { key: 'stall', kind: 'switchUniform', prob: 0.12, min: 1.5, max: 3, off: 1, unit: '×', label: '撞墙情景：AR 门槛倍数', tier: 'C' },
   { key: 'dAGI', kind: 'lognormal', median: 0.5, p5: 0.1, p95: 2, unit: 'OOM', label: 'AR 到 AGI 的差距', tier: 'C' },
   { key: 'dROB', kind: 'lognormal', median: 1.0, p5: 0.2, p95: 3, unit: 'OOM', label: 'AGI 到通用机器人的差距', tier: 'C' },
@@ -237,7 +272,41 @@ export const PRIORS: readonly PriorSpec[] = [
   // （forecast/calibrate.ts 的 al4ShareFromG）。λ_AL 是两个 logit 斜率之比：AL4 是按门槛计数的份额（AI 主导的任务占多少人时），斜率应不小于
   // 劳动份额 a_R 的斜率，没有更多证据。对数正态，中位 1.5，90% 区间 0.75–3.0，证据等级 D。从 'priorAR' 子流在 v 之后抽（按表的顺序）。
   { key: 'lamAL', kind: 'lognormal', median: 1.5, p5: 0.75, p95: 3.0, unit: '—', label: 'AL4+ 份额的口径映射 λ_AL（只用于观测）', tier: 'D', stream: 'ar' },
+  // ---- 部署（v1.5；放在表尾，已有各项的位置不动，信号面板的潜变量下标不挪）
+  // 部署候选 A（审核报告 DEPLOY.md 第 3–5 节，用户 2026-12-08 同意）：认知四类的部署改成 Bass 形
+  // dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ（world.deriveWorld；CATS 的 bass）。θ = p/(p+q)，归一化取 p + q = 1/τ，τ 的含义不变
+  // （接近饱和时差距的 e 折时间）；â/c 是潜在采用者里已经采用的比例：能力上升扩大潜在市场 c，但不会让已在用的人自动用上新能力。
+  // 依据（照抄经世界模型原理 session 的研究笔记与审核报告 DEPLOY.md；没有再上网核实）：Bass 参数的经验值平均 p ≈ 0.03（0.01–0.03）、
+  // q ≈ 0.38（0.3–0.5），样本多为消费耐用品——维基百科 Bass 条目 https://en.wikipedia.org/wiki/Bass_diffusion_model ，引 Mahajan、Muller、
+  // Bass 1995（原文没有读，Sultan、Farley、Lehmann 1990 打不开）；中位 0.03/0.41 ≈ 0.07。上沿放宽到 0.25，留给“厂商推着部署、自发采用
+  // 比消费品强”的可能。旁证：起点 â/c = done0/can0 ≈ 0.3，与 RPS 上周在工作中用过的 35%–39% 同一量级；使用者比例的 logit 斜率每年 0.3–0.45
+  // （RPS 劳动者、BTOS 企业），与 q 同一量级。对数正态，中位 0.07，90% 区间 0.02–0.25，封顶 1（max；θ > 1 没有意义），证据等级 D
+  // （Bass 经验参数只读过二手；DEPLOY.md 写 C，任务书定 D）。从第三条派生子流 'priorDep' 抽（stream: 'dep'），其余参数与 v1.4 逐条相同。
+  // 体力两类不用它（约束主要是机器人数量，没有证据，先不改）。AGI 之后的部署没有数据：仍按 q·speed 扩散（speed 最多 3 倍），见 LIMITS。
+  { key: 'depTheta', kind: 'lognormal', median: 0.07, p5: 0.02, p95: 0.25, max: 1, unit: '—', label: '认知类部署的自发采用占比 θ', tier: 'D', stream: 'dep' },
 ];
+
+/**
+ * 先验的版本（v1.5）。'v1.5'：PRIORS。'v1.4'：PRIORS_V14（v 用 v1.4 的先验，θ 固定 1），推演输出与 v1.4 逐位相同（旧式开关）；
+ * AR 门槛的 'horizon'（v1.3.1 旧式）也用这张表，输出与 v1.3.1 逐位相同。原型 sampleParams 的第四个参数、命令行 --model v1.4 同义。
+ */
+export type PriorModel = 'v1.5' | 'v1.4';
+export const PRIOR_MODELS: readonly PriorModel[] = ['v1.5', 'v1.4'];
+
+/** 旧存档与旧式开关的 θ：1，即 v1.4 的一阶追赶（定义值，不是先验）。 */
+export const DEP_THETA_LEGACY = 1;
+
+/** v1.4 的先验表（旧式开关）：v 换回中位 0.95、90% 区间 0.58–1.47；θ 固定 1（不抽，Bass 形退回一阶追赶）。其余各项与 PRIORS 相同。 */
+export const PRIORS_V14: readonly PriorSpec[] = PRIORS.map((s): PriorSpec => {
+  if (s.key === 'v' && s.kind === 'lognormal') return { ...s, median: 0.95, p5: 0.58, p95: 1.47 };
+  if (s.key === 'depTheta') return { key: 'depTheta', kind: 'fixed', value: DEP_THETA_LEGACY, unit: s.unit, label: s.label, tier: s.tier, stream: s.stream };
+  return s;
+});
+
+/** 某个先验版本的先验表。 */
+export function priorsFor(model: PriorModel): readonly PriorSpec[] {
+  return model === 'v1.4' ? PRIORS_V14 : PRIORS;
+}
 
 /** 按先验抽一个值。 */
 function drawPrior(rng: Rng, s: PriorSpec): number | boolean {
@@ -247,7 +316,10 @@ function drawPrior(rng: Rng, s: PriorSpec): number | boolean {
       return s.median * Math.pow(10, (z < 0 ? s.scaleLo : s.scaleHi) * z);
     }
     case 'normal': return clamp(norm(rng, s.mean, s.p5, s.p95), s.clampLo, s.clampHi);
-    case 'lognormal': return logn(rng, s.median, s.p5, s.p95);
+    case 'lognormal': {
+      const x = logn(rng, s.median, s.p5, s.p95);
+      return s.max === undefined ? x : Math.min(s.max, x);   // v1.5：θ 封顶（原型 Math.min(1, logn(…))，逐位相同）
+    }
     case 'uniform': return s.min + (s.max - s.min) * rng.next();
     case 'switchUniform': return rng.next() < s.prob ? s.min + (s.max - s.min) * rng.next() : s.off;
     case 'bernoulli': return rng.next() < s.prob;
@@ -299,24 +371,36 @@ export function arPriorRng(rng: Rng): Rng {
   return createRng(deriveStreamSeed(rng.state, AR_PRIOR_STREAM_ID));
 }
 
+/** v1.5：stream 为 'dep' 的先验（θ）所用子流的名字（与原型 DEP_PRIOR_STREAM_ID、实验副本的 variant.theta 相同）。 */
+export const DEP_PRIOR_STREAM_ID = 'priorDep';
+
+/** stream 为 'dep' 的先验所用的子流（v1.5）：种子 = deriveStreamSeed(rng 现在的状态, DEP_PRIOR_STREAM_ID)。同 auxPriorRng，只读不推进。 */
+export function depPriorRng(rng: Rng): Rng {
+  return createRng(deriveStreamSeed(rng.state, DEP_PRIOR_STREAM_ID));
+}
+
 /**
  * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
  * 再计算派生量。`priors` 换一张先验表（“我的信念”、回测的 2019 先验）；表里各项的顺序和种类决定随机数的消耗，
  * 所以改动的表要保持与 PRIORS 相同的键和顺序。默认值下与原型逐位相同。
  * stream 为 'aux' 的先验（v1.3 的 σ_R）从 `aux` 抽、为 'ar' 的（v1.4 的 v、λ_AL）从 `ar` 抽：默认都是进来时由 rng 的状态派生的子流
  * （auxPriorRng、arPriorRng），不推进 rng，其余参数与上一版逐条相同。2019 回测换先验表时也一样：子流种子取 2019 抽样之前的状态，
- * 所以 v 与 2027 起点同一个先验、同一个抽法。信号面板按潜变量重放随机数时把同一个重放发生器同时传给 rng、aux 和 ar，
+ * 所以 v 与 2027 起点同一个先验、同一个抽法。信号面板按潜变量重放随机数时把同一个重放发生器同时传给 rng、aux、ar 和 dep，
  * 表里的全部先验就按表的顺序消耗它。
  * arMode（v1.4）：'horizon' 时 G_AR 用 v1.3.1 的旧式（只作对照），见 ArThresholdMode。
+ * dep（v1.5）：stream 为 'dep' 的先验（θ）从它抽，默认 depPriorRng(rng)，同上只读不推进 rng。放在 arMode 之后，已有的调用不用改。
+ * 旧式开关：priors 传 PRIORS_V14（priorsFor('v1.4')）时输出与 v1.4 逐位相同。
  */
 export function sampleParams(
-  rng: Rng, over: Partial<WorldParams> = {}, priors: readonly PriorSpec[] = PRIORS, aux: Rng = auxPriorRng(rng), ar: Rng = arPriorRng(rng),
-  arMode: ArThresholdMode = 'share',
+  rng: Rng, over: Partial<WorldParams> = {}, priors?: readonly PriorSpec[], aux: Rng = auxPriorRng(rng), ar: Rng = arPriorRng(rng),
+  arMode: ArThresholdMode = 'share', dep: Rng = depPriorRng(rng),
 ): WorldParams {
+  // priors 不给时按 arMode 取：'share' 用 PRIORS；'horizon'（v1.3.1 旧式）用 PRIORS_V14（θ = 1），与原型 sampleParams 的默认 model 相同。
+  const table = priors ?? (arMode === 'horizon' ? PRIORS_V14 : PRIORS);
   const raw: Record<string, number | boolean> = {};
-  for (let i = 0; i < priors.length; i++) {
-    const s = priors[i];
-    raw[s.key] = drawPrior(s.stream === 'aux' ? aux : s.stream === 'ar' ? ar : rng, s);
+  for (let i = 0; i < table.length; i++) {
+    const s = table[i];
+    raw[s.key] = drawPrior(s.stream === 'aux' ? aux : s.stream === 'ar' ? ar : s.stream === 'dep' ? dep : rng, s);
   }
   Object.assign(raw, over);
   const p = raw as unknown as WorldParams;
@@ -324,12 +408,21 @@ export function sampleParams(
   return p;
 }
 
-/** 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。v1.4 加 v、λ_AL 的中位。 */
+/**
+ * 先验中位数组成的参考世界线（原型 MEDIAN），--trace 用。寒冬/监管的子参数仍按抽样。v1.4 加 v、λ_AL 的中位。
+ * v1.5：v 1.2（新先验的中位）、θ 0.07。
+ */
 export const MEDIAN: Readonly<Partial<SampledParams>> = {
-  H0: 60, kappa: 0.75, H_AR: 20000, v: 0.95, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
+  H0: 60, kappa: 0.75, H_AR: 20000, v: 1.2, stall: 1, dAGI: 0.5, dROB: 1.0, gS0: 0.5, aL: 0.4, aX: 0.35, sigR: 0.8, aR0: 0.70, nu: 1000, Smax: 10,
   gK0: 0.40, gKinf: 0.15, psiMax: 0.08, gEff0: 0.13, effMax: 2.5, b0: 25, gB: 1.4,
-  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false, lamAL: 1.5,
+  tauDep: 5, Tind: 1.0, Tfloor: 0.15, gRob: 2.2, prod0: 8e4, sigma: 0.65, Tsp: 0.5, winter: false, gov: false, lamAL: 1.5, depTheta: 0.07,
 };
+/** 旧式开关 'v1.4'（及 AR 门槛 'horizon'）的参考世界线：v1.4 的中位（v 0.95、θ = 1；原型 MEDIAN_V14）。 */
+export const MEDIAN_V14: Readonly<Partial<SampledParams>> = { ...MEDIAN, v: 0.95, depTheta: DEP_THETA_LEGACY };
+/** 某个先验版本的参考世界线。 */
+export function medianFor(model: PriorModel): Readonly<Partial<SampledParams>> {
+  return model === 'v1.4' ? MEDIAN_V14 : MEDIAN;
+}
 
 /**
  * 存档兼容（v1.4）：v1.4 之前抽的世界线参数里没有 v、λ_AL。给它们补上，不动别的键（尤其不动存档里已有的 G_AR 等派生门槛，世界线不跳变）：
@@ -359,12 +452,24 @@ export function vFromStoredThreshold(gAR: unknown, aR0: unknown, stall: unknown)
   return d / (raw > G_THRESHOLD_FLOOR ? raw : G_THRESHOLD_FLOOR * (1 - FLOOR_PATCH_NUDGE));
 }
 
+/**
+ * 存档兼容（v1.5）：v1.5 之前抽的世界线参数里没有 θ（depTheta）。补 θ = 1（Bass 形退回 v1.4 的一阶追赶），这局的世界线不跳变；
+ * v 照旧（已经抽过，不换成新先验）。不动别的键。已有有限 θ 的原样返回同一个对象；补了的返回新对象。
+ */
+export function patchWorldParamsV15<T extends Record<string, unknown>>(params: T): T {
+  if (typeof params.depTheta === 'number' && Number.isFinite(params.depTheta)) return params;
+  return { ...params, depTheta: DEP_THETA_LEGACY } as T;
+}
+
 /** vFromStoredThreshold 封底时的相对缩量（数值技巧，不是模型参数）。 */
 const FLOOR_PATCH_NUDGE = 1e-12;
 
-/** 对数正态先验的中位（只给存档补值用）。 */
+/**
+ * 对数正态先验的中位（只给 v1.4 的存档补丁 patchWorldParamsV14 用）。查 PRIORS_V14：v1.4 补丁照 v1.4 的口径，
+ * v1.5 把 v 的中位从 0.95 改成 1.2 之后，旧存档补出来的 v（G_AR 不可用时的退路）仍是 0.95，与 v1.4 的代码读同一个存档逐位相同。
+ */
 function priorMedianOf(key: 'v' | 'lamAL'): number {
-  const s = PRIORS.find((x) => x.key === key);
+  const s = PRIORS_V14.find((x) => x.key === key);
   if (!s || s.kind !== 'lognormal') throw new Error(`priors: ${key} 不是对数正态先验`);
   return s.median;
 }
@@ -385,6 +490,8 @@ export interface TaskCategory {
   lag: number;
   /** 是否体力类（受机器人覆盖率约束）。 */
   phys: boolean;
+  /** v1.5：部署走 Bass 形（θ 取这条世界线的 depTheta）；否则 θ 恒为 1（v1.4 的一阶追赶）。认知四类为真，体力两类为假。 */
+  bass: boolean;
   /** 起点 AI 已经能做的任务份额。 */
   can0: number;
   /** 起点已经在用的份额。 */
@@ -395,12 +502,12 @@ export interface TaskCategory {
 // 按判断拆到六类；高收入国家约占世界劳动收入的 67%（ILO 劳动收入份额 × 世界银行 GDP，2024），其余国家按 ILO 2025 分职业、分收入组的就业
 // 向体力类加权。需要身体在场的护理、餐饮、照护算体力类（与 WORLD_MODEL.md 把护理列入非结构化体力一致）。拆分比例是判断，各份额的合理范围约 ±0.04。
 export const CATS: readonly TaskCategory[] = [
-  { key: 'remoteRoutine', label: '远程常规认知', w: 0.14, off: -1.0, lag: 0.7, phys: false, can0: 0.20, done0: 0.06 },
-  { key: 'remoteLongHorizon', label: '远程长程认知', w: 0.17, off: 0.0, lag: 1.0, phys: false, can0: 0.06, done0: 0.02 },
-  { key: 'inPersonRelational', label: '现场与关系型', w: 0.20, off: 0.3, lag: 2.0, phys: false, can0: 0.03, done0: 0.01 },
-  { key: 'licensedAccountable', label: '持证问责型', w: 0.09, off: 0.0, lag: 3.0, phys: false, can0: 0.04, done0: 0.01 },
-  { key: 'physStructured', label: '结构化体力', w: 0.18, off: -1.0, lag: 1.0, phys: true, can0: 0.04, done0: 0.02 },
-  { key: 'physUnstructured', label: '非结构化体力', w: 0.22, off: 0.0, lag: 1.5, phys: true, can0: 0.01, done0: 0.005 },
+  { key: 'remoteRoutine', label: '远程常规认知', w: 0.14, off: -1.0, lag: 0.7, phys: false, bass: true, can0: 0.20, done0: 0.06 },
+  { key: 'remoteLongHorizon', label: '远程长程认知', w: 0.17, off: 0.0, lag: 1.0, phys: false, bass: true, can0: 0.06, done0: 0.02 },
+  { key: 'inPersonRelational', label: '现场与关系型', w: 0.20, off: 0.3, lag: 2.0, phys: false, bass: true, can0: 0.03, done0: 0.01 },
+  { key: 'licensedAccountable', label: '持证问责型', w: 0.09, off: 0.0, lag: 3.0, phys: false, bass: true, can0: 0.04, done0: 0.01 },
+  { key: 'physStructured', label: '结构化体力', w: 0.18, off: -1.0, lag: 1.0, phys: true, bass: false, can0: 0.04, done0: 0.02 },
+  { key: 'physUnstructured', label: '非结构化体力', w: 0.22, off: 0.0, lag: 1.5, phys: true, bass: false, can0: 0.01, done0: 0.005 },
 ];
 export const N_CATS = 6;
 

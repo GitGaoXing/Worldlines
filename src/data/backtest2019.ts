@@ -12,12 +12,14 @@
  * 子流种子取 2019 抽样之前主发生器的状态（priors.ts 的 sampleParams 默认就这样做）。G_AR,2019 = max(下限, (logit 0.997 − logit a_R0,2019)/v)·stall，
  * a_R0,2019 照下表（0.5%–3%）。v 的先验从 ChatGPT 之后起算、不借用本回测，所以“2027 年前没到 AR”（ACTUAL_2026.notArBefore2027）是样本外检验。
  * g_K∞ 和 ψ_max（算力需求增速的饱和上限，v1 取代 τ_K）也照搬，理由见 PRIOR_2019_KEPT。
+ * v1.5：v 的新先验（中位 1.2，0.7–2.0）与认知四类部署的 Bass 参数 θ 也照搬，同一个抽法：θ 从派生子流 'priorDep' 抽，子流种子同样取
+ * 2019 抽样之前主发生器的状态（与实验副本 experiment_code/run_variants.mjs 的回测 (b) 口径一致）。v1.4 的旧式对照用 PRIORS_2019_V14。
  *
  * 单位约定同 priors.ts：时间跨度小时，功率 GW，增速 OOM/年，金额美元。
  */
 
 import { HISTORY } from './history';
-import { AI_CAPEX_USD_PER_W, PRIORS, startCogShare, W_PER_GW, type ParamKey, type PriorSpec } from './priors';
+import { AI_CAPEX_USD_PER_W, PRIORS, PRIORS_V14, startCogShare, W_PER_GW, type ParamKey, type PriorModel, type PriorSpec } from './priors';
 
 /** 2027 先验里的 a_R0（自洽性检验的“实际值”从它读，不写字面量；先验改了这里跟着变）。 */
 const AR0_PRIOR_2027 = ((): { min: number; max: number } => {
@@ -198,6 +200,12 @@ export const PRIOR_2019_KEPT: Partial<Record<ParamKey, { asOf: string; source: s
 
 /** 2019 先验表：键和顺序与 PRIORS 相同（随机数消耗顺序因此相同），只替换 PRIOR_2019_REPLACED 里的项。 */
 export const PRIORS_2019: readonly PriorSpec[] = PRIORS.map((s) => PRIOR_2019_REPLACED[s.key]?.spec ?? s);
+/** v1.4 的 2019 先验表（旧式开关，v1.5 的对照）：同样的替换，底表换成 PRIORS_V14（v 用 v1.4 的先验、θ 固定 1）。 */
+export const PRIORS_2019_V14: readonly PriorSpec[] = PRIORS_V14.map((s) => PRIOR_2019_REPLACED[s.key]?.spec ?? s);
+/** 某个先验版本的 2019 先验表。 */
+export function priors2019For(model: PriorModel): readonly PriorSpec[] {
+  return model === 'v1.4' ? PRIORS_2019_V14 : PRIORS_2019;
+}
 
 // ============================================================================
 // 回测时间窗

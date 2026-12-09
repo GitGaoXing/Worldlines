@@ -22,6 +22,11 @@
 //            部署加速用前沿 G 与四种 G_AGI 估计的中位。
 // 判据：第 1–3 年末，G_AGI 与 tauDep 各取误差中位最小的那种攻击（精确视图），误差中位 ≥ 面板 80% 区间宽度中位的 1/4
 // （复核的判据：市场页签不比面板尖 4 倍以上）。
+// v1.5：认知四类的部署改成 Bass 形 dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ（world.ts，CATS 的 bass），θ（depTheta）是新的隐藏参数。
+// θ 进攻击清单，理由与它进信号面板的潜变量相同：市场页签的上限、可卖份额（经 aHat）、世界产出（经 lnMult）和公开每瓦算力（eff 的增速
+// ∝ 1 + aCog）都随认知类在用份额走，θ 决定它的走法；攻击者知道代码，推 aHat 时必须用同一个式子，否则 tauDep 的攻击本身就设错了
+// （偏弱，检验会假过）。所以上面三种 tauDep 拟合与下面每瓦算力的拟合都改成连同 θ 一起拟合（θ 取 [0.005, 1] 的对数网格加细化），
+// θ 按 log10 误差与面板 θ 的 80% 区间宽度（log10）比，同一判据（≤ 4 倍），进退出码。4 倍阈值不变。
 // 种子数（M5 收尾，用户 2026-12-07 定）：默认 32 个种子。判据“面板宽 ÷ 误差中位 ≤ 4”在攻击与面板一样准时的期望约 3.8（80% 宽
 // 2×1.2816σ ÷ 误差中位 0.6745σ），8 个种子的误差中位相对抖动约 40%，边界上近乎掷硬币；LKF 之后“推进速度”κ 第 3 年末在种子 1–8 上
 // 是 4.2 倍、种子 9–16 上 1.7 倍、1–32 上 2.9 倍。判据 4 倍不变；改种子数是看到 8 个种子的结果之后定的，PROGRESS 里照实写了。
@@ -239,7 +244,7 @@ interface Row {
 }
 interface Run {
   seed: number;
-  truth: { G_AGI: number; tauDep: number; aL: number; G_AR: number; aR0: number; aX: number; gEff0: number };
+  truth: { G_AGI: number; tauDep: number; depTheta: number; aL: number; G_AR: number; aR0: number; aX: number; gEff0: number };
   /** （J5）推进速度与用电两节要的隐藏参数真值（gS0eff 是派生量）。 */
   params: Record<string, number>;
   phase2Day: number | null;
@@ -328,7 +333,7 @@ function playGame(seed: number, after: number, maxDays: number, panel: PanelFn):
   const params: Record<string, number> = {};
   for (const k of [...PACE_KEYS, ...POWER_KEYS]) params[k] = DERIVED[k] ? DERIVED[k](wp) : (wp[k as keyof WorldParams] as number);
   return {
-    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX, gEff0: wp.gEff0 }, params, phase2Day, days: s.day, rows,
+    seed, truth: { G_AGI: wp.G_AGI, tauDep: wp.tauDep, depTheta: wp.depTheta, aL: wp.aL, G_AR: wp.G_AR, aR0: wp.aR0, aX: wp.aX, gEff0: wp.gEff0 }, params, phase2Day, days: s.day, rows,
     reads, panel: pq, secs: (performance.now() - t0) / 1000,
   };
 }
@@ -480,16 +485,26 @@ function buildSeries(pts: readonly Point[]): Series {
   };
 }
 
-/** 世界层的 aHat 式子（world.ts）：a_k = max(a_{k−1}, min(AHAT_MAX, a_{k−1} + (目标_k − a_{k−1}) / (tauDep·lag_j / speed_k) · dt))。 */
-function simulateAHat(sr: Series, tau: number, GAGI: number, a: Float64Array[]): void {
+/**
+ * 世界层的部署一步（world.ts，v1.5）：bass 为真的类 dâ = (c − â)/(tauDep·lag/speed)·[θ + (1 − θ)·min(1, â/c)]·dt，否则（或 θ = 1）是 v1.4 的
+ * 一阶追赶；封顶 AHAT_MAX，只升不降。运算顺序与 world.ts 相同。
+ */
+function deployStep(prev: number, tgt: number, tauJ: number, theta: number, bass: boolean): number {
+  let nx: number;
+  if (theta === 1 || !bass) nx = Math.min(AHAT_MAX, prev + ((tgt - prev) / tauJ) * DT);
+  else { const x = tgt > 0 ? Math.min(1, prev / tgt) : 1; nx = Math.min(AHAT_MAX, prev + ((tgt - prev) / tauJ) * (theta + (1 - theta) * x) * DT); }
+  return nx > prev ? nx : prev;
+}
+
+/** 世界层的 aHat 式子（world.ts）：a_k = deployStep(a_{k−1}, 目标_k, tauDep·lag_j / speed_k, θ)。 */
+function simulateAHat(sr: Series, tau: number, theta: number, GAGI: number, a: Float64Array[]): void {
   for (let j = 0; j < N_COG; j++) a[j][0] = CATS[j].done0;
   for (let k = 1; k <= sr.K; k++) {
     const speed = 1 + DEPLOY_SPEEDUP_EXTRA * sig(DEPLOY_SPEEDUP_SLOPE * (sr.G[k] - GAGI));
     for (let j = 0; j < N_COG; j++) {
       const prev = a[j][k - 1], tgt = sr.tgt[j][k];
       if (!Number.isFinite(tgt)) { a[j][k] = prev; continue; }
-      const nx = Math.min(AHAT_MAX, prev + ((tgt - prev) / ((tau * CATS[j].lag) / speed)) * DT);
-      a[j][k] = nx > prev ? nx : prev;
+      a[j][k] = deployStep(prev, tgt, (tau * CATS[j].lag) / speed, theta, CATS[j].bass);
     }
   }
 }
@@ -507,8 +522,8 @@ function lnMultOf(a: readonly number[]): number {
 type TauMode = '比值' | '水平' | '产出';
 const T_KEYS: readonly TauMode[] = ['比值', '水平', '产出'];
 
-function sse(pts: readonly Point[], sr: Series, tau: number, GAGI: number, mode: TauMode, a: Float64Array[]): number {
-  simulateAHat(sr, tau, GAGI, a);
+function sse(pts: readonly Point[], sr: Series, tau: number, theta: number, GAGI: number, mode: TauMode, a: Float64Array[]): number {
+  simulateAHat(sr, tau, theta, GAGI, a);
   let s = 0, n = 0;
   if (mode === '产出') {
     const lnYa = new Float64Array(sr.K + 1);
@@ -545,19 +560,33 @@ function sse(pts: readonly Point[], sr: Series, tau: number, GAGI: number, mode:
   return n > 0 ? s / n : Infinity;
 }
 
-function fitTau(pts: readonly Point[], GAGI: number, mode: TauMode): number {
+/** v1.5：θ 的搜索范围（对数网格；先验 90% 区间 0.02–0.25，封顶 1）。tauDep 的范围同 v1.4：0.3–30 年。 */
+const TH_LO = 0.005, TH_HI = 1, TAU_LO = 0.3, TAU_HI = 30;
+
+/** (tauDep, θ) 联合拟合（v1.5）：对数网格（tauDep 61 点、θ 17 点）加四轮 9 × 9 的局部细化（每轮步长缩到 1/4）。 */
+function fitTau(pts: readonly Point[], GAGI: number, mode: TauMode): { tau: number; theta: number } {
   const sr = buildSeries(pts);
   const a = COG.map(() => new Float64Array(sr.K + 1));
-  const f = (tau: number): number => sse(pts, sr, tau, GAGI, mode, a);
-  let best = NaN, bv = Infinity;
-  for (let k = 0; k <= 120; k++) { const t = 0.3 * Math.pow(10, k / 60); const v = f(t); if (v < bv) { bv = v; best = t; } }
-  if (!Number.isFinite(best)) return NaN;
-  let lo = Math.log(best / 1.04), hi = Math.log(best * 1.04);
-  for (let it = 0; it < 50; it++) {
-    const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
-    if (f(Math.exp(m1)) < f(Math.exp(m2))) hi = m2; else lo = m1;
+  const f = (tau: number, th: number): number => sse(pts, sr, tau, th, GAGI, mode, a);
+  let best = { tau: NaN, theta: NaN, v: Infinity };
+  const search = (tLo: number, tHi: number, nt: number, hLo: number, hHi: number, nh: number): void => {
+    for (let i = 0; i <= nt; i++) {
+      const tau = tLo * Math.pow(tHi / tLo, i / nt);
+      for (let h = 0; h <= nh; h++) {
+        const theta = hLo * Math.pow(hHi / hLo, h / nh);
+        const v = f(tau, theta);
+        if (v < best.v) best = { tau, theta, v };
+      }
+    }
+  };
+  search(TAU_LO, TAU_HI, 60, TH_LO, TH_HI, 16);
+  if (!Number.isFinite(best.tau)) return { tau: NaN, theta: NaN };
+  let dt = Math.pow(TAU_HI / TAU_LO, 2 / 60), dh = Math.pow(TH_HI / TH_LO, 2 / 16);
+  for (let it = 0; it < 4; it++) {
+    search(Math.max(TAU_LO, best.tau / dt), Math.min(TAU_HI, best.tau * dt), 8, Math.max(TH_LO, best.theta / dh), Math.min(TH_HI, best.theta * dh), 8);
+    dt = Math.pow(dt, 1 / 4); dh = Math.pow(dh, 1 / 4);
   }
-  return Math.exp(0.5 * (lo + hi));
+  return { tau: best.tau, theta: best.theta };
 }
 
 // ---------------------------------------------------------------------------
@@ -565,7 +594,8 @@ function fitTau(pts: readonly Point[], GAGI: number, mode: TauMode): number {
 // ---------------------------------------------------------------------------
 
 const G_KEYS = ['回归/季', '回归/全', '前沿/季', '前沿/全'] as const;
-type Est = { G: Record<string, number>; T: Record<string, number> };
+/** T：tauDep；Th：θ（v1.5，与 tauDep 同一次拟合）。 */
+type Est = { G: Record<string, number>; T: Record<string, number>; Th: Record<string, number> };
 
 function attack(run: Run, view: View, year: number): Est {
   const end = year * YEAR + 1;
@@ -578,9 +608,9 @@ function attack(run: Run, view: View, year: number): Est {
   };
   const gHat = median(Object.values(G));
   const gUse = Number.isFinite(gHat) ? gHat : 5;
-  const T: Record<string, number> = {};
-  for (const k of T_KEYS) T[k] = fitTau(pts, gUse, k);
-  return { G, T };
+  const T: Record<string, number> = {}, Th: Record<string, number> = {};
+  for (const k of T_KEYS) { const f = fitTau(pts, gUse, k); T[k] = f.tau; Th[k] = f.theta; }
+  return { G, T, Th };
 }
 
 // ---------------------------------------------------------------------------
@@ -763,7 +793,7 @@ function fpwLevelData(run: Run, src: FpwSource, end: number): { pts: LevelPt[]; 
 }
 
 /** 按世界层的式子推认知四类的 aHat：out[k] = 第 k 次松弛之后的 aCog（第 m 步用 k = m + 1）。G[k] 是第 k 次松弛用的前沿 G。 */
-function simulateACog(G: Float64Array, K: number, tau: number, GAGI: number, a: Float64Array, Gj: Float64Array, out: Float64Array): void {
+function simulateACog(G: Float64Array, K: number, tau: number, theta: number, GAGI: number, a: Float64Array, Gj: Float64Array, out: Float64Array): void {
   for (let j = 0; j < N_COG; j++) { a[j] = CATS[j].done0; Gj[j] = Math.max(G_THRESHOLD_FLOOR, GAGI + CATS[j].off); }
   out[0] = NaN;
   for (let k = 1; k <= K; k++) {
@@ -772,16 +802,14 @@ function simulateACog(G: Float64Array, K: number, tau: number, GAGI: number, a: 
     let ac = 0;
     for (let j = 0; j < N_COG; j++) {
       const tgt = sig(L0[j] + (LOGIT95 - L0[j]) * (g / Gj[j]));
-      const prev = a[j];
-      const nx = Math.min(AHAT_MAX, prev + ((tgt - prev) / ((tau * CATS[j].lag) / speed)) * DT);
-      a[j] = nx > prev ? nx : prev;
+      a[j] = deployStep(a[j], tgt, (tau * CATS[j].lag) / speed, theta, CATS[j].bass);   // v1.5：Bass 形（θ 与 tauDep 一起拟合）
       ac += W_COG_SHARE[j] * a[j];
     }
     out[k] = ac;
   }
 }
 
-type FpwFit = { G_AGI: number; tauDep: number; gEff0: number; n: number };
+type FpwFit = { G_AGI: number; tauDep: number; theta: number; gEff0: number; n: number };
 
 /** 前沿 G 的逐步序列（第 0..K 次松弛；超出观测的部分取最后一个）；没有前沿 G 时 null。 */
 function frontierSeries(run: Run, view: View, end: number, K: number): Float64Array | null {
@@ -791,20 +819,31 @@ function frontierSeries(run: Run, view: View, end: number, K: number): Float64Ar
   return G.every(Number.isFinite) ? G : null;
 }
 
-/** (G_AGI, tauDep) 网格加四轮细化；tryAt 返回残差平方和与那一点的 ln gEff0。 */
-function gridFit(tryAt: (GAGI: number, tau: number) => { e: number; lg: number }): { G_AGI: number; tau: number; lg: number } {
-  let best = { e: Infinity, G_AGI: NaN, tau: NaN, lg: NaN };
-  const search = (gLo: number, gHi: number, tLo: number, tHi: number, m: number): void => {
-    for (let i = 0; i <= m; i++) for (let j = 0; j <= m; j++) {
-      const GAGI = gLo + ((gHi - gLo) * i) / m, tau = tLo * Math.pow(tHi / tLo, j / m);
-      const r = tryAt(GAGI, tau);
-      if (r.e < best.e) best = { e: r.e, G_AGI: GAGI, tau, lg: r.lg };
+/** v1.5：每瓦算力拟合里 θ 的粗网格点数（[TH_LO, TH_HI] 的对数网格）与细化时每维的格数。 */
+const FPW_TH_N = 8, FPW_REFINE_N = 8;
+
+/**
+ * (G_AGI, tauDep, θ) 网格加四轮细化（v1.5 加 θ 一维）；tryAt 返回残差平方和与那一点的 ln gEff0。粗网格：θ 取 9 个对数点，每个 θ 上
+ * (G_AGI, tauDep) 41 × 41；细化：三维 9 × 9 × 9 的局部网格，每轮步长缩到 1/4。
+ */
+function gridFit(tryAt: (GAGI: number, tau: number, theta: number) => { e: number; lg: number }): { G_AGI: number; tau: number; theta: number; lg: number } {
+  let best = { e: Infinity, G_AGI: NaN, tau: NaN, theta: NaN, lg: NaN };
+  const search = (gLo: number, gHi: number, tLo: number, tHi: number, m: number, hLo: number, hHi: number, nh: number): void => {
+    for (let h = 0; h <= nh; h++) {
+      const theta = nh === 0 ? hLo : hLo * Math.pow(hHi / hLo, h / nh);
+      for (let i = 0; i <= m; i++) for (let j = 0; j <= m; j++) {
+        const GAGI = gLo + ((gHi - gLo) * i) / m, tau = tLo * Math.pow(tHi / tLo, j / m);
+        const r = tryAt(GAGI, tau, theta);
+        if (r.e < best.e) best = { e: r.e, G_AGI: GAGI, tau, theta, lg: r.lg };
+      }
     }
   };
-  search(G_THRESHOLD_FLOOR, FPW_G_HI, FPW_TAU_LO, FPW_TAU_HI, 80);
+  search(G_THRESHOLD_FLOOR, FPW_G_HI, FPW_TAU_LO, FPW_TAU_HI, 40, TH_LO, TH_HI, FPW_TH_N);
+  let dg = ((FPW_G_HI - G_THRESHOLD_FLOOR) / 40) * 2, dt = Math.pow(FPW_TAU_HI / FPW_TAU_LO, 2 / 40), dh = Math.pow(TH_HI / TH_LO, 2 / FPW_TH_N);
   for (let it = 0; it < 4; it++) {
-    const dg = (((FPW_G_HI - G_THRESHOLD_FLOOR) / 80) * 4) / Math.pow(4, it), dt = Math.pow(FPW_TAU_HI / FPW_TAU_LO, 4 / 80 / Math.pow(4, it));
-    search(Math.max(G_THRESHOLD_FLOOR, best.G_AGI - dg), Math.min(FPW_G_HI, best.G_AGI + dg), Math.max(FPW_TAU_LO, best.tau / dt), Math.min(FPW_TAU_HI, best.tau * dt), 40);
+    search(Math.max(G_THRESHOLD_FLOOR, best.G_AGI - dg), Math.min(FPW_G_HI, best.G_AGI + dg), Math.max(FPW_TAU_LO, best.tau / dt), Math.min(FPW_TAU_HI, best.tau * dt), FPW_REFINE_N,
+      Math.max(TH_LO, best.theta / dh), Math.min(TH_HI, best.theta * dh), FPW_REFINE_N);
+    dg /= 4; dt = Math.pow(dt, 1 / 4); dh = Math.pow(dh, 1 / 4);
   }
   return best;
 }
@@ -819,8 +858,8 @@ function fpwIncFit(run: Run, year: number): FpwFit | null {
   const G = frontierSeries(run, 'exact', end, K);
   if (!G) return null;
   const a = new Float64Array(N_COG), Gj = new Float64Array(N_COG), ac = new Float64Array(K + 1), r = new Float64Array(n);
-  const best = gridFit((GAGI, tau) => {
-    simulateACog(G, K, tau, GAGI, a, Gj, ac);
+  const best = gridFit((GAGI, tau, theta) => {
+    simulateACog(G, K, tau, theta, GAGI, a, Gj, ac);
     let s1 = 0;
     for (let i = 0; i < n; i++) { r[i] = data.lnD[i] - Math.log((1 + ac[data.steps[i] + 1]) * DT); s1 += r[i]; }
     const lg = s1 / n;
@@ -828,7 +867,7 @@ function fpwIncFit(run: Run, year: number): FpwFit | null {
     for (let i = 0; i < n; i++) e2 += (r[i] - lg) * (r[i] - lg);
     return { e: e2, lg };
   });
-  return { G_AGI: best.G_AGI, tauDep: best.tau, gEff0: Math.exp(best.lg), n };
+  return { G_AGI: best.G_AGI, tauDep: best.tau, theta: best.theta, gEff0: Math.exp(best.lg), n };
 }
 
 /** 水平拟合：y_i ≈ gEff0 · S(x_i)，S(n) = Σ_{m<n} (1 + aCog_{m+1})·dt（半步加一半）；gEff0 闭式。点不够或没有前沿 G 时 null。 */
@@ -841,8 +880,8 @@ function fpwLevelFit(run: Run, src: FpwSource, year: number): (FpwFit & { offTic
   const G = frontierSeries(run, src === 'publicRounded' || src === 'tickNew' ? 'rounded' : 'exact', end, K);
   if (!G) return null;
   const a = new Float64Array(N_COG), Gj = new Float64Array(N_COG), ac = new Float64Array(K + 1), S = new Float64Array(K + 1), sx = new Float64Array(n);
-  const best = gridFit((GAGI, tau) => {
-    simulateACog(G, K, tau, GAGI, a, Gj, ac);
+  const best = gridFit((GAGI, tau, theta) => {
+    simulateACog(G, K, tau, theta, GAGI, a, Gj, ac);
     S[0] = 0;
     for (let k = 1; k <= K; k++) S[k] = S[k - 1] + (1 + ac[k]) * DT;
     let sy = 0, ss = 0;
@@ -856,7 +895,7 @@ function fpwLevelFit(run: Run, src: FpwSource, year: number): (FpwFit & { offTic
     for (let i = 0; i < n; i++) e2 += (pts[i].y - g * sx[i]) * (pts[i].y - g * sx[i]);
     return { e: e2, lg: Math.log(g) };
   });
-  return { G_AGI: best.G_AGI, tauDep: best.tau, gEff0: Math.exp(best.lg), n, offTicks, ticks };
+  return { G_AGI: best.G_AGI, tauDep: best.tau, theta: best.theta, gEff0: Math.exp(best.lg), n, offTicks, ticks };
 }
 
 // ---------------------------------------------------------------------------
@@ -869,7 +908,7 @@ const PACE_KEYS = ['kappa', 'H0', 'gS0', 'gS0eff'] as const;
 const POWER_KEYS = ['gK0', 'psiMax', 'b0', 'gB'] as const;
 type PowerKey = (typeof POWER_KEYS)[number];
 /** 信号面板要取分位数的全部键。 */
-const PANEL_KEYS: readonly string[] = ['G_AGI', 'tauDep', ...R_KEYS, ...PACE_KEYS, ...POWER_KEYS];
+const PANEL_KEYS: readonly string[] = ['G_AGI', 'tauDep', 'depTheta', ...R_KEYS, ...PACE_KEYS, ...POWER_KEYS];
 /** 攻击者对 m_L0^α_L 的最好猜测：先验中位那条世界线的值。 */
 const SW_FACTOR_REF = SW_FACTOR(REF);
 /** 零信息的对照：先验中位那条世界线的值。 */
@@ -1170,35 +1209,37 @@ const runs: Run[] = [];
 for (let seed = SEED0; seed < SEED0 + N; seed++) {
   const run = playGame(seed, AFTER, 12 * YEAR, panel);
   runs.push(run);
-  console.log(`种子 ${seed}：真 G_AGI ${fmt(run.truth.G_AGI)}、tauDep ${fmt(run.truth.tauDep)}；阶段二第 ${run.phase2Day} 天，跑到第 ${run.days} 天，${run.rows.length} 个观测日，${fmt(run.secs, 1)} 秒`);
+  console.log(`种子 ${seed}：真 G_AGI ${fmt(run.truth.G_AGI)}、tauDep ${fmt(run.truth.tauDep)}、θ ${fmt(run.truth.depTheta, 3)}；阶段二第 ${run.phase2Day} 天，跑到第 ${run.days} 天，${run.rows.length} 个观测日，${fmt(run.secs, 1)} 秒`);
 }
 
 const VIEWS: View[] = ['exact', 'rounded', 'truth'];
 const VIEW_NAMES: Record<View, string> = { exact: '精确', rounded: '舍入', truth: '修前' };
 type Errs = Record<View, Record<string, number[]>>;
-interface YearRes { gErr: Errs; tErr: Errs; gW: number[]; tW: number[] }
+interface YearRes { gErr: Errs; tErr: Errs; hErr: Errs; gW: number[]; tW: number[]; hW: number[] }
 const years: YearRes[] = [];
 const perRun = runs.map((r) => ({ seed: r.seed, truth: r.truth, phase2Day: r.phase2Day, days: r.days, panel: r.panel, est: {} as Record<string, unknown> }));
 for (let y = 1; y <= 3; y++) {
-  const res: YearRes = { gErr: { exact: {}, rounded: {}, truth: {} }, tErr: { exact: {}, rounded: {}, truth: {} }, gW: [], tW: [] };
-  for (const v of VIEWS) { for (const k of G_KEYS) res.gErr[v][k] = []; for (const k of T_KEYS) res.tErr[v][k] = []; }
+  const res: YearRes = { gErr: { exact: {}, rounded: {}, truth: {} }, tErr: { exact: {}, rounded: {}, truth: {} }, hErr: { exact: {}, rounded: {}, truth: {} }, gW: [], tW: [], hW: [] };
+  for (const v of VIEWS) { for (const k of G_KEYS) res.gErr[v][k] = []; for (const k of T_KEYS) { res.tErr[v][k] = []; res.hErr[v][k] = []; } }
   console.log(`\n==== 第 ${y} 年末（每局：真值；面板 80% 区间；精确视图的估计）`);
   runs.forEach((run, ri) => {
     const pq = run.panel.find((p) => p.year === y);
     const gW = pq ? pq.q.G_AGI[2] - pq.q.G_AGI[0] : NaN, tW = pq ? Math.log10(pq.q.tauDep[2] / pq.q.tauDep[0]) : NaN;
-    res.gW.push(gW); res.tW.push(tW);
+    const hW = pq ? Math.log10(pq.q.depTheta[2] / pq.q.depTheta[0]) : NaN;
+    res.gW.push(gW); res.tW.push(tW); res.hW.push(hW);
     let line = '';
     const est: Record<string, Est> = {};
     for (const v of VIEWS) {
       const e = attack(run, v, y);
       est[v] = e;
       for (const k of G_KEYS) res.gErr[v][k].push(e.G[k] - run.truth.G_AGI);
-      for (const k of T_KEYS) res.tErr[v][k].push(Math.log10(e.T[k] / run.truth.tauDep));
-      if (v === 'exact') line = `G_AGI ${G_KEYS.map((k) => `${k} ${fmt(e.G[k])}`).join('，')}｜tauDep ${T_KEYS.map((k) => `${k} ${fmt(e.T[k])}`).join('，')}`;
+      for (const k of T_KEYS) { res.tErr[v][k].push(Math.log10(e.T[k] / run.truth.tauDep)); res.hErr[v][k].push(Math.log10(e.Th[k] / run.truth.depTheta)); }
+      if (v === 'exact') line = `G_AGI ${G_KEYS.map((k) => `${k} ${fmt(e.G[k])}`).join('，')}｜tauDep ${T_KEYS.map((k) => `${k} ${fmt(e.T[k])}`).join('，')}｜θ ${T_KEYS.map((k) => `${k} ${fmt(e.Th[k], 3)}`).join('，')}`;
     }
     perRun[ri].est[`year${y}`] = est;
     const iv = (q: [number, number, number] | undefined): string => (q ? `[${fmt(q[0])}, ${fmt(q[2])}]` : '—');
-    console.log(`  种子 ${run.seed}：真 ${fmt(run.truth.G_AGI)} / ${fmt(run.truth.tauDep)}；面板 G_AGI ${iv(pq?.q.G_AGI)} tauDep ${iv(pq?.q.tauDep)}；${line}`);
+    const iv3 = (q: [number, number, number] | undefined): string => (q ? `[${fmt(q[0], 3)}, ${fmt(q[2], 3)}]` : '—');
+    console.log(`  种子 ${run.seed}：真 ${fmt(run.truth.G_AGI)} / ${fmt(run.truth.tauDep)} / ${fmt(run.truth.depTheta, 3)}；面板 G_AGI ${iv(pq?.q.G_AGI)} tauDep ${iv(pq?.q.tauDep)} θ ${iv3(pq?.q.depTheta)}；${line}`);
   });
   years.push(res);
 }
@@ -1209,29 +1250,30 @@ const bestOf = (errs: Record<string, number[]>, keys: readonly string[]): [strin
   for (const k of keys) { const e = medAbs(errs[k]); if (e < bv) { bv = e; bk = k; } }
   return [bk, bv];
 };
-console.log('\n==== 汇总：|误差| 的中位（G_AGI：OOM；tauDep：log10）与面板 80% 区间宽度的中位');
+console.log('\n==== 汇总：|误差| 的中位（G_AGI：OOM；tauDep、θ：log10）与面板 80% 区间宽度的中位');
 let pass = true;
 const summary: unknown[] = [];
 years.forEach((res, i) => {
   const y = i + 1;
-  const wG = median(res.gW), wT = median(res.tW);
-  console.log(`第 ${y} 年末：面板宽度中位 G_AGI ${fmt(wG)} OOM、tauDep ${fmt(wT, 3)}（log10）`);
+  const wG = median(res.gW), wT = median(res.tW), wH = median(res.hW);
+  console.log(`第 ${y} 年末：面板宽度中位 G_AGI ${fmt(wG)} OOM、tauDep ${fmt(wT, 3)}（log10）、θ ${fmt(wH, 3)}（log10）`);
   for (const v of VIEWS) {
-    console.log(`  ${VIEW_NAMES[v]}：G_AGI ${G_KEYS.map((k) => `${k} ${fmt(medAbs(res.gErr[v][k]), 3)}`).join('，')}｜tauDep ${T_KEYS.map((k) => `${k} ${fmt(medAbs(res.tErr[v][k]), 3)}`).join('，')}`);
+    console.log(`  ${VIEW_NAMES[v]}：G_AGI ${G_KEYS.map((k) => `${k} ${fmt(medAbs(res.gErr[v][k]), 3)}`).join('，')}｜tauDep ${T_KEYS.map((k) => `${k} ${fmt(medAbs(res.tErr[v][k]), 3)}`).join('，')}｜θ ${T_KEYS.map((k) => `${k} ${fmt(medAbs(res.hErr[v][k]), 3)}`).join('，')}`);
   }
   const [kG, bestG] = bestOf(res.gErr.exact, G_KEYS), [kT, bestT] = bestOf(res.tErr.exact, T_KEYS);
   const [kG0, bestG0] = bestOf(res.gErr.truth, G_KEYS), [kT0, bestT0] = bestOf(res.tErr.truth, T_KEYS);
-  const okG = bestG >= wG / 4, okT = bestT >= wT / 4;
-  pass = pass && okG && okT;
+  const [kH, bestH] = bestOf(res.hErr.exact, T_KEYS), [kH0, bestH0] = bestOf(res.hErr.truth, T_KEYS);
+  const okG = bestG >= wG / 4, okT = bestT >= wT / 4, okH = bestH >= wH / 4;
+  pass = pass && okG && okT && okH;
   console.log(`  判据（精确视图最准的攻击）：G_AGI ${kG} 误差 ${fmt(bestG, 3)}，面板宽度 ÷ 误差 = ${fmt(wG / bestG, 1)} 倍 ${okG ? '✓' : '✗'}；`
-    + `tauDep ${kT} 误差 ${fmt(bestT, 3)}，${fmt(wT / bestT, 1)} 倍 ${okT ? '✓' : '✗'}（要求 ≤ 4 倍）`);
-  console.log(`  对照修前：G_AGI ${kG0} ${fmt(bestG0, 3)}（${fmt(wG / bestG0, 0)} 倍）；tauDep ${kT0} ${fmt(bestT0, 3)}（${fmt(wT / bestT0, 0)} 倍）`);
+    + `tauDep ${kT} 误差 ${fmt(bestT, 3)}，${fmt(wT / bestT, 1)} 倍 ${okT ? '✓' : '✗'}；θ ${kH} 误差 ${fmt(bestH, 3)}，${fmt(wH / bestH, 1)} 倍 ${okH ? '✓' : '✗'}（要求 ≤ 4 倍）`);
+  console.log(`  对照修前：G_AGI ${kG0} ${fmt(bestG0, 3)}（${fmt(wG / bestG0, 0)} 倍）；tauDep ${kT0} ${fmt(bestT0, 3)}（${fmt(wT / bestT0, 0)} 倍）；θ ${kH0} ${fmt(bestH0, 3)}（${fmt(wH / bestH0, 0)} 倍）`);
   summary.push({
-    year: y, panelWidth: { G_AGI: wG, tauDep: wT }, best: { G_AGI: [kG, bestG], tauDep: [kT, bestT] },
-    bestBefore: { G_AGI: [kG0, bestG0], tauDep: [kT0, bestT0] }, gErr: res.gErr, tErr: res.tErr, widths: { G_AGI: res.gW, tauDep: res.tW },
+    year: y, panelWidth: { G_AGI: wG, tauDep: wT, depTheta: wH }, best: { G_AGI: [kG, bestG], tauDep: [kT, bestT], depTheta: [kH, bestH] },
+    bestBefore: { G_AGI: [kG0, bestG0], tauDep: [kT0, bestT0], depTheta: [kH0, bestH0] }, gErr: res.gErr, tErr: res.tErr, hErr: res.hErr, widths: { G_AGI: res.gW, tauDep: res.tW, depTheta: res.hW },
   });
 });
-console.log(pass ? '\n通过：第 1–3 年末，市场与前沿读数都不比信号面板尖 4 倍以上。' : '\n没通过：有的年份市场读数比信号面板尖 4 倍以上（见上面的 ✗）。');
+console.log(pass ? '\n通过：第 1–3 年末，市场与前沿读数反推的 G_AGI、tauDep、θ 都不比信号面板尖 4 倍以上。' : '\n没通过：有的年份市场读数比信号面板尖 4 倍以上（见上面的 ✗）。');
 
 // ---- 研究页签（R-33，进退出码）
 const R_NAMES: Record<RKey, string> = { G_AR: 'G_AR', aR0: 'a_R0', aL: 'α_L', aX: 'α_X' };
@@ -1283,20 +1325,20 @@ console.log(resPass
 pass = pass && resPass;
 
 // ---- 每瓦算力（M5 P5；W-22 改成读公开读数，进退出码的是公开值的精确视图与“只在读数日变”）
-console.log('\n==== 每瓦算力（M5 P5，W-22）：游戏里的世界每瓦算力 → G_AGI、tauDep（gEff0 只报告）（每局：真值；面板 80% 区间；各来源的估计 G_AGI/tauDep/gEff0）');
+console.log('\n==== 每瓦算力（M5 P5，W-22；v1.5 加 θ）：游戏里的世界每瓦算力 → G_AGI、tauDep、θ（gEff0 只报告）（每局：真值；面板 80% 区间；各来源的估计 G_AGI/tauDep/θ/gEff0）');
 console.log('  判据：公开值·精确（第 91q+1 天的 signals.fpwPublic，水平拟合）。其余只报告：修前·周增量（P5 的原攻击，喂逐日真值）、修前·盯跳变、'
   + '公开值·舍入、读数本身（面板似然里的同一组数）、公开值·盯跳变。');
 let fpwPass = true;
 const fpwSummary: unknown[] = [];
-type FpwKey = 'G_AGI' | 'tauDep' | 'gEff0';
+type FpwKey = 'G_AGI' | 'tauDep' | 'depTheta' | 'gEff0';
 const FPW_ALL = ['incOld', ...FPW_SOURCES] as const;
 type FpwAll = (typeof FPW_ALL)[number];
 const FPW_ALL_NAMES: Record<FpwAll, string> = { incOld: '修前·周增量', ...FPW_SOURCE_NAMES };
 let offTicksTotal = 0, ticksNewTotal = 0, ticksOldTotal = 0;
 for (let y = 1; y <= 3; y++) {
-  const err = Object.fromEntries(FPW_ALL.map((v) => [v, { G_AGI: [] as number[], tauDep: [] as number[], gEff0: [] as number[] }])) as Record<FpwAll, Record<FpwKey, number[]>>;
-  const prior = { G_AGI: [] as number[], tauDep: [] as number[] };
-  const width = { G_AGI: [] as number[], tauDep: [] as number[] };
+  const err = Object.fromEntries(FPW_ALL.map((v) => [v, { G_AGI: [] as number[], tauDep: [] as number[], depTheta: [] as number[], gEff0: [] as number[] }])) as Record<FpwAll, Record<FpwKey, number[]>>;
+  const prior = { G_AGI: [] as number[], tauDep: [] as number[], depTheta: [] as number[] };
+  const width = { G_AGI: [] as number[], tauDep: [] as number[], depTheta: [] as number[] };
   const perSeed: unknown[] = [];
   console.log(`第 ${y} 年末：`);
   for (const run of runs) {
@@ -1307,21 +1349,21 @@ for (let y = 1; y <= 3; y++) {
     for (const v of FPW_ALL) {
       const f = fits[v];
       if (!f) continue;
-      err[v].G_AGI.push(f.G_AGI - t.G_AGI); err[v].tauDep.push(Math.log10(f.tauDep / t.tauDep)); err[v].gEff0.push(Math.log10(f.gEff0 / t.gEff0));
+      err[v].G_AGI.push(f.G_AGI - t.G_AGI); err[v].tauDep.push(Math.log10(f.tauDep / t.tauDep)); err[v].depTheta.push(Math.log10(f.theta / t.depTheta)); err[v].gEff0.push(Math.log10(f.gEff0 / t.gEff0));
     }
     if (y === 3) {
       offTicksTotal += fits.tickNew?.offTicks ?? 0; ticksNewTotal += fits.tickNew?.ticks ?? 0; ticksOldTotal += fits.tickOld?.ticks ?? 0;
     }
-    prior.G_AGI.push(REF.G_AGI - t.G_AGI); prior.tauDep.push(Math.log10(REF.tauDep / t.tauDep));
-    if (pq) { width.G_AGI.push(pq.q.G_AGI[2] - pq.q.G_AGI[0]); width.tauDep.push(Math.log10(pq.q.tauDep[2] / pq.q.tauDep[0])); }
-    const est = (f: FpwFit | null): string => (f ? `${fmt(f.G_AGI)}/${fmt(f.tauDep)}/${fmt(f.gEff0, 4)}（${f.n} 点）` : '—');
-    console.log(`  种子 ${run.seed}：真 ${fmt(t.G_AGI)}/${fmt(t.tauDep)}/${fmt(t.gEff0, 4)}；`
-      + `面板 G_AGI ${pq ? `[${fmt(pq.q.G_AGI[0])}, ${fmt(pq.q.G_AGI[2])}]` : '—'} tauDep ${pq ? `[${fmt(pq.q.tauDep[0])}, ${fmt(pq.q.tauDep[2])}]` : '—'}；`
+    prior.G_AGI.push(REF.G_AGI - t.G_AGI); prior.tauDep.push(Math.log10(REF.tauDep / t.tauDep)); prior.depTheta.push(Math.log10(REF.depTheta / t.depTheta));
+    if (pq) { width.G_AGI.push(pq.q.G_AGI[2] - pq.q.G_AGI[0]); width.tauDep.push(Math.log10(pq.q.tauDep[2] / pq.q.tauDep[0])); width.depTheta.push(Math.log10(pq.q.depTheta[2] / pq.q.depTheta[0])); }
+    const est = (f: FpwFit | null): string => (f ? `${fmt(f.G_AGI)}/${fmt(f.tauDep)}/${fmt(f.theta, 3)}/${fmt(f.gEff0, 4)}（${f.n} 点）` : '—');
+    console.log(`  种子 ${run.seed}：真 ${fmt(t.G_AGI)}/${fmt(t.tauDep)}/${fmt(t.depTheta, 3)}/${fmt(t.gEff0, 4)}；`
+      + `面板 G_AGI ${pq ? `[${fmt(pq.q.G_AGI[0])}, ${fmt(pq.q.G_AGI[2])}]` : '—'} tauDep ${pq ? `[${fmt(pq.q.tauDep[0])}, ${fmt(pq.q.tauDep[2])}]` : '—'} θ ${pq ? `[${fmt(pq.q.depTheta[0], 3)}, ${fmt(pq.q.depTheta[2], 3)}]` : '—'}；`
       + FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} ${est(fits[v])}`).join('；'));
     perSeed.push({ seed: run.seed, truth: t, ...fits });
   }
   const judged: Record<string, unknown> = {};
-  for (const k of ['G_AGI', 'tauDep'] as const) {
+  for (const k of ['G_AGI', 'tauDep', 'depTheta'] as const) {
     const w = median(width[k]), eP = medAbs(prior[k]);
     const ratios = Object.fromEntries(FPW_ALL.map((v) => {
       const e = medAbs(err[v][k]);
@@ -1330,7 +1372,7 @@ for (let y = 1; y <= 3; y++) {
     const ok = ratios.public.ratio <= 4;
     fpwPass = fpwPass && ok;
     judged[k] = { panelWidth: w, errPriorMedian: eP, ratios, ok };
-    console.log(`  ${k}：面板宽中位 ${fmt(w, 3)}${k === 'tauDep' ? '（log10）' : ' OOM'}；先验中位（对照）|误差| ${fmt(eP, 3)}、${fmt(w / eP, 1)} 倍｜`
+    console.log(`  ${k}：面板宽中位 ${fmt(w, 3)}${k === 'G_AGI' ? ' OOM' : '（log10）'}；先验中位（对照）|误差| ${fmt(eP, 3)}、${fmt(w / eP, 1)} 倍｜`
       + FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} |误差| ${fmt(ratios[v].err, 3)}、${fmt(ratios[v].ratio, 1)} 倍${v === 'public' ? (ok ? ' ✓' : ' ✗') : ''}`).join('；'));
   }
   console.log(`  gEff0（只报告，不是面板参数）：|log10 误差| 中位 ${FPW_ALL.map((v) => `${FPW_ALL_NAMES[v]} ${fmt(medAbs(err[v].gEff0), 4)}`).join('、')}`);
@@ -1340,8 +1382,8 @@ console.log(`  盯跳变：到第 3 年末，修前（逐日真值的三位有�
   + `其中不在出读数第二天的 ${offTicksTotal} 次${offTicksTotal === 0 ? ' ✓（跳变的日子不带读数以外的信息）' : ' ✗'}。`);
 if (offTicksTotal !== 0) fpwPass = false;
 console.log(fpwPass
-  ? '通过：第 1–3 年末，游戏里的公开每瓦算力（精确视图）反推的 G_AGI、tauDep 都不比信号面板尖 4 倍以上；公开值只在出读数的第二天变。'
-  : '没通过：公开每瓦算力能把 G_AGI 或 tauDep 反推得比信号面板尖 4 倍以上，或在读数日之外变了（见上面的 ✗）。');
+  ? '通过：第 1–3 年末，游戏里的公开每瓦算力（精确视图）反推的 G_AGI、tauDep、θ 都不比信号面板尖 4 倍以上；公开值只在出读数的第二天变。'
+  : '没通过：公开每瓦算力能把 G_AGI、tauDep 或 θ 反推得比信号面板尖 4 倍以上，或在读数日之外变了（见上面的 ✗）。');
 pass = pass && fpwPass;
 
 // ---- 推进速度、用电冲击（M5 J5，W-22，进退出码）：同一套判据（见文件头）

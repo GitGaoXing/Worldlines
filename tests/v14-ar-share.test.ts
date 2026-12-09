@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as proto from '../prototype/world_v1.mjs';
 import {
-  AR_PRIOR_STREAM_ID, arThresholdRaw, G_THRESHOLD_FLOOR, LOGIT_AR_SHARE, MEDIAN, MODEL_VERSION, patchWorldParamsV14, PRIORS, sampleParams, T0,
-  T_END, vFromStoredThreshold, type WorldParams,
+  AR_PRIOR_STREAM_ID, arThresholdRaw, G_THRESHOLD_FLOOR, LOGIT_AR_SHARE, MEDIAN, MEDIAN_V14, MODEL_VERSION, patchWorldParamsV14, PRIORS, PRIORS_V14,
+  sampleParams, T0, T_END, vFromStoredThreshold, type WorldParams,
 } from '../src/data/priors';
 import { createRng, logn, restoreRng } from '../src/sim/rng';
 import { deriveStreamSeed } from '../src/sim/random';
 import { runForecast } from '../src/forecast/montecarlo';
-import { PRIORS_2019 } from '../src/data/backtest2019';
+import { priors2019For } from '../src/data/backtest2019';
 import { evaluateIndicators, judgeShare, NOT_AR_MIN_SHARE, runBacktest } from '../src/forecast/backtest';
 import { runEnsemble } from '../src/forecast/ensemble';
 import { AL4_G_RATE_WINDOW, al4ShareFromG, calibrate, logLikelihoods, predict, type Observation } from '../src/forecast/calibrate';
@@ -35,29 +35,33 @@ const logit = (x: number): number => Math.log(x / (1 - x));
 const THRESHOLD_KEYS = new Set(['G_AR', 'G_AGI', 'G_ROB', 'G_ASI']);
 
 describe('v1.4 先验与门槛', () => {
+  // v1.5：MODEL_VERSION 升到 'v1.5'（tests/v15-*.test.ts 断言）；v1.4 的 v 先验留在旧式表 PRIORS_V14，这里改查它。
+  // 表尾在 v1.5 加了 θ（depTheta，'priorDep' 子流），λ_AL 变成倒数第二项。
   it('版本号与先验表：v（0.95 / 0.58 / 1.47）、λ_AL（1.5 / 0.75 / 3.0）走 priorAR 子流，H_AR 还在表里', () => {
-    expect(MODEL_VERSION).toBe('v1.4');
-    const v = PRIORS.find((s) => s.key === 'v')!, lam = PRIORS.find((s) => s.key === 'lamAL')!;
+    expect(MODEL_VERSION).not.toBe('v1.4');
+    const v = PRIORS_V14.find((s) => s.key === 'v')!, lam = PRIORS_V14.find((s) => s.key === 'lamAL')!;
     expect(v).toMatchObject({ kind: 'lognormal', median: 0.95, p5: 0.58, p95: 1.47, stream: 'ar' });
     expect(lam).toMatchObject({ kind: 'lognormal', median: 1.5, p5: 0.75, p95: 3.0, stream: 'ar' });
-    expect(PRIORS.findIndex((s) => s.key === 'v')).toBe(PRIORS.findIndex((s) => s.key === 'H_AR') + 1);
-    expect(PRIORS[PRIORS.length - 1].key).toBe('lamAL');
-    expect(PRIORS_2019.find((s) => s.key === 'v')).toEqual(v);
+    expect(PRIORS.find((s) => s.key === 'lamAL')).toEqual(lam);
+    expect(PRIORS_V14.findIndex((s) => s.key === 'v')).toBe(PRIORS_V14.findIndex((s) => s.key === 'H_AR') + 1);
+    expect(PRIORS[PRIORS.length - 2].key).toBe('lamAL');
+    expect(priors2019For('v1.4').find((s) => s.key === 'v')).toEqual(v);
     expect(LOGIT_AR_SHARE).toBe(Math.log(0.997 / (1 - 0.997)));
   });
 
+  // v1.5：这里查 v1.4 的旧式表（PRIORS_V14：v 0.95 / 0.58 / 1.47，θ 固定 1）；v1.5 的同一断言在 tests/v15-*.test.ts。
   it.each(SEEDS)('v 是 priorAR 子流的第一个数、λ_AL 是第二个；主发生器的消耗与旧式相同（种子 %i）', (seed) => {
     const rng = createRng(seed);
     for (let i = 0; i < 20; i++) {
       const sub = createRng(deriveStreamSeed(rng.state, AR_PRIOR_STREAM_ID));
       const v = logn(sub, 0.95, 0.58, 1.47), lam = logn(sub, 1.5, 0.75, 3.0);
       const before = rng.state;
-      const p = sampleParams(rng);
+      const p = sampleParams(rng, {}, PRIORS_V14);
       expect(p.v).toBe(v);
       expect(p.lamAL).toBe(lam);
       // 同一状态下用旧式再抽一次：主发生器推进得一样多；除门槛及其派生量外，各键逐位相同
       const r2 = restoreRng(before);
-      const q = sampleParams(r2, {}, PRIORS, undefined, undefined, 'horizon');
+      const q = sampleParams(r2, {}, PRIORS_V14, undefined, undefined, 'horizon');
       expect(r2.state).toBe(rng.state);
       for (const k of Object.keys(p) as (keyof WorldParams)[]) if (!THRESHOLD_KEYS.has(k)) expect(q[k], k).toBe(p[k]);
       expect(p.G_AR).toBe(Math.max(G_THRESHOLD_FLOOR, (LOGIT_AR_SHARE - logit(p.aR0)) / p.v) * p.stall);
@@ -65,11 +69,12 @@ describe('v1.4 先验与门槛', () => {
     }
   });
 
+  // v1.5：先验表不显式给 PRIORS，按 arMode 取默认（'share' → PRIORS，'horizon' → PRIORS_V14），与原型 sampleParams 的默认 model 相同。
   it('src 与原型抽到的参数逐位相同（新式与旧式各 30 组）', () => {
     for (const mode of ['share', 'horizon'] as const) {
       const ra = P.mulberry32(5), rb = createRng(5);
       for (let i = 0; i < 30; i++) {
-        const a = P.sampleParams(ra, {}, mode), b = sampleParams(rb, {}, PRIORS, undefined, undefined, mode) as unknown as ProtoParams;
+        const a = P.sampleParams(ra, {}, mode), b = sampleParams(rb, {}, undefined, undefined, undefined, mode) as unknown as ProtoParams;
         expect(Object.keys(b)).toEqual(Object.keys(a));
         for (const k of Object.keys(a)) expect(b[k], `${mode} ${i} ${k}`).toBe(a[k]);
       }
@@ -83,7 +88,9 @@ describe('v1.4 先验与门槛', () => {
     expect(hi.G_AR).toBeLessThan(base.G_AR);
     expect(lo.G_AR).toBeGreaterThan(base.G_AR);
     expect(arThresholdRaw({ ...base, v: 1 })).toBeCloseTo(LOGIT_AR_SHARE - logit(base.aR0), 12);
-    expect(MEDIAN.v).toBe(0.95);
+    // v1.5：参考线的 v 是新先验的中位 1.2；v1.4 的参考线（旧式开关）仍是 0.95
+    expect(MEDIAN.v).toBe(1.2);
+    expect(MEDIAN_V14.v).toBe(0.95);
   });
 });
 

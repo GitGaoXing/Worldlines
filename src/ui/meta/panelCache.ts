@@ -21,8 +21,11 @@ export const PANEL_CACHE_PREFIX = 'ems.panel.';
 export const PANEL_CACHE_INDEX_KEY = 'ems.panel.index';
 /** 保留最近几局的侧缓存（设计 11.2）。 */
 export const PANEL_CACHE_KEEP_RUNS = 3;
-/** 面板算法版本：forecast/signalPanel.ts 的推断改了（不只是常数）就升这个字符串，旧缓存作废。 */
-export const PANEL_ALGO_VERSION = 'M5-LKF-v1.4';
+/**
+ * 面板算法版本：forecast/signalPanel.ts 的推断改了（不只是常数）就升这个字符串，旧缓存作废。
+ * v1.5：θ（认知四类部署的 Bass 参数）进潜变量与面板显示，封顶对数正态的先验密度（paramLogPrior）。
+ */
+export const PANEL_ALGO_VERSION = 'M5-LKF-v1.5';
 /** 每局最多记几条季度摘要（读档回滚会留下废弃时间线上的条目；超了丢最早的）。界面缓存的护栏，不是游戏性常数。 */
 export const PANEL_CACHE_QUARTERS_MAX = 2 * balance.SIGNAL_LOG_CAP;
 /** 最近几条摘要带全部隐藏参数的区间（揭晓页只用最后一条；多留几条给读档回滚之后的时间线）。 */

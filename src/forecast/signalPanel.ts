@@ -101,9 +101,14 @@ import { effectiveSampleSize, weightedQuantiles } from './stats';
 // 面板显示什么
 // ============================================================================
 
-/** 面板显示的隐藏参数（连续）。v1.4：H_AR 不再进任何计算，换成研究自动化斜率 v（AR 门槛 G_AR 由 v、a_R0、撞墙定）。 */
+/**
+ * 面板显示的隐藏参数（连续）。v1.4：H_AR 不再进任何计算，换成研究自动化斜率 v（AR 门槛 G_AR 由 v、a_R0、撞墙定）。
+ * v1.5：加认知四类部署的 Bass 参数 θ（depTheta）。面板的读数里，AI 服务收入（calibrate.labRevenueFromCogShare(aCog)）、每瓦算力
+ * （eff 的增速 ∝ 1 + aCog）、市场快照（各类的在用份额）和公开事件“认知工作过半”（COG50）都依赖认知类在用份额，θ 决定它的走法，
+ * 所以 θ 和别的先验一样占一维潜变量（LATENT_DIM 按先验表自动加一维），进显示与 check:signals 的覆盖率清单（COVERAGE_KEYS）。
+ */
 export const PANEL_PARAMS: readonly ParamKey[] = [
-  'H0', 'kappa', 'v', 'gS0', 'aR0', 'aL', 'nu', 'dAGI', 'gK0', 'psiMax', 'b0', 'gB', 'tauDep', 'gRob', 'prod0',
+  'H0', 'kappa', 'v', 'gS0', 'aR0', 'aL', 'nu', 'dAGI', 'gK0', 'psiMax', 'b0', 'gB', 'tauDep', 'depTheta', 'gRob', 'prod0',
 ];
 /**
  * 情景开关（显示起作用的概率）：stall 是撞墙倍数（不等于 1 即撞墙），winter、gov 是伯努利开关；寒冬只在研发自动化之前生效、
@@ -408,7 +413,8 @@ export function paramsFromLatent(z: ArrayLike<number>, off = 0): WorldParams {
   uLen = n; uPos = 0;
   // v1.3：从派生子流抽的先验（σ_R）也从重放发生器取，表里全部先验按表的顺序消耗 U_BUF（σ_R 和别的对数正态一样占一维潜变量）。
   // v1.4：'priorAR' 子流的 v、λ_AL 同样从重放发生器取（各占一维潜变量；λ_AL 只用于观测，面板的似然不读它）。
-  const p = sampleParams(REPLAY_RNG, {}, PRIORS, REPLAY_RNG, REPLAY_RNG);
+  // v1.5：'priorDep' 子流的 θ 同样从重放发生器取（占表尾一维潜变量；θ 封顶 1，z 大到封顶时参数不再随 z 变，z 的先验照旧是标准正态）。
+  const p = sampleParams(REPLAY_RNG, {}, PRIORS, REPLAY_RNG, REPLAY_RNG, 'share', REPLAY_RNG);
   if (uPos !== uLen) throw new Error('paramsFromLatent：随机数的消耗与先验表不一致');
   return p;
 }
@@ -1940,7 +1946,13 @@ export function paramLogPrior(p: WorldParams): number {
         break;
       }
       case 'lognormal': {
-        const sdl = Math.log(sp.p95 / sp.p5) / (2 * Z95), z = Math.log((v as number) / sp.median) / sdl;
+        const sdl = Math.log(sp.p95 / sp.p5) / (2 * Z95);
+        // v1.5：封顶的对数正态（θ）：落在上限上按上限处的概率质量记（同截断正态的写法）
+        if (sp.max !== undefined && (v as number) >= sp.max) {
+          s += Math.log(Math.max(Number.MIN_VALUE, 1 - normCdf(Math.log(sp.max / sp.median) / sdl)));
+          break;
+        }
+        const z = Math.log((v as number) / sp.median) / sdl;
         s += -0.5 * z * z - LN_SQRT_2PI - Math.log(sdl * (v as number));
         break;
       }

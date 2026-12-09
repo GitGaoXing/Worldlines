@@ -198,7 +198,7 @@ export function signpostsFor(mix: readonly number[]): SignpostAdvice[] {
     {
       id: 'revenue', quantity: 'labRevenueUSDPerYear', relevance: cog * REVENUE_RELEVANCE_FACTOR,
       title: '头部实验室的年化收入',
-      why: `认知工作实际被替代了多少没有直接统计，模型用 OpenAI 与 Anthropic 的年化收入作代理（起点约 ${(startCogShare() * 100).toFixed(1)}% 的已替代份额对应约 ${Math.round(LAB_REVENUE_START_USD / 1e8).toLocaleString('en-US')} 亿美元）。它看的是“已经在用”，比能力读数滞后，但更接近你的工作是否真被换掉。`,
+      why: `认知工作实际被替代了多少没有直接统计，模型用 OpenAI 与 Anthropic 的年化收入作代理（起点约 ${(startCogShare() * 100).toFixed(1)}% 的已替代份额对应约 ${Math.round(LAB_REVENUE_START_USD / 1e8).toLocaleString('en-US')} 亿美元）。它看的是“已经在用”，比能力读数滞后，但更接近你的工作是否真被换掉。模型里认知类的部署按扩散曲线走：在用份额还低的时候主要靠已经用上的同行带动，起步慢、越往后越快。现实里的收入近两年涨得比模型快得多；这可能说明部署比模型快，也可能是收入里有很多还没替代劳动的支出，模型现在分不清这两种情况，所以这条读数暂时只当参考。`,
     },
     {
       id: 'speedup', quantity: 'researchSpeedup', relevance: cog * SPEEDUP_RELEVANCE_FACTOR,
@@ -213,7 +213,7 @@ export function signpostsFor(mix: readonly number[]): SignpostAdvice[] {
     {
       id: 'deployment', quantity: null, relevance: slow,
       title: '部署时滞：执照、监管和责任规则',
-      why: `你的任务里约 ${pct(slow)} 是现场与关系型或持证问责型。模型里这两类的部署时滞分别是远程常规认知的 ${(CATS[2].lag / lagRemote).toFixed(1)} 倍和 ${(CATS[3].lag / lagRemote).toFixed(1)} 倍：能力到位以后还要等制度、责任和信任跟上。值得看的是执照与监管规则的变化，以及同类工作里 AI 真正上岗的案例，而不只是能力读数。`,
+      why: `你的任务里约 ${pct(slow)} 是现场与关系型或持证问责型。模型里这两类的部署时滞分别是远程常规认知的 ${(CATS[2].lag / lagRemote).toFixed(1)} 倍和 ${(CATS[3].lag / lagRemote).toFixed(1)} 倍：能力到位以后还要等制度、责任和信任跟上。认知类的部署还按扩散曲线走：在用的占能做的比例越低，追得越慢，同行里用上的多了才明显加快。值得看的是执照与监管规则的变化，以及同类工作里 AI 真正上岗的案例，而不只是能力读数。`,
     },
   ];
   items.sort((a, b) => b.relevance - a.relevance);

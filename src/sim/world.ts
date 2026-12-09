@@ -10,7 +10,7 @@
 
 import {
   ABSORB_SPEEDUP_EXTRA, ABSORB_SPEEDUP_SLOPE, AHAT_MAX, AMDAHL_AT_AR, AMDAHL_POST_AR_EXP, AR_SHARE_AT_AR, CATS,
-  CLOSURE_CAP, COG_COMPUTE_BOOST, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, E_WORLD0_W, FAB_CAP_OOM, GOV_SLOW,
+  CLOSURE_CAP, COG_COMPUTE_BOOST, DEP_THETA_LEGACY, DEPLOY_SPEEDUP_EXTRA, DEPLOY_SPEEDUP_SLOPE, DT, E_WORLD0_W, FAB_CAP_OOM, GOV_SLOW,
   GOV_TRIGGER_OOM, GWP_BASE_GROWTH, G_THRESHOLD_FLOOR, IND_PRECLOSURE_FACTOR, K1_W, K2_W, LH_GROWTH0,
   LH_GROWTH_HALFLIFE, LN10, LN2, LOGIT95, MANUAL_WORKERS, MS_COG90, MS_GWP10, MS_GWP30, MS_HALF,
   MS_P1TW_GW, MS_ROBOT1B, N_CATS, P0_GW, PSI0, P_EARTH_W, PHYS_COVER_FLOOR, RESEARCH_CES_RHO_EPS, ROBOT_LIFETIME, ROBOT_STOCK0_PER_PROD, ROB_CAP_LEAD,
@@ -93,8 +93,9 @@ export const DEFAULT_WORLD_START: WorldStart = makeWorldStart({
 export type MilestoneKey =
   | 'AR' | 'AGI' | 'ROB' | 'ASI' | 'ROUTINE50' | 'COG50' | 'COG90' | 'PHYS50' | 'GWP10' | 'GWP30'
   | 'ROBOT1B' | 'P1TW' | 'PEARTH' | 'K1' | 'K2' | 'C0' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+/** A2027（v1.5）：第一步（k = 0，起点那一步）更新后的认知类在用份额；从 2019 起跑的回测里是 2019 年初那一步的值。 */
 export type SnapshotKey =
-  | 'G2028' | 'S2028' | 'P2028' | 'A2028' | 'G2029' | 'S2029' | 'P2030' | 'A2030' | 'P2035' | 'A2035'
+  | 'A2027' | 'G2028' | 'S2028' | 'P2028' | 'A2028' | 'G2029' | 'S2029' | 'P2030' | 'A2030' | 'P2035' | 'A2035'
   | 'capShare' | 'mAR';
 /** 原型的 ms 对象：只含已发生的键（未发生即不存在，不写 undefined）。 */
 export type MilestoneRecord = { [K in MilestoneKey | SnapshotKey]?: number };
@@ -371,6 +372,7 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   let aCog = 0, wCog = 0, aPhys = 0, wPhys = 0, lnXc = 0, lnXp = 0;
   const speed = 1 + DEPLOY_SPEEDUP_EXTRA * sig(DEPLOY_SPEEDUP_SLOPE * (G - p.G_AGI));   // AGI 之后部署最多快到 3 倍
   const aHatS = s.aHat, target = d.target, aHatD = d.aHat;
+  const theta = p.depTheta === undefined ? DEP_THETA_LEGACY : p.depTheta;   // v1.5：缺省（v1.5 之前的参数）= 1 = v1.4
   for (let j = 0; j < N_CATS; j++) {
     const c = CATS[j];
     const Gj = Math.max(G_THRESHOLD_FLOOR, (c.phys ? p.G_ROB : p.G_AGI) + c.off);
@@ -379,7 +381,14 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
     if (c.phys) tgt = Math.min(tgt, Math.max(cover, PHYS_COVER_FLOOR));
     const tau = (p.tauDep * c.lag) / speed;
     const a0 = aHatS[j];
-    const next = Math.min(AHAT_MAX, a0 + ((tgt - a0) / tau) * DT);
+    // v1.5：部署候选 A。bass 为真的认知四类走 Bass 形 dâ/dt = [θ + (1 − θ)·min(1, â/c)]·(c − â)/τ；θ = 1 或体力两类走 v1.4 的原式
+    // （逐位不变）。x = â/c 在 c = 0 时取 1。运算顺序与原型 run() 相同。
+    let next: number;
+    if (theta === 1 || !c.bass) next = Math.min(AHAT_MAX, a0 + ((tgt - a0) / tau) * DT);
+    else {
+      const x = tgt > 0 ? Math.min(1, a0 / tgt) : 1;
+      next = Math.min(AHAT_MAX, a0 + ((tgt - a0) / tau) * (theta + (1 - theta) * x) * DT);
+    }
     const a = next > a0 ? next : a0;
     target[j] = tgt;
     aHatD[j] = a;
@@ -482,6 +491,9 @@ export function stepWorldInPlace(s: WorldState, p: WorldParams, exo?: WorldExo, 
   const G = d.G, lnP = d.lnP, aCog = d.aCog, aPhys = d.aPhys;
   const st = opts.start ?? DEFAULT_WORLD_START;
   const P_GW = st.p0GW * Math.exp(lnP);   // 原型在各处重复算同一个式子，值相同
+  // v1.5：第一步（k = 0）更新后的认知类在用份额（部署增速检验用；原型同一位置）。只在 k = 0 记：v1.5 之前的存档读进来时没有这个键，
+  // 不在中途补一个不是起点的值（新起跑的世界线 k = 0 时它一定还没记，与原型的 ms.A2027 === undefined 同义）。
+  if (s.k === 0 && ms.A2027 === undefined) ms.A2027 = aCog;
   if (ms.G2028 === undefined && t >= 2028) { ms.G2028 = G; ms.S2028 = d.lnS / LN10; ms.P2028 = P_GW; ms.A2028 = aCog; }
   if (ms.G2029 === undefined && t >= 2029) { ms.G2029 = G; ms.S2029 = d.lnS / LN10; }
   if (ms.P2030 === undefined && t >= 2030) { ms.P2030 = P_GW; ms.A2030 = aCog; }

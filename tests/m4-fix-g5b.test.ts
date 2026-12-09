@@ -143,11 +143,24 @@ describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => 
   //   种子 1–30 里公开那天 G_p 都没越过中位，这一支没有现成的线。
   // - 锚点低于中位、G_p 为正，下限不咬住（公开当天照常往上跳，等于只用锚点）：抽样线种子 1、3、6、7、14，参考线种子 1、3。
   // - 种子 6：v1.3.1 那时公开当天 G_p 自己往下走了一点（训练算力平滑），I5c 起改成往上走；v1.4 下照样往上走。
-  const cases = [['sampled', 1], ['sampled', 3], ['sampled', 6], ['sampled', 7], ['sampled', 8], ['sampled', 13], ['sampled', 14],
-    ['reference', 1], ['reference', 2], ['reference', 3]] as const;
-  const FLOOR_BITES = new Set(['sampled 8', 'sampled 13', 'reference 2']);
+  // 世界模型 v1.5（v 先验中位 0.95 → 1.2，公开的先验中位门槛 5.22 → 4.13；认知类部署走 Bass 形）下按种子 1–30 重查
+  // （scratchpad v15 probe_g5b.txt）：
+  // - 锚点高于中位、下限咬住：抽样线种子 8、16，参考线种子 2（只用锚点会掉到 ×0.59 / ×0.995 / ×0.93）。种子 13 的锚点 4.07 落到中位 4.13
+  //   之下，改到“不咬住”那一组。
+  // - 锚点高于中位、公开前 G_p 已越过中位（夹在 m_AR，公开当天与前一天逐位相同）：v1.4 下没有现成的线，v1.5 下抽样线种子 9（还有 22、30），
+  //   加回这一支的专门断言。
+  // - 锚点低于中位但公开那天 G_p 为负（种子 14：v1.5 下研发自动化 2027.58 就公开，G_p −0.34）：负的 G_p 配更低的门槛反而让份额更低，
+  //   下限咬住（只用锚点 ×0.72）。单列一组。
+  // - 锚点低于中位、G_p 为正，下限不咬住：抽样线种子 1、3、6、7、13，参考线种子 1、3。
+  const cases = [['sampled', 1], ['sampled', 3], ['sampled', 6], ['sampled', 7], ['sampled', 8], ['sampled', 9], ['sampled', 13], ['sampled', 14],
+    ['sampled', 16], ['reference', 1], ['reference', 2], ['reference', 3]] as const;
+  const FLOOR_BITES = new Set(['sampled 8', 'sampled 9', 'sampled 16', 'reference 2']);
+  /** 公开前 G_p 已越过中位（m_full 夹在 m_AR）：公开当天与前一天逐位相同。 */
+  const CLAMPED_BEFORE = new Set(['sampled 9']);
+  /** 锚点低于中位、G_p 为负：下限咬住。 */
+  const NEG_GP_BITES = new Set(['sampled 14']);
   for (const [line, seed] of cases) {
-    it(`${line === 'sampled' ? '抽样' : '参考'}世界线种子 ${seed}：逐日跑过公开那天，公开当天的 m_full 不低于前一天`, () => {
+    it(`${line === 'sampled' ? '抽样' : '参考'}世界线种子 ${seed}：逐日跑过公开那天，公开当天的 m_full 不低于前一天`, { timeout: 60_000 }, () => {
       const s = createInitialState(seed, { worldLine: line });
       const prev = stepThroughAnnouncement(s, 2035);
       // 公开当天：世界层不步进（lnL_h 代理不变）、快照与前沿与否没换，所以只剩公开本身和 G_p 当天的变化
@@ -162,8 +175,19 @@ describe('公开当天不掉速：m_L 不低于公开之前那套的值', () => 
       if (s.grok.G >= prev.G) expect(today).toBeGreaterThanOrEqual(prev.m);
       const a = s.grok.arAnchorG!, pub = publicResearchParams();
       if (FLOOR_BITES.has(`${line} ${seed}`)) {
-        // 调度方点名的情形（v1.4 的线）：锚点高于中位，下限咬住——公开当天取公开之前那套的值，只用锚点会更低
+        // 调度方点名的情形（v1.5 的线）：锚点高于中位，下限咬住——公开当天取公开之前那套的值，只用锚点会更低
         expect(a).toBeGreaterThan(pub.G_AR);
+        expect(today).toBe(preRuleMFull(s));
+        expect(anchorOnly(s, s.grok.G)).toBeLessThan(today);
+        if (CLAMPED_BEFORE.has(`${line} ${seed}`)) {
+          // 公开前 G_p 已越过中位、夹在 m_AR：公开当天与前一天逐位相同
+          expect(s.grok.G).toBeGreaterThan(pub.G_AR);
+          expect(today).toBe(prev.m);
+        }
+      } else if (NEG_GP_BITES.has(`${line} ${seed}`)) {
+        // 锚点低于中位、G_p 为负：下限咬住
+        expect(a).toBeLessThan(pub.G_AR);
+        expect(s.grok.G).toBeLessThan(0);
         expect(today).toBe(preRuleMFull(s));
         expect(anchorOnly(s, s.grok.G)).toBeLessThan(today);
       } else {

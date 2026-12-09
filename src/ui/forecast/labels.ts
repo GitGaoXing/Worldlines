@@ -34,7 +34,7 @@ const BASE: Record<string, MilestoneInfo> = {
   },
   COG50: {
     name: '全部认知工作过半已替代', short: '认知工作过半', group: 'work', tier: 'C', role: 'cog',
-    desc: '四类认知工作按工资加权，一半以上已实际由 AI 在做；能做和在用之间隔着部署时滞',
+    desc: '四类认知工作按工资加权，一半以上已实际由 AI 在做；能做和在用之间隔着部署时滞和扩散（起步慢、后段快）',
   },
   COG90: {
     name: '认知工作九成已替代', short: '认知工作九成', group: 'work', tier: 'C', role: 'cog',
@@ -93,7 +93,7 @@ const PARAM_SYMBOLS: Record<string, string> = {
   H0: 'H₀', kappa: 'κ', H_AR: 'H_AR', v: 'v', lamAL: 'λ_AL', stall: '撞墙', dAGI: 'Δ_AGI', dROB: 'Δ_ROB', dASI: 'Δ_ASI',
   gS0: 'g_S0', aL: 'α_L', aX: 'α_X', sigR: 'σ_R', aR0: 'a_R0', nu: 'ν', Smax: 'S_max',
   gK0: 'g_K0', gKinf: 'g_K∞', tauK: 'τ_K', psiMax: 'ψ_max', gEff0: 'g_η', effMax: 'η_max', b0: 'b₀', gB: 'γ_b',
-  tauDep: 'τ', Tind: 'T_ind', Tfloor: 'T_floor', gRob: 'γ_rob', prod0: '机器人年产量', sigma: 'σ_Y', Tsp: 'T_sp',
+  tauDep: 'τ', depTheta: 'θ', Tind: 'T_ind', Tfloor: 'T_floor', gRob: 'γ_rob', prod0: '机器人年产量', sigma: 'σ_Y', Tsp: 'T_sp',
   winter: '寒冬', winterStart: '寒冬开始', winterLen: '寒冬时长', gov: '监管', govLen: '监管时长',
 };
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as proto from '../prototype/world_v1.mjs';
 import { createRng, restoreRng } from '../src/sim/rng';
-import { AI_CAPEX_USD_PER_W, CATS, DT, E_WORLD0_W, MEDIAN, P_EARTH_W, PRIORS, PSI0, sampleParams, Y0_USD, type WorldParams } from '../src/data/priors';
+import {
+  AI_CAPEX_USD_PER_W, CATS, DT, E_WORLD0_W, MEDIAN, MEDIAN_V14, P_EARTH_W, PRIORS, PRIORS_V14, PSI0, sampleParams, Y0_USD, type WorldParams,
+} from '../src/data/priors';
 import { START } from '../src/data/start2027';
 import {
   cloneWorldState, createDerived, DEFAULT_WORLD_START, deriveWorld, initWorld, observeWorld, researchCesIndexLn, researchCesRho, researchLaborMultiplier,
@@ -88,17 +90,22 @@ describe('world line vs prototype run', () => {
   });
 
   it('reference world-line (MEDIAN) hits the published milestones', () => {
-    // v1.4：参考线 v = 0.95，G_AR = (logit 0.997 − logit 0.70)/0.95 ≈ 5.22（v1.3.1 按 H_AR 是 3.36）：AR 2033.0、AGI 2033.7、ASI 2037.5、
-    // 机器人 10 亿台 2039.5
+    // v1.5：参考线 v = 1.2，G_AR = (logit 0.997 − logit 0.70)/1.2 ≈ 4.13；θ = 0.07（认知四类部署走 Bass 形）：AR 2031.2、AGI 2031.9、
+    // ASI 2036.6、机器人 10 亿台 2038.4、COG50 2036.1
     const { ms } = runWorldLine(sampleParams(createRng(1), MEDIAN));
-    expect(ms.AR!.toFixed(1)).toBe('2033.0');
-    expect(ms.AGI!.toFixed(1)).toBe('2033.7');
-    expect(ms.ASI!.toFixed(1)).toBe('2037.5');
-    expect(ms.ROBOT1B!.toFixed(1)).toBe('2039.5');
+    expect(ms.AR!.toFixed(1)).toBe('2031.2');
+    expect(ms.AGI!.toFixed(1)).toBe('2031.9');
+    expect(ms.ASI!.toFixed(1)).toBe('2036.6');
+    expect(ms.ROBOT1B!.toFixed(1)).toBe('2038.4');
+    expect(ms.COG50!.toFixed(1)).toBe('2036.1');
+    // v1.4 旧式开关（PRIORS_V14、MEDIAN_V14：v = 0.95，θ = 1，G_AR ≈ 5.22）：AR 2033.0、AGI 2033.7、ASI 2037.5、机器人 10 亿台 2039.5
+    const v14 = runWorldLine(sampleParams(createRng(1), MEDIAN_V14, PRIORS_V14)).ms;
+    expect([v14.AR!.toFixed(1), v14.AGI!.toFixed(1), v14.ASI!.toFixed(1), v14.ROBOT1B!.toFixed(1)]).toEqual(['2033.0', '2033.7', '2037.5', '2039.5']);
     // 旧式门槛（v1.3.1）：σ_R = 0.8 的参考线 AR 2030.0、AGI 2030.4、ASI 2033.7、机器人 10 亿台 2036.6；σ_R = 1 就是 v1.2 的参考线
-    const old = runWorldLine(sampleParams(createRng(1), MEDIAN, PRIORS, undefined, undefined, 'horizon')).ms;
+    // （v1.5 起旧式参考线取 MEDIAN_V14，θ = 1；先验表不给时 'horizon' 默认用 PRIORS_V14）
+    const old = runWorldLine(sampleParams(createRng(1), MEDIAN_V14, undefined, undefined, undefined, 'horizon')).ms;
     expect([old.AR!.toFixed(1), old.AGI!.toFixed(1), old.ASI!.toFixed(1), old.ROBOT1B!.toFixed(1)]).toEqual(['2030.0', '2030.4', '2033.7', '2036.6']);
-    const v12 = runWorldLine(sampleParams(createRng(1), { ...MEDIAN, sigR: 1 }, PRIORS, undefined, undefined, 'horizon')).ms;
+    const v12 = runWorldLine(sampleParams(createRng(1), { ...MEDIAN_V14, sigR: 1 }, undefined, undefined, undefined, 'horizon')).ms;
     expect([v12.AR!.toFixed(1), v12.AGI!.toFixed(1), v12.ASI!.toFixed(1), v12.ROBOT1B!.toFixed(1)]).toEqual(['2029.9', '2030.3', '2032.8', '2036.0']);
   });
 });

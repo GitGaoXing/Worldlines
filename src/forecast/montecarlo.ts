@@ -2,7 +2,7 @@
 // 统计口径、分组、舍入与 prototype/world_v1.mjs 的命令行部分逐项相同；报告的前九个键与原型写出的 JSON 一致。
 // 纯函数：没有 I/O，没有 console，没有 Node API。
 
-import { sampleParams, T_END, type ArThresholdMode, type WorldParams } from '../data/priors';
+import { priorsFor, sampleParams, T_END, type ArThresholdMode, type PriorModel, type WorldParams } from '../data/priors';
 import { createRng, type Rng } from '../sim/rng';
 import { horizonHours, researchSpeedup, runWorldLine, type MilestoneKey, type MilestoneRecord } from '../sim/world';
 
@@ -80,10 +80,20 @@ const SIGNPOST_GROUPS: readonly [string, (r: RunRecord) => boolean][] = SIGNPOST
 );
 
 /**
- * 条件推演：固定一个假设，其余照常抽样（种子 = seed + 1）。v1.4：门槛三行换成研究自动化斜率 v 的 0.6 / 0.95 / 1.5
- * （先验的约 p10、中位、p95 附近；v 高 → AR 早）。
+ * 条件推演：固定一个假设，其余照常抽样（种子 = seed + 1）。v1.4：门槛三行换成研究自动化斜率 v（v 高 → AR 早）。
+ * v1.5：v 三行换成新先验的 0.8 / 1.2 / 2.0（约 p10、中位、p95），加一行 θ = 1（认知四类部署照 v1.4 的一阶追赶，看部署改动单独的作用）。
+ * 与原型命令行同一张清单、同一个顺序。
  */
 export const CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
+  ['v = 0.8', { v: 0.8 }],
+  ['v = 1.2', { v: 1.2 }],
+  ['v = 2.0', { v: 2.0 }],
+  ['θ = 1（部署照 v1.4）', { depTheta: 1 }],
+  ['不设撞墙情景', { stall: 1 }],
+  ['不设寒冬与监管', { winter: false, gov: false }],
+];
+/** v1.4 的条件推演（model = 'v1.4' 的旧式对照用，输出与 v1.4 逐位相同）：v 三行是 v1.4 先验的 0.6 / 0.95 / 1.5。 */
+export const V14_CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][] = [
   ['v = 0.6', { v: 0.6 }],
   ['v = 0.95', { v: 0.95 }],
   ['v = 1.5', { v: 1.5 }],
@@ -104,8 +114,20 @@ export const LEGACY_CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][]
  * v1.4：H_AR 不再进任何计算，换成 v；a_R0 现在直接进 G_AR = max(下限, (logit 0.997 − logit a_R0)/v)·stall，四个里程碑都经 G_AR
  * （COG50 经 G_AGI = G_AR + Δ_AGI 和研究提速，ASI 经 G_AR 之后的阶梯，PHYS50 经 G_ROB = G_AR + Δ_ROB），所以 a_R0 加进 COG50、ASI、
  * PHYS50 三组（AR 组本来就有）。κ、H0 不再影响门槛，只经时间跨度读数进来，仍留在清单里便于和 v1.3.1 对照。
+ * v1.5：加 ROUTINE50、COG90 两组（清单同 COG50），认知四类部署的 θ（depTheta）进 ROUTINE50、COG50、COG90 三组。θ 只经部署进来，
+ * 对 AR、ASI 只有经认知在用份额抬算力需求的间接作用，对 PHYS50 没有直接作用（体力两类不用 Bass 形），这三组不加。
  */
+const COG_SENSITIVITY: (keyof WorldParams)[] = ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'depTheta', 'gS0', 'gK0', 'aL', 'sigR', 'stall'];
 export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
+  ['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
+  ['ROUTINE50', COG_SENSITIVITY],
+  ['COG50', COG_SENSITIVITY],
+  ['COG90', COG_SENSITIVITY],
+  ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
+  ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
+];
+/** v1.4 的敏感度清单（model = 'v1.4' 的旧式对照用）。 */
+export const V14_SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
   ['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['COG50', ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
   ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
@@ -184,6 +206,10 @@ export interface ForecastDetails {
   mAR: Tri;
   /** 起点软件研究提速倍数：researchSpeedup(p, 0, 1/(1−aR0), 0)（v1.3.1 起 CES 口径；σ_R = 1 时是 (1/(1−aR0))^aL）。 */
   startSpeedup: Tri;
+  /** v1.5：2027 年内认知类在用份额的增量，百分点：100·(A2028 − A2027)（部署增速检验；原型命令行同一行）。 */
+  cogInc2027pp: Tri;
+  /** v1.5：认知四类部署的 Bass 参数 θ 的实现分位。 */
+  depTheta: Tri;
   /** ASI 之前电力封顶的时间占比 [p25, p50, p75]。 */
   capShare: Tri;
   /** 封顶占比超过一半的世界线占全部 N 的比例。 */
@@ -233,6 +259,11 @@ export interface ForecastOptions {
    * 条件推演与敏感度清单也换回 v1.3.1 的，输出与 v1.3.1 逐位相同（原型命令行 --ar-threshold horizon）。
    */
   arThreshold?: ArThresholdMode;
+  /**
+   * 先验的版本（v1.5）：默认 'v1.5'；'v1.4' = 旧式开关（v1.4 的 v 先验、θ = 1，条件推演与敏感度清单也换回 v1.4 的），输出与 v1.4 逐位相同
+   * （原型命令行 --model v1.4）。arThreshold = 'horizon' 时忽略它，一律取 'v1.4' 的先验（v1.3.1 没有 θ）。
+   */
+  model?: PriorModel;
 }
 
 interface RunRecord { p: WorldParams; ms: MilestoneRecord }
@@ -263,10 +294,12 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const nCond = opts.conditionalRuns ?? CONDITIONAL_RUNS;
   const arMode: ArThresholdMode = opts.arThreshold ?? 'share';
   const legacy = arMode === 'horizon';
-  const condCases = legacy ? LEGACY_CONDITIONAL_CASES : CONDITIONAL_CASES;
-  const sensSets = legacy ? LEGACY_SENSITIVITY_SETS : SENSITIVITY_SETS;
-  const sample = (r: Rng, over: Partial<WorldParams> = {}): WorldParams =>
-    legacy ? sampleParams(r, over, undefined, undefined, undefined, arMode) : sampleParams(r, over);
+  const model: PriorModel = legacy ? 'v1.4' : (opts.model ?? 'v1.5');
+  const v14 = !legacy && model === 'v1.4';
+  const condCases = legacy ? LEGACY_CONDITIONAL_CASES : v14 ? V14_CONDITIONAL_CASES : CONDITIONAL_CASES;
+  const sensSets = legacy ? LEGACY_SENSITIVITY_SETS : v14 ? V14_SENSITIVITY_SETS : SENSITIVITY_SETS;
+  const priors = priorsFor(model);
+  const sample = (r: Rng, over: Partial<WorldParams> = {}): WorldParams => sampleParams(r, over, priors, undefined, undefined, arMode);
   const total = N + M + condCases.length * nCond;
   let done = 0;
   const tick = (): void => {
@@ -317,6 +350,9 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const gArQ = q3(runs.map((r) => r.p.G_AR));
   const mArQ = q3(runs.filter((r) => r.ms.mAR).map((r) => r.ms.mAR!));
   const startSpeedup = q3(runs.map((r) => researchSpeedup(r.p, 0, 1 / (1 - r.p.aR0), 0)));   // v1.3.1：CES 口径，起点 lnL_h = lnC = 0
+  // v1.5：部署增速检验（原型命令行同一行）：2027 年内认知类在用份额的增量，百分点；θ 的实现分位
+  const cogInc2027pp = q3(runs.map((r) => 100 * ((r.ms.A2028 as number) - (r.ms.A2027 as number))));
+  const depThetaQ = q3(runs.map((r) => r.p.depTheta));
 
   // ---- 路标：按 AR 年份分组，看 2027、2028 年底能观测到什么
   const hz = (r: RunRecord, G: number | undefined): number => horizonHours(r.p, G as number);
@@ -417,7 +453,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
     N, seed, milestones, byYear, signposts, signpostTable, power, conditional, sensitivity,
     details: {
       milestonesRaw, byYearRaw, arToAsi, arToAsiExplosive, arToAsiNonExplosive, agiToCog50, explosiveShare,
-      r: rQ, G_AR: gArQ, mAR: mArQ, startSpeedup, capShare, capShareOverHalf, powerDelayRuns: M, delayAR, delayASI,
+      r: rQ, G_AR: gArQ, mAR: mArQ, startSpeedup, cogInc2027pp, depTheta: depThetaQ, capShare, capShareOverHalf, powerDelayRuns: M, delayAR, delayASI,
       aiPower2030, aiPower2035, signpostTableRaw, sensitivityRaw,
     },
     runs: { params: runs.map((r) => r.p), ms: runs.map((r) => r.ms), dates },

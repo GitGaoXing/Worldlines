@@ -26,8 +26,9 @@ const SWATCHES: [string, string][] = [
 
 export function GalleryPage() {
   const [sel, setSel] = useState<string | null>('AR');
-  const [vAR, setVAR] = useState(0.95);
+  const [vAR, setVAR] = useState(1.2);
   const [tau, setTau] = useState(5);
+  const [theta, setTheta] = useState(0.07);
   const [seg, setSeg] = useState<'AR' | 'COG50' | 'ASI'>('AR');
   const [tab, setTab] = useState<'a' | 'b' | 'c'>('a');
   const [sheet, setSheet] = useState(false);
@@ -122,10 +123,13 @@ export function GalleryPage() {
 
       <Card title="Slider" level={2}>
         <div class="stack">
-          <Slider label="研究自动化斜率 v" value={vAR} min={0.55} max={1.5} step={0.01}
+          <Slider label="研究自动化斜率 v" value={vAR} min={0.6} max={2.1} step={0.01}
             onInput={setVAR} format={(v) => `每量级 ${v.toFixed(2)}（logit）`} endLabels={['自动化更慢', '自动化更快']}
-            hint="先验中位 0.95，九成区间 0.58–1.47；越高，研发自动化来得越早" />
+            hint="先验中位 1.2，九成区间 0.7–2.0；越高，研发自动化来得越早" />
           <Slider label="部署时滞" value={tau} min={2} max={12} step={0.5} onInput={setTau} format={(v) => `${v} 年`} />
+          <Slider label="认知类部署的自发采用占比 θ" value={theta} min={0.01} max={0.3} step={0.01}
+            onInput={setTheta} format={formatPct} endLabels={['靠口碑扩散', '各自独立采用']}
+            hint="先验中位 7%，九成区间 2%–25%；越低，在用份额起步越慢、后段越陡" />
           <Slider label="已停用的滑杆" value={0.12} min={0} max={0.5} step={0.01} format={formatPct} disabled />
         </div>
       </Card>
