@@ -749,17 +749,21 @@ export const SIGNAL_PANEL_ESS_FRACTION = 0.4;
  * （12 条 × 6 年）分别量过，72 轮是唯一让覆盖、似然秩、区间宽窄三项一起变好的改法：第 4–6 年覆盖 +1.7 / +2.6 / +3.0 点、
  * 似然秩 −0.006 至 −0.014。代价是计算量约 1.8 倍（第 6–16 年每季度约 2–3 秒 → 4–9 秒，Worker 里算、不卡游戏，状态行写落后几季）。
  * 按“推演以准为先，多几秒也没关系”的原则取 72。
+ * 世界模型 v1.5 后用户定（2026-12-08）：72 → 144（与 SIGNAL_PANEL_TEMPER_MOVES_MAX 一起改，粒子数不变）。v1.5 下默认 72 轮时 check:signals
+ * 的“覆盖率随年份下滑”越线（末年 − 首年 −3.3 点 ± 1.1，判据差 0.1 点）；同一批世界线与读数下 144 轮全部判据通过：逐年 81.1 / 79.4 / 78.0 / 78.6%，
+ * 末年 − 首年 −2.5 ± 1.0，长程第 10–12 年 71.5% → 74.1%（θ 56% → 69%）。单条 CPU 4 年 91 → 131 秒、12 年 645 → 1,141 秒（1.4–1.8 倍）。
+ * （v1.4 上曾试过粒子与轮数各加倍、计算量 3–3.7 倍，覆盖只多约 2 点，用户定不改；这次只加轮数。）
  */
 export const SIGNAL_PANEL_MOVES_MIN = 2;
-export const SIGNAL_PANEL_MOVES_MAX = 72;
+export const SIGNAL_PANEL_MOVES_MAX = 144;
 export const SIGNAL_PANEL_MOVED_TARGET = 0.9;
 /**
  * 回火的中间步（β < 1，这组读数还没全加进来）每步最多几轮 MH，不超过 MOVES_MAX；等于 MOVES_MAX 即不另设上限。
  * 计算量几乎全在中间步：每组的最后一步（β = 1）只在有效样本量没跌破门槛时才走到，不重采样也不移动，MOVES_MAX 只在回火步数到
  * MAX_TEMPER_STEPS、被迫一步加完时才用到。M3 实测改成 4 轮，耗时降到约 40%，但合计覆盖率 76.7% → 74.7% 且逐年下滑，所以默认不限。
- * M4 包 P 之后与 MOVES_MAX 一起 36 → 72（包 J、包 P 量 72 轮时两个都设 72，见上）。
+ * M4 包 P 之后与 MOVES_MAX 一起 36 → 72（包 J、包 P 量 72 轮时两个都设 72，见上）。世界模型 v1.5 后与 MOVES_MAX 一起 72 → 144（用户定，见上）。
  */
-export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 72;
+export const SIGNAL_PANEL_TEMPER_MOVES_MAX = 144;
 /** 独立提议：以粒子云的均值和协方差为中心的正态混合，协方差放大倍数（标准差的倍数）；以 WIDE_PROB 的概率用宽的那一支。 */
 export const SIGNAL_PANEL_PROPOSAL_SCALE = 1.2;
 export const SIGNAL_PANEL_WIDE_SCALE = 2.5;
