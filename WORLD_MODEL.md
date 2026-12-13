@@ -180,11 +180,12 @@ A 是自动化带来的潜在产出倍数，以 2027 年初为 1。认知和体�
 | λ\_AL AL4+ 份额的口径映射：Anthropic 指数里 AL4+ 份额的 logit 斜率 ÷ 模型 a\_R 的 logit 斜率 | 1.5（0.75–3.0），对数正态 | 推测：AL4+（AI 主导或全自主的研发人时份额）与模型的 a\_R（已自动化的研究任务份额）口径不同，前者含采纳，涨得可能更快。只用于“前沿实验室的读数”里的 AL4+ 读数，不影响推演 | D |
 | θ 认知类部署的自发采用占比：Bass 扩散里 p/(p + q) | 0.07（0.02–0.25），对数正态，封顶 1 | Bass 参数的经验值平均 p ≈ 0.03（0.01–0.03）、q ≈ 0.38（0.3–0.5），中位比约 0.07。样本多为消费耐用品（维基百科 Bass 条目，引 Mahajan、Muller、Bass 1995；原文没读，见表下“θ 的先验”）。上沿放宽到 0.25，留给“厂商推着部署、自发采用比消费品强”的可能。旁证：起点 â/c̄ ≈ 0.3，与 RPS 在用比例同量级；使用者比例的 logit 斜率每年 0.3–0.45（RPS 劳动者、BTOS 企业），与 q 同量级。只用于认知四类 | D |
 
-**v 的先验（v1.5）。** v 是研究自动化份额对有效算力的弹性。v1.4 从 2023 年以来的份额粗估，得到中位 0.95（0.58–1.47）。v1.5 改用实验室在固定任务集上跨代重测的结果：这类序列能力受控，可以直接读斜率。依据照抄经世界模型原理 session 的研究笔记，没有再上网核实。
+**v 的先验（v1.5）。** v 是研究自动化份额对有效算力的弹性。v1.4 从 2023 年以来的份额粗估，得到中位 0.95（0.58–1.47）。v1.5 改用实验室在固定任务集上跨代重测的结果：这类序列能力受控，可以直接读斜率。依据照抄经世界模型原理 session 的研究笔记，没有再上网核实；2026-12-12 复核了 OpenAI 那一项，执行类的下端从 1.4 降到 1.1，中位 1.2 仍在中间，不改。
 
-- 执行类任务每个量级有效算力涨约 1.4–2.1 个 logit：
+- 执行类任务每个量级有效算力涨约 1.1–2.1 个 logit：
   - Anthropic CoBench v2：5 个模型，约 1.9，按 85% 上限归一 2.1（[Risk Report 2026-08](https://assets.claude.com/f61d49fa5596956a5dec75fea0e973bf6a6a8378.pdf) 图 3.4.3.A）；
-  - OpenAI Internal Research Debugging：约 1.75，评分均值，噪声大（[GPT-6.2 Astra & Sol 系统卡](https://deploymentsafety.openai.com/gpt-6-2-astra-sol)表 5）；
+  - OpenAI Internal Research Debugging：评分均值，噪声大。原记约 1.75，是用 OpenAI 自家指数的分差算的；2026-12-12 改用 Epoch ECI（12-13 版）复算，GPT-6 Astra → GPT-6.2 Astra 两点约 1.3，有 ECI 的 5 个模型做最小二乘约 1.1，同表 KernelGen 约 1.2（[GPT-6.2 Astra & Sol 系统卡](https://deploymentsafety.openai.com/gpt-6-2-astra-sol)表 5）；
+  - OpenAI GPT-6.3 Astra（[系统卡](https://deploymentsafety.openai.com/gpt-6-3-astra)，2026-12-11）：Internal Research Debugging 只从 81.85% 涨到 82.58%（logit +0.05）；同代 KernelGen 76.92% → 90.04%，NanoGPT 42.87% → 89.43%（省下的训练时间份额，不是成功率）。6.3 还不在 Epoch 表里，这一代的斜率算不出；进表后若比 GPT-6.2 Astra 高 1 分以上，Internal Research Debugging 这一代只有约 0.6 或更低，接近判断类。
   - METR 时间跨度推出的固定任务：约 1.4。
 - 判断类：Anthropic next-step judgment（冻结的 129 个会话、5 个前沿模型）约 0.47–0.56，比执行类平三到四倍（[Anthropic Institute](https://www.anthropic.com/institute/recursive-self-improvement)）。5 个点、一家实验室、LLM 评判，置信低。
 - AI Futures Project 用研发提速锚定，换算成 v 约 1.1–1.5（[Q2.5 更新](https://blog.aifutures.org/p/q25-2026-timelines-update-uplift)、[Q3.5 更新](https://blog.aifutures.org/p/q35-timelines-update-looks-like-the)；[METR 2026-11-05](https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment/)）。
@@ -204,6 +205,8 @@ v1.4 的推导脚本 `prototype/ar_slope_prior.mjs` 保留，只用于复核旧�
 - 模型假设 v 从 2019 年起不变。在这个假设下，快尾的世界线从 2019 年起跑只有约一成能撑到 2027 年还没到 AR；按这条已经发生的事折算，15% 的权重只剩约 2%。
 - 实验室在固定任务上的跨代测量不支持 v ≥ 2。
 - 领导人过去给的日期一般晚约一年兑现。
+
+2026-12-12 复核：Anthropic 宣布越过研发自动化门槛（见“前沿实验室的读数”里的“研发自动化”），研究院工作论文的作者给出更早的判断（见“和别人的判断放在一起”）。这些是说法或预期，不是测量；固定任务的跨代测量复算后，执行类斜率还略低了（见上）。三条理由都还成立，仍不加。
 
 **θ 的先验（v1.5）。** θ 是认知四类部署里自发采用的占比（第 5 节），经验值来自 Bass 扩散模型的文献（[维基百科 Bass 条目](https://en.wikipedia.org/wiki/Bass_diffusion_model)，引 Mahajan、Muller、Bass 1995，原文没读），见先验表。θ 的先验不再调小：RPS 调查的趋势对应认知在用份额每年涨约 0.4 个百分点；v1.5 下 2027 年认知在用增量的先验是 0.30 / 0.69 / 1.64 个百分点（p10 / p50 / p90），0.4 落在约 18–22% 分位，在 80% 区间之内。现有数据分不清 θ 在 0.02 和 0.25 之间取哪里。
 
@@ -244,11 +247,12 @@ v1.1 的两处先验改动来自 Anthropic、OpenAI 和 Google 在 2026 年下�
 **研发自动化**
 
 - [METR 对 Anthropic 的评估](https://metr.org/blog/2026-11-05-anthropic-ai-rd-acceleration-assessment)（2026-11）：内部能力进展的速度约为 2025 年 10 月之前的 1.9 倍，95% 区间 1.5–2.8；它估计当前的加速大部分来自 AI，也许八成。这个数量的是能力指数的斜率，不是劳动生产率。
+- [Anthropic 的 AI 研发风险更新](https://www.anthropic.com/news/risk-report-updates)（2026-12-10，PDF 原文核对过）：宣布越过 RSP v3.4 的“关键领域研发自动化”门槛。门槛的情形 (2) 是“观测到或预期”两件事都到 2 倍：整体能力进展比没有显著 AI 贡献时快一倍，以及 AI 提速（比没有 AI 时快多少）。它是在内部模型 Model 7 训完之前按“预期”宣布的。自家能力指数 AECI 的斜率是断点（约 2025-10）之前的 2.17 倍（95% 区间 1.74–2.67），从每年约 15 分到约 33 分。AI 提速没给数，只说 2 倍以上“很可能”，依据是员工投票（它自己说大概率高估）和 9 月的访谈。它还说进一步大幅加速可能在 3–12 个月内技术上可行。
 - [Anthropic](https://www.anthropic.com/institute/recursive-self-improvement)：合并的代码八成以上由 Claude 写，每个工程师合并的代码量约为 2024 年的 8 倍，员工自估的提速中位约 4 倍。
 - OpenAI：研究部门里代理的工作日数是人的 3.1 倍（[2026 年 8 月，二手报道](https://www.eweek.com/news/openai-ai-research-intern-agent-workdays/)）；约八成代码由 AI 写（[二手报道，没有打开原文](https://finance.technews.tw/2026/05/05/greg-brockman-says-80-of-openais-code-is-now-written-by-ai/)）。
 - Google：约 75% 的新代码由 AI 生成、工程师审核（[2026 年 4 月，二手报道](https://mobilesyrup.com/2026/04/24/ai-is-generating-most-of-googles-code/)）。
 
-这些数口径不一，但都说明研究任务里已自动化的比例高于 v1 假设的 0.4–0.8。v1.1 取 0.6–0.9。2026-12-06 的推演侧复核指出三处口径差：METR 的 1.9 倍量的是能力指数的斜率，不是起点的研究劳动放大倍数本身；代码份额不等于研究任务份额；“中位 4 倍”实际来自员工的自估。两头都取极端，用 METR 区间的下沿 1.5 倍配 α\_L 先验的上端 0.65，反推起点放大倍数 1.5^(1/0.65) ≈ 1.87，a\_R0 ≈ 0.46。所以 v1.2 把证据等级从 B 降到 C，区间下沿放宽到 0.5，上沿仍是 0.9，因为实验室自己披露的数仍支持高位。这样等效研究劳动放大 2–10 倍，中位 3.3 倍；起点软件进步是历史速度的 1.2–2.4 倍，中位 1.6 倍，和 METR 的 1.9 倍（1.5–2.8）相容。v1.3.1 起和 METR 读数对照的模型量改成研究提速倍数（有 AI 助力和没有的研究速度之比，见第 3 节第三式），起点 1.25–2.76 倍，中位 1.66 倍，同样相容；a\_R0 的下沿 0.5 是按柯布-道格拉斯口径反推的，没有为 v1.3.1 重算。改动不是为了过检验，是让区间如实反映证据：AR 和认知工作过半的中位不变，AGI 晚约 0.1 年。OpenAI 和 Google 没有公开全公司的研发提速倍数。
+这些数口径不一，但都说明研究任务里已自动化的比例高于 v1 假设的 0.4–0.8。v1.1 取 0.6–0.9。2026-12-06 的推演侧复核指出三处口径差：METR 的 1.9 倍量的是能力指数的斜率，不是起点的研究劳动放大倍数本身；代码份额不等于研究任务份额；“中位 4 倍”实际来自员工的自估。两头都取极端，用 METR 区间的下沿 1.5 倍配 α\_L 先验的上端 0.65，反推起点放大倍数 1.5^(1/0.65) ≈ 1.87，a\_R0 ≈ 0.46。所以 v1.2 把证据等级从 B 降到 C，区间下沿放宽到 0.5，上沿仍是 0.9，因为实验室自己披露的数仍支持高位。这样等效研究劳动放大 2–10 倍，中位 3.3 倍；起点软件进步是历史速度的 1.2–2.4 倍，中位 1.6 倍，和 METR 的 1.9 倍（1.5–2.8）相容。v1.3.1 起和 METR 读数对照的模型量改成研究提速倍数（有 AI 助力和没有的研究速度之比，见第 3 节第三式），起点 1.25–2.76 倍，中位 1.66 倍，同样相容；a\_R0 的下沿 0.5 是按柯布-道格拉斯口径反推的，没有为 v1.3.1 重算。改动不是为了过检验，是让区间如实反映证据：AR 和认知工作过半的中位不变，AGI 晚约 0.1 年。OpenAI 和 Google 没有公开全公司的研发提速倍数。2026-12-12 复核 Anthropic 的风险更新：2.17 倍和 METR 的 1.9 倍不算两次独立测量。两者用的是同一批内部数据，METR 评估时有内部权限；Anthropic 用 METR 那种只算已发布模型的口径，自己也得到 1.9 倍；换建模方法，倍数在 1.0–3.2 之间，换链接函数在 1.1–4.0 之间。所以不另算一次证据，a\_R0 的先验不变：用 1.74 倍反推，下沿约 0.57，这点差别远小于方法本身的不确定。门槛也比模型的 AR 低得多，AR 要所有研究任务都自动化。模型里研究提速（研究速度之比）≥ 2 倍的世界线，2027 年初占 29%，年中 54%，2028 年初 69%。Anthropic 说的是整体进展之比，算力也在其中，折成研究速度之比会更高（≥ 3 倍在 2027 年初占 7%、年中 24%）。所以这条预期落在模型分布偏快的一侧，但还在区间里，而且是预期，不是测量。
 
 **Anthropic 的 AI 研发自动化指数（v1.4 起接进观测更新）。** [Anthropic Institute 的指数](https://www.anthropic.com/institute/measuring-pace-of-ai-development)把研发人时按 AI 参与程度分级，AL4+ 是 AI 主导或全自主的那部分。首发版（数据截至 2026-08，2026-09 发布）里 AL4+ 占 26%；2026-02 不到 1%，半年涨到 26%，含采纳因素，不当斜率用。模型侧的读数是 logit AL4(t) = logit 0.26 + λ\_AL · s\_A · (G(t) − G(2026-08))，s\_A = (logit 0.997 − logit a\_R0)/G\_AR 是这条线 a\_R 的 logit 斜率（封底时也成立），G(2026-08) 用 2027 年初的 G 增速往回推（约 −0.42 年 × 增速）。锚点 26% 只定偏移，不进似然。误差按 logit 正态（`logitnormal`），读数要带指数版本：任务篮重做版本后，只有与锚点同一版本的读数才进似然，换版要先登记新版本的锚点。现在没有锚点之后的读数，所以没有登记任何进似然的 AL4+ 读数；格式已接进 `src/data/observations.ts`，现实同步可以直接追加。方向核对（测试里用 400 条）：假设 2027-08 读到 60%（logit 标准差 0.5），AR 的加权中位往后推、v 的加权中位往下压；读到 85% 则相反。信号面板（游戏侧）这次不接 AL4+。
 
@@ -263,7 +267,15 @@ v1.1 的两处先验改动来自 Anthropic、OpenAI 和 Google 在 2026 年下�
 
 **放慢节奏的提议**
 
-OpenAI 提议各家承诺不越过按困惑度等指标定的共同上限，直到对 AI 行为的理解和监控达到某个具体的里程碑。Anthropic 的提议是新训练出的前沿模型在若干天内不用于内部的能力研发；两家已经承诺接受嵌入实验室内部的外部评估方。上限和延迟都还只是提议。模型里对应的是“监管减速”开关，先验维持 15% 不变；其中一项变成有约束力的安排时，这个概率要上调。
+OpenAI 提议各家承诺不越过按困惑度等指标定的共同上限，直到对 AI 行为的理解和监控达到某个具体的里程碑。Anthropic 的提议是新训练出的前沿模型在若干天内不用于内部的能力研发；两家已经承诺接受嵌入实验室内部的外部评估方。上限和延迟当时都还只是提议。
+
+2026 年 11 月底到 12 月又有几件自愿的动作（2026-12-12 复核）：
+
+- Anthropic 把下一次前沿预训练从 2026-11 推到 2027-01，至少 6 周，1 月不满意还会再推；小规模研发和后训练照常，它说能补回一部分。另外试行新前沿模型训完后 14 天内不用于能力研究；Model 7 不对外部署（[AI 研发风险更新，2026-12-10](https://www.anthropic.com/news/risk-report-updates)）。
+- OpenAI 披露 9 月暂停过最强模型的训练和评估，没说多久；Altman、Brockman 提议给超级智能设随安全进展放宽的能力上限，用困惑度作共同标准，没给门槛值（[2026-11-30](https://openai.com/index/people-must-remain-in-control-of-the-future/)）。
+- 白宫的超级智能任务组给 6 家实验室定了自愿时间表：2026-12-31 前请外部安全审计，2027-01-31 前定最低标准（[TNW，二手报道](https://thenextweb.com/news/ai-safety-auditors-deadline-trump-task-force-accord)）。
+
+这些都是单方、自愿、可撤回的，还不是有约束力的安排。模型里对应的是“监管减速”开关，先验维持 15% 不变。一家实验室推迟一次训练约 0.12 年，另两家照常发布，远小于模型里的分散，起点也不改。其中一项变成有约束力的安排时（例如等待期立法），这个概率要上调。
 
 **两个口径问题**
 
@@ -338,13 +350,15 @@ v1.5 改了两处：v 的先验中位从 0.95 提到 1.2（区间 0.7–2.0）�
 | [AI Futures，2026-11](https://blog.aifutures.org/p/q35-timelines-update-looks-like-the) | 超人 AI 研究员（SAR） | 2027 年 5–8 月（三位作者） |
 | [OpenAI 的内部目标，2026-09](https://engadget.com/2251859/openai-says-it-reached-its-goal-of-creating-an-automated-research-intern/)（二手报道） | 自动化的 AI 研究员 | 2028 年 3 月 |
 | Anthropic：[Amodei，2026 年初](https://fortune.com/2026/01/27/country-of-geniuses-anthropic-dario-amodei-50-million-nobel-prize-winners/)；[Clark，2026-05](https://axios.com/2026/05/07/anthropic-jack-clark-ai-intelligence-explosion)（二手报道，都没有打开原文） | 数据中心里的“天才之国”；AI 独立训练出下一代 | 一到两年内；2028 年底前的概率六成以上 |
+| Anthropic：[AI 研发风险更新，2026-12-10](https://www.anthropic.com/news/risk-report-updates)（公司文件） | 进一步大幅加速在技术上可行 | 3–12 个月内“可能” |
+| Anthropic 研究院[工作论文，2026-12-10](https://www.anthropic.com/research/working-papers/2026-04)（作者观点，不代表公司） | 多数认知任务上远超最强人类 | 2028 年底前的可能“大于一半”；不放缓时 69% 的情形 2028 年底 AECI 超过 300 分 |
 | [Hassabis，2026-05](https://www.computerworld.com/article/4178398/deepmind-ceo-agi-could-be-here-in-three-years.html)（二手报道） | AGI | 2030 年前后，上下一年 |
 | [Metaculus 社区，2026-11](https://felloai.com/when-will-agi-happen/)（Fello AI 汇总） | 通用 AI | 2030 年 6 月，四分位 2028-02 至 2036-03 |
 | [ESPAI 2024 研究者调查](https://aiimpacts.org/wp-content/uploads/2026/09/ESPAI2024.pdf) | 机器在所有任务上都比人做得好且便宜 | 2042 |
 | [Kurzweil](https://en.wikipedia.org/wiki/The_Singularity_Is_Nearer) | 人类水平 AI / 奇点 | 2029 / 2045 |
 | [Roodman 2020](https://www.lesswrong.com/posts/L23FgmpjsTebqcSZb/how-roodman-s-gwp-model-translates-to-tai-timelines)，世界产出外推 | 增长率发散 | 2047 |
 
-默认先验的 AGI 中位（2033.3）比 Metaculus 晚约 2.8 年，比 Hassabis 的说法晚约三年；AR 中位（2032.1）比 AI Futures 的超人 AI 研究员晚四年半左右，比 OpenAI 和 Anthropic 负责人的说法晚约四到五年。实验室掌握外面看不到的内部数据，但这些说法是目标或个人判断，不是概率预测，两头都要考虑。和 AI Futures 的差别主要在 AR 门槛：AI Futures 现在一半以上的权重按实验室内部的研发提速倍数来锚定，本模型 v1.5 按研究自动化份额的斜率定门槛，斜率取实验室在固定任务集上跨代重测的结果（中位 1.2），并给现有范式撞墙留了 12% 的概率。
+默认先验的 AGI 中位（2033.3）比 Metaculus 晚约 2.8 年，比 Hassabis 的说法晚约三年；AR 中位（2032.1）比 AI Futures 的超人 AI 研究员晚四年半左右，比 OpenAI 和 Anthropic 负责人的说法晚约四到五年。实验室掌握外面看不到的内部数据，但这些说法是目标或个人判断，不是概率预测，两头都要考虑。Anthropic 研究院工作论文作者的判断更早，而模型里 2028 年底前到 AGI 约 6%，到 ASI 约 2%。差距很大，但那是作者的判断，不是测量，见“考虑过、没加的快尾”。和 AI Futures 的差别主要在 AR 门槛：AI Futures 现在一半以上的权重按实验室内部的研发提速倍数来锚定，本模型 v1.5 按研究自动化份额的斜率定门槛，斜率取实验室在固定任务集上跨代重测的结果（中位 1.2），并给现有范式撞墙留了 12% 的概率。
 
 ## 路标
 

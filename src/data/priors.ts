@@ -188,12 +188,15 @@ export const PRIORS: readonly PriorSpec[] = [
   // v1.5（用户 2026-12-08 同意改模型提案“能力偏慢、部署偏快”）：中位 0.95 → 1.2，90% 区间 0.58–1.47 → 0.7–2.0，证据等级仍是 C。抽法不变
   // （'priorAR' 子流第一个抽，同一个高斯数做分位映射；λ_AL 第二个抽，不动），v1.4 的先验留在 PRIORS_V14 作旧式开关。
   // 依据（照抄经世界模型原理 session 的研究笔记 explainer/research_notes/AR 前沿实验室与 AI Futures/ 的 frontier_labs.md 第 6 节、ai_futures.md
-  // 第 0、8 节；没有再上网核实）：
-  // - 实验室在固定任务集上跨代重测（能力受控的序列），执行类任务每个量级有效算力涨约 1.4–2.1 个 logit：
+  // 第 0、8 节；没有再上网核实。2026-12-12 复核了 OpenAI 那一项，见下，执行类下端 1.4 → 1.1，中位 1.2 不改）：
+  // - 实验室在固定任务集上跨代重测（能力受控的序列），执行类任务每个量级有效算力涨约 1.1–2.1 个 logit：
   //   · Anthropic CoBench v2（5 个模型，对 AECI 做最小二乘）≈ 1.9 logit/OOM（按 85% 上限归一 2.1）——Risk Report（2026-08）
   //     图 3.4.3.A，第 100 页，https://assets.claude.com/f61d49fa5596956a5dec75fea0e973bf6a6a8378.pdf
-  //   · OpenAI Internal Research Debugging（评分均值，不是解决份额，噪声大）≈ 1.75/OOM——GPT-6.2 Astra & Sol 系统卡表 5（2026-11-17），
-  //     https://deploymentsafety.openai.com/gpt-6-2-astra-sol
+  //   · OpenAI Internal Research Debugging（评分均值，不是解决份额，噪声大）——GPT-6.2 Astra & Sol 系统卡表 5（2026-11-17），
+  //     https://deploymentsafety.openai.com/gpt-6-2-astra-sol 。原记 ≈ 1.75/OOM 是用 OpenAI 自家指数的分差算的；2026-12-12 改用
+  //     Epoch ECI（12-13 版）复算：GPT-6 Astra → GPT-6.2 Astra 两点 ≈ 1.3，有 ECI 的 5 个模型最小二乘 ≈ 1.1，同表 KernelGen ≈ 1.2。
+  //     GPT-6.3 Astra（系统卡 https://deploymentsafety.openai.com/gpt-6-3-astra ，2026-12-11）这一项只从 81.85% 到 82.58%（logit +0.05），
+  //     还不在 Epoch 表里，这一代的斜率待定。
   //   · 由 METR 时间跨度推出的固定任务 ≈ 1.4/OOM（此前的研究笔记）。
   // - 判断类任务（唯一测“判断力”的实验室序列）：Anthropic next-step judgment（冻结的 129 个会话、5 个前沿模型，对 AECI 最小二乘）
   //   ≈ 0.47–0.56/OOM，比执行类平 3–4 倍——https://www.anthropic.com/institute/recursive-self-improvement
