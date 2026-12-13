@@ -61,6 +61,11 @@ const EPOCH_ECI = 'https://epoch.ai/eci';
 const ANTHROPIC_RR_SRC = 'https://247wallst.com/investing/2026/11/11/anthropic-says-its-revenue-run-rate-jumped-to-an-81-billion-run-rate/';
 const OPENAI_RR_SRC = 'https://www.thestar.com.my/tech/tech-news/2026/09/29/openai039s-annual-recurring-revenue-nears-70-billion-axios-reports';
 const OPENAI_RR_OWN_BASIS_SRC = 'https://www.zawya.com/en/special-coverage/openais-september-annualized-revenue-nears-50bln-less-than-previously-indicated-source-says-1586243';
+/** OpenAI 三季度投资人会（2026-09-30 年化约 500 亿，对投资者口径）；WSJ 经 TechCrunch（2026-11 底仍约 500 亿，“与两个月前基本持平”）。 */
+const OPENAI_RR_Q3_CALL_SRC = 'https://gulfnews.com/business/openai-revenue-hits-10b-but-operating-loss-widens-1.500743326';
+const OPENAI_RR_NOV_SRC = 'https://techcrunch.com/2026/12/04/openais-annualized-revenue-reportedly-hovers-at-50b/';
+/** Anthropic 在 SEC 上的 IPO 网站演示稿（FWP，2026-11-10）：810 亿 = 过去 28 天按量收费 ×13 + 月订阅 ×12（2026-10-31）。一手来源。 */
+const ANTHROPIC_FWP_SRC = 'https://www.sec.gov/Archives/edgar/data/2130357/000162828026072949/anthropicpbc-fwpipowebsi.htm';
 const COUNTERPOINT_HUMANOID = 'https://counterpointresearch.com/en/insights/global-humanoid-robot-shipments-soar-nearly-300-percent-yoy-in-h1-2026';
 const ANTHROPIC_AL_INDEX = 'https://www.anthropic.com/institute/measuring-pace-of-ai-development';
 
@@ -126,8 +131,42 @@ export const ANTHROPIC_RUN_RATE_USD = 81e9;
 export const OPENAI_RUN_RATE_USD = 70e9;
 /** OpenAI 按自己的口径对投资者说的年化收入（2026-09，“接近 500 亿”，OPENAI_RR_OWN_BASIS_SRC）。 */
 export const OPENAI_RUN_RATE_OWN_BASIS_USD = 50e9;
-/** 收入代理的起点：两家合计。WORLD_MODEL.md 写“约 1,500 亿美元”对应起点的认知工作已替代份额（priors.ts startCogShare()；v0 权重下 2.9%，v1 约 2.45%）。 */
+/** 收入代理的起点：两家合计。WORLD_MODEL.md 写“约 1,500 亿美元”对应起点的认知工作已替代份额（priors.ts startCogShare()；v0 权重下 2.9%，v1 约 2.45%）。游戏显示和信号面板用它（K₀）；推演似然另用下面同口径的锚点。 */
 export const LAB_REVENUE_START_USD = ANTHROPIC_RUN_RATE_USD + OPENAI_RUN_RATE_USD;
+
+/**
+ * 推演似然用的收入锚点（同口径、以后能续登）：OpenAI 对投资者口径（不计云伙伴代售）约 500 亿 + Anthropic run-rate 810 亿
+ * （过去 28 天按量收费 ×13 + 月订阅 ×12）= 1,310 亿美元/年。
+ * 为什么不用 LAB_REVENUE_START_USD（1,510 亿）：那里 OpenAI 一项是一次性的“对标 Anthropic 口径”的 700 亿；此后 OpenAI 报出的都是对投资者的口径
+ * （9 月底约 500 亿，11 月底仍约 500 亿），以后的读数续不上 700 亿那个口径。
+ * t = 2026.80：两家日期（OpenAI 2026-09-30，Anthropic 2026-10-31）按收入加权。每份额收入的漂移从这个日期起算。
+ * 读数必须是同一口径（OpenAI 对投资者口径 + Anthropic run-rate）；OpenAI 若再换口径，要重新登记锚点（做法同 AL4+ 的指数版本）。
+ */
+export const LAB_REVENUE_LIKELIHOOD_ANCHOR = {
+  value: OPENAI_RUN_RATE_OWN_BASIS_USD + ANTHROPIC_RUN_RATE_USD,
+  t: 2026.80,
+  asOf: '2026-09-30（OpenAI）/ 2026-10-31（Anthropic）',
+  basis: 'OpenAI 对投资者口径（不计云伙伴代售）约 500 亿 + Anthropic run-rate 810 亿（28 天按量 ×13 + 订阅 ×12）',
+  source: `${ANTHROPIC_FWP_SRC} ; ${OPENAI_RR_OWN_BASIS_SRC} ; ${OPENAI_RR_Q3_CALL_SRC} ; ${OPENAI_RR_NOV_SRC}`,
+} as const;
+
+/**
+ * 收入读数的“每份额收入漂移”（现实读数的误差设定，放这里、不放 balance.ts）：
+ * 收入代理假设 收入 = K·在用份额，而现实里 K（每单位在用份额的收入）随时间涨：K(t) = K₀·e^{μ(t − t_a)}，μ ~ N(muBar, sigMu²)，单位 1/年（自然对数）。
+ * calibrate.ts 的 logLikelihoods 对 μ 解析积分：读数的中心平移 muBar·Δt，对数方差各加 sigMu²·Δt²（Δt = 读数日期 − 锚点日期）。
+ * 只用于推演的似然。游戏世界里的收入本来就按 K₀·在用份额生成，信号面板走 observationKernel，都不读这个设定。
+ */
+export const LAB_REVENUE_DRIFT = {
+  /** μ 的中心，1/年（对数）：最近的每份额增速，低于两年均值 1.4。 */
+  muBar: 1.0,
+  /** μ 的标准差，1/年（对数）：半年窗口之间每份额增速变化的均方根 0.57，取 0.6。 */
+  sigMu: 0.6,
+  source: `${ANTHROPIC_FWP_SRC} ; https://fred.stlouisfed.org/series/RPSGENAITSALL`,
+  note: '依据（REVENUE.md 第 2.4 节）：2024-11 → 2026-08，两家合计年化收入对数增速 1.62/年，RPS 省时份额（FRED RPSGENAITSALL）0.22/年，每份额收入 1.40/年（×4.1）；'
+    + '四个半年窗口 0.79、1.37、2.00、1.51，相邻两段之差的均方根 0.57；最近一个季度（2026-07-31 → 10-31）收入每年 0.95，RPS 基本持平，已在减速。'
+    + '所以 μ̄ 取 1.0（最近的每份额增速，在 2025 年各在用代理 0.9–1.15 的范围内），σ_μ 取 0.6（95% 区间 −0.2 到 2.2，盖住观测到的全部半年值，也盖住“每份额收入不再涨”）。'
+    + '只适合锚点后一两年内的读数：常数漂移越往后越不现实（收入不可能无限超过被替代的工资），方差同步变大所以不会误推权重。依据薄（约两年、8 个季度），世界模型升版本时要用新数据重估。',
+} as const;
 /** Counterpoint：2026 年人形机器人全年出货预计超过 5 万台（上半年超过 2.2 万台）。 */
 export const HUMANOID_SHIPMENTS_2026 = 50e3;
 /**
@@ -237,8 +276,8 @@ export const ANCHORS: readonly Observation[] = [
   {
     id: 'lab-revenue-2026', quantity: 'labRevenueUSDPerYear', t: decimalYear('2026-10-31'),
     value: LAB_REVENUE_START_USD, distribution: 'lognormal', role: 'anchor',
-    label: 'OpenAI 与 Anthropic 年化收入合计（同一口径）', source: `${ANTHROPIC_RR_SRC} ; ${OPENAI_RR_SRC} ; ${OPENAI_RR_OWN_BASIS_SRC}`, asOf: '2026-10-31',
-    note: 'Anthropic 810 亿（2026-10-31）+ OpenAI 约 700 亿（2026-09），两家日期不同。700 亿是按 Anthropic 的算法折算的；OpenAI 自己的口径接近 500 亿。Google 不单列 AI 收入（Google Cloud 2026 Q3 307 亿美元，同比 +103%），没有计入。也是收入代理的标定点：起点的认知工作已替代份额（startCogShare()）对应这个数',
+    label: 'OpenAI 与 Anthropic 年化收入合计（同一口径）', source: `${ANTHROPIC_FWP_SRC} ; ${ANTHROPIC_RR_SRC} ; ${OPENAI_RR_SRC} ; ${OPENAI_RR_OWN_BASIS_SRC}`, asOf: '2026-10-31',
+    note: 'Anthropic 810 亿（2026-10-31；一手来源是 SEC 上的 IPO 网站演示稿 FWP，定义是“过去 28 天按量收费 ×13 + 月订阅 ×12”）+ OpenAI 约 700 亿（2026-09），两家日期不同。700 亿是按 Anthropic 的算法折算的一次性数；OpenAI 对投资者的口径（不计云伙伴代售）接近 500 亿，此后一直是这个口径。Google 不单列 AI 收入（Google Cloud 2026 Q3 307 亿美元，同比 +103%），没有计入。也是收入代理的标定点（游戏显示和信号面板用）：起点的认知工作已替代份额（startCogShare()）对应这个数。推演的似然另用同口径、以后能续登的锚点 LAB_REVENUE_LIKELIHOOD_ANCHOR（1,310 亿，t = 2026.80）和每份额收入漂移 LAB_REVENUE_DRIFT',
   },
   {
     id: 'humanoid-shipments-2026', quantity: 'robotShipmentsPerYear', t: decimalYear('2026-07'),

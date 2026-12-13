@@ -8,7 +8,7 @@
 //   所以单一类别的构成在 25/50/75% 上得到的就是逐周精确的日期，50% 正好等于该类的 C 里程碑；混合构成在两点之间是线性插值。
 
 import { CATS, N_CATS, WORKERS_PER_ROBOT } from '../data/priors';
-import { LAB_REVENUE_START_USD, RD_SPEEDUP_2026 } from '../data/observations';
+import { LAB_REVENUE_LIKELIHOOD_ANCHOR, LAB_REVENUE_START_USD, RD_SPEEDUP_2026 } from '../data/observations';
 import { CAT_MILESTONES, CROSS_LEVELS, type Ensemble } from './ensemble';
 import { startCogShare, type ObservationQuantity } from './calibrate';
 import { milestoneQuantiles, BAND_QS, type MilestoneSummary, type QuantileBand, type SeriesBand } from './summary';
@@ -176,7 +176,7 @@ export interface SignpostAdvice {
 
 /** 相关程度低于这个值的读数不列出（但至少列一条）。 */
 export const SIGNPOST_MIN_RELEVANCE = 0.1;
-/** 收入和研究提速相对时间跨度的权重：它们是认知侧的第二、第三读数（收入是间接代理，研究提速只看 AR 前后）。 */
+/** 收入和研究提速相对时间跨度的权重：它们是认知侧的第二、第三读数（收入是间接代理，研究提速只看 AR 前后）。收入读数进似然时带每份额收入的漂移，信息很弱，这个系数只管路标排序。 */
 const REVENUE_RELEVANCE_FACTOR = 0.8;
 const SPEEDUP_RELEVANCE_FACTOR = 0.6;
 
@@ -198,7 +198,7 @@ export function signpostsFor(mix: readonly number[]): SignpostAdvice[] {
     {
       id: 'revenue', quantity: 'labRevenueUSDPerYear', relevance: cog * REVENUE_RELEVANCE_FACTOR,
       title: '头部实验室的年化收入',
-      why: `认知工作实际被替代了多少没有直接统计，模型用 OpenAI 与 Anthropic 的年化收入作代理（起点约 ${(startCogShare() * 100).toFixed(1)}% 的已替代份额对应约 ${Math.round(LAB_REVENUE_START_USD / 1e8).toLocaleString('en-US')} 亿美元）。它看的是“已经在用”，比能力读数滞后，但更接近你的工作是否真被换掉。模型里认知类的部署按扩散曲线走：在用份额还低的时候主要靠已经用上的同行带动，起步慢、越往后越快。现实里的收入近两年涨得比模型快得多；这可能说明部署比模型快，也可能是收入里有很多还没替代劳动的支出，模型现在分不清这两种情况，所以这条读数暂时只当参考。`,
+      why: `认知工作实际被替代了多少没有直接统计，模型用 OpenAI 与 Anthropic 的年化收入作代理（起点约 ${(startCogShare() * 100).toFixed(1)}% 的已替代份额对应约 ${Math.round(LAB_REVENUE_START_USD / 1e8).toLocaleString('en-US')} 亿美元）。它看的是“已经在用”，比能力读数滞后，但更接近你的工作是否真被换掉。模型里认知类的部署按扩散曲线走：在用份额还低的时候主要靠已经用上的同行带动，起步慢、越往后越快。现实里的收入近两年涨得比在用份额的调查快得多（每份额的收入每年涨好几倍）；这可能说明部署比调查看到的快，也可能是收入里有很多还没替代劳动的支出。模型假设每份额收入会随时间涨，涨多快不确定，所以收入读数现在是很弱的读数，只有离预期很远时才会推动结论，也只用最新一条。读数要和锚点同一口径：OpenAI 自己对外报的口径（不计云伙伴代售）加 Anthropic run-rate，锚点约 ${Math.round(LAB_REVENUE_LIKELIHOOD_ANCHOR.value / 1e8).toLocaleString('en-US')} 亿美元（2026 年 10 月前后；比上面的数低，因为 OpenAI 一项用它自己对外报的口径，不用对标 Anthropic 折算的那个数）。`,
     },
     {
       id: 'speedup', quantity: 'researchSpeedup', relevance: cog * SPEEDUP_RELEVANCE_FACTOR,

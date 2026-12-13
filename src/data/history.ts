@@ -729,12 +729,14 @@ export const HISTORY = {
     definition: 'OpenAI、Anthropic 按月度流水年化（annualized run rate）估算的收入，媒体转述口径不完全统一。',
     points: [
       {
-        t: 2024.92,
+        t: 2025.0,
         value: 1e9,
-        asOf: '2024-12',
-        source: 'https://www.morningstar.com/news/marketwatch/2026040794/anthropic-appears-to-have-overtaken-openai-on-this-key-financial-metric',
+        asOf: '2025-01',
+        source: 'https://www.anthropic.com/news/anthropic-raises-series-f-at-usd183b-post-money-valuation',
         label: 'Anthropic',
-        quality: 'secondary',
+        quality: 'primary',
+        note: 'Series F 公告（2025-09-02）原话：2025 年初 run-rate 约 10 亿美元，所以记 2025-01、t = 2025.0。Reuters（2025-05-31）说 2024-12 “接近 10 亿”，两者吻合。此前引用的 MarketWatch 文章里找不到这个数。',
+        opened: true,
       },
       {
         t: 2026.74,

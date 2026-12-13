@@ -12,7 +12,8 @@
 import { LOGIT_AR_SHARE, startCogShare, T0 } from '../data/priors';
 import { START } from '../data/start2027';
 import {
-  AL4_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES,
+  AL4_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_DRIFT, LAB_REVENUE_LIKELIHOOD_ANCHOR, LAB_REVENUE_START_USD,
+  OBSERVATION_QUANTITIES,
 } from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
@@ -321,15 +322,63 @@ export interface LogLikResult {
   skipped: { id: string; reason: string }[];
 }
 
-/** 一组观测的对数似然之和。anchor 永远跳过；超出记录范围的观测跳过并说明原因。 */
+/**
+ * 收入读数的似然（推演专用；信号面板与游戏不走这里）。收入代理“收入 = K·在用份额”里的 K 在现实里随时间涨：
+ * K(t) = K₀·e^{μ(t − t_a)}，μ ~ N(μ̄, σ_μ²)（LAB_REVENUE_DRIFT），t_a 是同口径锚点的日期（LAB_REVENUE_LIKELIHOOD_ANCHOR）。
+ * 对 μ 解析积分：ln 读数 的中心 = ln(锚点) + ln(aCog(t)/aCog(T0)) + μ̄·(t − t_a)，两侧方差各加 σ_μ²·(t − t_a)²。
+ * 误差沿用现行两段式（读数高于中心用下侧 sd，否则上侧；与 kernelLogLik 同一约定）。aCog 的参照取 T0 的值（锚点在 T0 前约 2.4 个月，近似）。
+ * 两段式加漂移是近似（对 μ 数值积分核对：权重总变差 ≤ 0.0005）。
+ */
+export function labRevenueDriftLogLik(e: Ensemble, obs: Observation): Float64Array {
+  const sds = observationSds(obs);
+  if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
+  const [sLo, sHi] = sds;
+  const dt = obs.t - LAB_REVENUE_LIKELIHOOD_ANCHOR.t, shift = LAB_REVENUE_DRIFT.muBar * dt;
+  const driftVar = LAB_REVENUE_DRIFT.sigMu * LAB_REVENUE_DRIFT.sigMu * dt * dt;
+  const vLo = sLo * sLo + driftVar, vHi = sHi * sHi + driftVar;
+  const lnAnchor = Math.log(LAB_REVENUE_LIKELIHOOD_ANCHOR.value), lnR = Math.log(obs.value);
+  const aT = interpStored(e, 'aCog', obs.t), a0 = interpStored(e, 'aCog', T0);
+  const out = new Float64Array(e.n);
+  for (let i = 0; i < e.n; i++) {
+    const ratio = aT[i] / a0[i];
+    if (!(ratio > 0) || !Number.isFinite(ratio)) { out[i] = -Infinity; continue; }
+    const r = lnR - (lnAnchor + Math.log(ratio) + shift);
+    out[i] = -0.5 * r * r / (r > 0 ? vLo : vHi);
+  }
+  return out;
+}
+
+/** 收入读数没被选中时的跳过原因。 */
+const REVENUE_ONLY_LATEST_REASON = '收入读数只用最新一条（每份额收入的漂移在各条之间共用，旧读数不再独立计入）';
+
+/**
+ * 一组观测的对数似然之和。anchor 永远跳过；超出记录范围的观测跳过并说明原因。
+ * 收入读数（labRevenueUSDPerYear，非 anchor）只取 t 最新的一条进似然，走带漂移的核（labRevenueDriftLogLik）；其余记进 skipped。
+ * 同一时刻有多条时取数组里靠后的一条。
+ */
 export function logLikelihoods(e: Ensemble, observations: readonly Observation[]): LogLikResult {
   const logLik = new Float64Array(e.n);
   const used: string[] = [], skipped: { id: string; reason: string }[] = [];
+  const gridEnd = e.grid.t[e.grid.t.length - 1];
+  // 能进似然的收入读数里最新的一条（先过和别的读数一样的范围检查，这样被范围检查跳过的不会占掉“最新”的位置）。
+  let latestRevenue: Observation | null = null;
+  for (const obs of observations) {
+    if (obs.quantity !== 'labRevenueUSDPerYear' || obs.role === 'anchor') continue;
+    if ((obs.tStart ?? obs.t) < T0 || obs.t > gridEnd) continue;
+    if (latestRevenue === null || obs.t >= latestRevenue.t) latestRevenue = obs;
+  }
   for (const obs of observations) {
     if (obs.role === 'anchor') { skipped.push({ id: obs.id, reason: '起点锚：模型起点已经用过，不进入似然' }); continue; }
     const tFirst = obs.tStart ?? obs.t;
     if (tFirst < T0) { skipped.push({ id: obs.id, reason: '早于推演起点 2027-01-01' }); continue; }
-    if (obs.t > e.grid.t[e.grid.t.length - 1]) { skipped.push({ id: obs.id, reason: '晚于世界线记录的终点' }); continue; }
+    if (obs.t > gridEnd) { skipped.push({ id: obs.id, reason: '晚于世界线记录的终点' }); continue; }
+    if (obs.quantity === 'labRevenueUSDPerYear') {
+      if (obs !== latestRevenue) { skipped.push({ id: obs.id, reason: REVENUE_ONLY_LATEST_REASON }); continue; }
+      const ll = labRevenueDriftLogLik(e, obs);
+      for (let i = 0; i < e.n; i++) logLik[i] += ll[i];
+      used.push(obs.id);
+      continue;
+    }
     if (obs.quantity === 'anthropicAL4Share' && obs.version !== AL4_ANCHOR.version) {
       skipped.push({ id: obs.id, reason: `AL4+ 读数的指数版本（${obs.version ?? '未写'}）与锚点（${AL4_ANCHOR.version}）不同：要先登记新版本的锚点` });
       continue;

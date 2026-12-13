@@ -4,7 +4,7 @@ import { useState } from 'preact/hooks';
 import type { Ensemble } from '../../forecast/ensemble';
 import type { EnsembleSummary } from '../../forecast/summary';
 import { QUANTITY_LABELS, type CalibrationResult, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
-import { HYPOTHETICAL_READINGS, OBSERVATION_QUANTITIES, READINGS, decimalYear, validateReading, type ReadingInput } from '../../data/observations';
+import { HYPOTHETICAL_READINGS, LAB_REVENUE_LIKELIHOOD_ANCHOR, OBSERVATION_QUANTITIES, READINGS, decimalYear, validateReading, type ReadingInput } from '../../data/observations';
 import { T0 } from '../../data/priors';
 import { CdfChart } from '../charts/CdfChart';
 import { BandChart } from '../charts/BandChart';
@@ -289,6 +289,12 @@ function ReadingForm({ tEnd, onAdd }: { tEnd: number; onAdd: (r: StoredReading) 
           <input class="field__input num" inputMode="decimal" value={hi} onInput={(e) => setHi((e.currentTarget as HTMLInputElement).value)} />
         </label>
       </div>
+      {q === 'labRevenueUSDPerYear' && (
+        <p class="fineprint">
+          收入读数要和锚点同一口径：OpenAI 自己对外报的口径（不计云伙伴代售）加 Anthropic run-rate（过去 28 天按量收费 ×13 加月订阅 ×12），锚点约 {Math.round(LAB_REVENUE_LIKELIHOOD_ANCHOR.value / 1e8).toLocaleString('en-US')} 亿美元（2026 年 10 月前后）。
+          模型假设每份额收入随时间涨、涨多快不确定，所以收入读数是很弱的读数；多条收入读数只用日期最新的一条，其余不会进入加权。
+        </p>
+      )}
       {errors.length > 0 && (
         <ul class="form-errors" role="alert">
           {errors.map((e) => <li key={e}>{e}</li>)}
