@@ -16,7 +16,8 @@
     "backtest": "tsx tools/backtest.ts",
     "simulate": "tsx tools/simulate.ts",
     "endings": "tsx tools/endings.ts",
-    "playtime": "tsx tools/playtime.ts"
+    "playtime": "tsx tools/playtime.ts",
+    "sync:report": "tsx tools/sync-report.ts"
   },
   "dependencies": {
     "preact": "^11.3.0"

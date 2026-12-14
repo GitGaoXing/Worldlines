@@ -330,6 +330,29 @@ export interface LogLikResult {
  * 两段式加漂移是近似（对 μ 数值积分核对：权重总变差 ≤ 0.0005）。
  */
 export function labRevenueDriftLogLik(e: Ensemble, obs: Observation): Float64Array {
+  const { r, ok, vLo, vHi } = labRevenueDriftKernel(e, obs);
+  const out = new Float64Array(e.n);
+  for (let i = 0; i < e.n; i++) {
+    if (!ok[i]) { out[i] = -Infinity; continue; }
+    const ri = r[i];
+    out[i] = -0.5 * ri * ri / (ri > 0 ? vLo : vHi);
+  }
+  return out;
+}
+
+/** 收入核的中间量（labRevenueDriftLogLik 与同步报告的读数分位 forecast/sync.ts 共用，保证两处是同一条式子）。 */
+export interface RevenueDriftKernel {
+  /** 每条世界线的残差 r = ln 读数 − 中心，中心 = ln(锚点) + ln(aCog(t)/aCog(T0)) + μ̄·(t − t_a)。ok 为 0 的世界线为 NaN。 */
+  r: Float64Array;
+  /** 1 = 这条世界线的读数合法（aCog 比值是有限的正数）；0 = 不合法，似然为 0。 */
+  ok: Uint8Array;
+  /** 两侧的对数方差：r > 0（模型低于读数）用 vLo，否则 vHi；都已加上漂移的方差 σ_μ²·(t − t_a)²。 */
+  vLo: number;
+  vHi: number;
+}
+
+/** 收入核：残差与两侧方差，式子见 labRevenueDriftLogLik。没有可用的不确定度时抛错。 */
+export function labRevenueDriftKernel(e: Ensemble, obs: Observation): RevenueDriftKernel {
   const sds = observationSds(obs);
   if (!sds || !(sds[0] > 0) || !(sds[1] > 0)) throw new Error(`观测 ${obs.id} 没有可用的不确定度`);
   const [sLo, sHi] = sds;
@@ -338,14 +361,14 @@ export function labRevenueDriftLogLik(e: Ensemble, obs: Observation): Float64Arr
   const vLo = sLo * sLo + driftVar, vHi = sHi * sHi + driftVar;
   const lnAnchor = Math.log(LAB_REVENUE_LIKELIHOOD_ANCHOR.value), lnR = Math.log(obs.value);
   const aT = interpStored(e, 'aCog', obs.t), a0 = interpStored(e, 'aCog', T0);
-  const out = new Float64Array(e.n);
+  const r = new Float64Array(e.n), ok = new Uint8Array(e.n);
   for (let i = 0; i < e.n; i++) {
     const ratio = aT[i] / a0[i];
-    if (!(ratio > 0) || !Number.isFinite(ratio)) { out[i] = -Infinity; continue; }
-    const r = lnR - (lnAnchor + Math.log(ratio) + shift);
-    out[i] = -0.5 * r * r / (r > 0 ? vLo : vHi);
+    if (!(ratio > 0) || !Number.isFinite(ratio)) { r[i] = NaN; continue; }
+    r[i] = lnR - (lnAnchor + Math.log(ratio) + shift);
+    ok[i] = 1;
   }
-  return out;
+  return { r, ok, vLo, vHi };
 }
 
 /** 收入读数没被选中时的跳过原因。 */
