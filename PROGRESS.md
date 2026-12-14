@@ -1044,4 +1044,4 @@ v1.5 留下的问题：
   - 每周一早上 8 点（洛杉矶时间）运行，用 Opus，跑在用户新建的云端环境 Worldlines 上。
   - 任务指令很短：照 `CLAUDE.md`、`PLAN.md`「现实同步」和 `SYNC.md` 做；`SYNC.md` 不存在就停下，不改文件；在 `claude/sync-<YYYY-Www>` 分支上提交并开 PR；不推 main，不合并。
   - 等 `SYNC.md` 和上线前验收做完、手动试跑过一次，再打开。
-  - 账号里的连接器（Claude Docs、Notion 等）默认挂到了任务上，同步用不到。
+  - 账号里的连接器（Claude Docs、Notion 等）创建时被默认挂到了任务上。同步用不到它们，用户让去掉，已清空。
