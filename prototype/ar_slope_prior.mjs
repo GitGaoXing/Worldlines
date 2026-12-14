@@ -8,7 +8,7 @@
 // 起点的时间跨度取自 src/data/history.ts 的 timeHorizon 序列：
 //   GPT-2（2019-02）约 2 秒（二手转述 METR）；GPT-4（0314，2023-03）3.5 分钟（METR TH1.1 修订值）。
 // v1.4 的先验（中位 0.95，90% 区间 0.58–1.47，C 级）取自“GPT-4 2023 起算、a_起点 2%–10%”这一行（用户 2026-12-07 定：
-// 从 ChatGPT 之后起算）。以后现实同步重估时重跑本脚本；改先验要走设计文档，不在这里改。
+// 从 ChatGPT 之后起算）。以后现实同步重估时重跑本脚本；改先验要先改 `WORLD_MODEL.md`，不在这里改。
 // 随机流：每条世界线先调一次 sampleParams（推进主发生器，与推演同一口径），再按下表顺序各抽一个均匀数。
 import { mulberry32, sampleParams, pct } from './world_v1.mjs';
 
