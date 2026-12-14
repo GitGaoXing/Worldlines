@@ -6,7 +6,7 @@ import type { ReadingInput } from '../../data/observations';
 import type { Beliefs } from './beliefs';
 import { DEFAULT_HORIZON, HORIZONS, MIX_PRESETS } from './config';
 
-export const STORAGE_KEY = 'ems.report.v1';
+export const STORAGE_KEY = 'wl.report.v1';
 const SCHEMA = 1;
 
 /** 用户自己输入的一条读数：校验用的输入加上界面要的说明。 */
@@ -86,7 +86,7 @@ export function saveSettings(s: ReportSettings): void {
 }
 
 /** 默认先验的头条里程碑缓存（“我的信念”前后对比用），键含条数、种子、终点和模型指纹。 */
-const BASELINE_KEY = 'ems.report.baseline.v1';
+const BASELINE_KEY = 'wl.report.baseline.v1';
 
 export function loadBaseline(key: string): Record<string, number[]> | null {
   try {

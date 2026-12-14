@@ -192,7 +192,7 @@ describe('跨局存档：导出导入', () => {
   it('导出 → 导入逐项相同；会话整份替换后再导出也相同', () => {
     const m = sample();
     const str = exportMetaString(m);
-    expect(str.startsWith('EMSMETA1.')).toBe(true);
+    expect(str.startsWith('WLMETA1.')).toBe(true);
     const back = importMetaString(str);
     expect(back.ok).toBe(true);
     if (back.ok) expect(back.meta).toEqual(m);
@@ -214,8 +214,8 @@ describe('跨局存档：导出导入', () => {
     ms.replace(sample());
     const before = ms.exportString();
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-    const bad = ['', 'hello', 'EMSSAVE1.abc', 'EMSMETA1.', 'EMSMETA1.!!!!', `EMSMETA1.${b64({ x: 1 })}`, `EMSMETA1.${b64({ ...sample(), version: 99 })}`,
-      `EMSMETA1.${Buffer.from('not json').toString('base64url')}`];
+    const bad = ['', 'hello', 'EMSSAVE1.abc', 'WLMETA1.', 'WLMETA1.!!!!', `WLMETA1.${b64({ x: 1 })}`, `WLMETA1.${b64({ ...sample(), version: 99 })}`,
+      `WLMETA1.${Buffer.from('not json').toString('base64url')}`];
     for (const t of bad) expect(ms.parseImport(t).ok, t).toBe(false);
     expect(ms.exportString()).toBe(before);
   });
@@ -225,7 +225,7 @@ describe('跨局存档：导出导入', () => {
     const store = createMetaStore({ storage: st });
     store.save(sample());
     expect(store.loadChecked()).toEqual({ meta: sample(), error: null });
-    st.setItem('ems.meta', '{oops');
+    st.setItem('wl.meta', '{oops');
     const r = store.loadChecked();
     expect(r.error).not.toBeNull();
     expect(r.meta).toEqual(emptyMetaSave());

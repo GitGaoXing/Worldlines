@@ -992,3 +992,24 @@ v1.5 留下的问题：
   - Anthropic 预告的投入类指标，以及几个月内的完整风险报告（也许给 AI 提速的数）。
   - GPT-6.3 进 Epoch 表后的斜率。
   - METR 新的时间跨度。调研说 METR 时间跨度页面 9 月起不再更新，没核实。
+
+**项目改名为“世界线（Worldlines）”，准备开源（2026-12-14）**
+
+用户定：项目改名 Worldlines（中文“世界线”），重心放在通用的未来推演上，不和某个人强绑定。仓库 `git@github.com:GitGaoXing/Worldlines.git`，已设为 `origin`。
+
+- **看得见的名字。**
+  - 页面标题和顶栏改成“世界线”，浏览器标签“世界线 · Worldlines”。
+  - `index.html` 的描述、package 名 `worldlines`、`CLAUDE.md` 的标题和开头一段都改了。
+  - 设计文档“实现计划”页改了标题和给 agent 的提示（rev 213），PLAN.md 重新导出。导出器把嵌入图示的占位换成了“Diagram: …”说明，内容没变。
+  - 390×844 下看过顶栏。
+- **内部标识 ems → wl**（sonnet 子代理做，调度方复核）：
+  - localStorage 键 `ems.*` → `wl.*`，启动时迁移一次：旧键拷到新键，新键已有就不覆盖，然后删旧键；
+  - 存档格式 `ems-save` → `worldlines-save`，跨局存档导出前缀 `EMSMETA1.` → `WLMETA1.`，旧的仍能读入；
+  - 开发调试入口 `window.__ems` → `window.__wl`。
+- **验收。** typecheck 通过；`npm test` 91 个文件、1,798 个测试全过（子代理第一次整套跑有 7 个失败，重跑全过，调度方再跑一次全过）；`npm run build` 通过。浏览器 [::1] 上原有的推演报告存储已经在 `wl.report.*` 下，没有 `ems.*` 残留。
+- **上线。** 加了 `.github/workflows/deploy-pages.yml`：每次 push 到 main 都构建并发布到 GitHub Pages（用户已把 Pages 的来源设为 GitHub Actions）。地址 https://gitgaoxing.github.io/Worldlines/ 。`vite.config.ts` 本来就是相对路径（`base: './'`），路由用 `#`，放在子路径下不用改。
+- **没改的：**
+  - 起点数据、回测里关于 Musk 的公司和他本人说法的事实与来源，这些是数据；
+  - 现实概念“Elon 时间”的叫法和 START 里的键名 `elonTime*`；
+  - 本地文件夹名 `ElonMuskSimulator`，改了会断开会话和记忆的路径；
+  - 设计文档本身的标题。

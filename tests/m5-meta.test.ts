@@ -279,8 +279,18 @@ describe('E5：跨局存档 MetaSave', () => {
     meta.insight.earned = 7;
     meta.unlocks.presets.push('earlyPower');
     const str = exportMetaString(meta);
-    expect(str.startsWith('EMSMETA1.')).toBe(true);
+    expect(str.startsWith('WLMETA1.')).toBe(true);
     const r = importMetaString(str);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.meta).toEqual(meta);
+  });
+
+  it('旧前缀 EMSMETA1. 的导出字符串仍可导入', () => {
+    const meta = emptyMetaSave();
+    meta.insight.earned = 3;
+    const old = exportMetaString(meta).replace(/^WLMETA1\./, 'EMSMETA1.');
+    expect(old.startsWith('EMSMETA1.')).toBe(true);
+    const r = importMetaString(old);
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.meta).toEqual(meta);
   });
@@ -290,7 +300,7 @@ describe('E5：跨局存档 MetaSave', () => {
     expect(deserializeMetaSave(JSON.stringify({ foo: 1 })).ok).toBe(false);
     expect(deserializeMetaSave(JSON.stringify({ version: 99, runs: [], insight: {}, unlocks: {}, firstAnswers: {} })).ok).toBe(false);
     expect(importMetaString('不是前缀.xxxx').ok).toBe(false);
-    expect(importMetaString('EMSMETA1.不是合法的base64url!!').ok).toBe(false);
+    expect(importMetaString('WLMETA1.不是合法的base64url!!').ok).toBe(false);
   });
 
   it('版本比当前新的拒绝读（即使形状是对的）', () => {

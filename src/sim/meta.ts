@@ -6,7 +6,7 @@
 //            endRun 行动、旁观模式、配角计数（run.sidekick）、calibrationSummary、揭晓数据的纯选择器、参数题揭晓（replication.settleParamOutcome）。
 //   【E5 段】跨局与解锁：洞见换算、解锁目录、预案（stepPresets，tick 槽 0b，dispatcher 之后、events 之前；只发正常行动 applyAction）、
 //            仪器（instrumentNoiseFactor：信号按种噪声倍数；marketShockFactor：季度市场快照冲击的标准差倍数）、loadout 的校验。
-//            跨局存档 ems.meta 的浏览器适配在 src/save/metaStore.ts（E5），模拟只读 run，从不读 ems.meta。
+//            跨局存档 wl.meta 的浏览器适配在 src/save/metaStore.ts（E5），模拟只读 run，从不读 wl.meta。
 //
 // 【所有权】切片 state.run：只有本文件改写。id、index、loadout 开局时由 createInitialState 写入（initRun），之后不变；
 //   ending 一旦非 null 不再改（I-14）。
@@ -928,7 +928,9 @@ export function serializeMetaSave(meta: MetaSave): string {
   return JSON.stringify(meta);
 }
 
-const META_EXPORT_PREFIX = 'EMSMETA1.';
+const META_EXPORT_PREFIX = 'WLMETA1.';
+/** 旧名（Elon Musk Simulator）时期导出的前缀；只接受导入，不再导出。 */
+const LEGACY_META_EXPORT_PREFIX = 'EMSMETA1.';
 
 function toBase64Url(bytes: Uint8Array): string {
   let bin = '';
@@ -944,18 +946,20 @@ function fromBase64Url(str: string): Uint8Array {
   return out;
 }
 
-/** 导出字符串：'EMSMETA1.' + base64url(JSON)（设计 13.4）。 */
+/** 导出字符串：'WLMETA1.' + base64url(JSON)（设计 13.4）。 */
 export function exportMetaString(meta: MetaSave): string {
   return META_EXPORT_PREFIX + toBase64Url(new TextEncoder().encode(serializeMetaSave(meta)));
 }
 
-/** 导入校验：前缀、base64url 解码、JSON、版本都要对，坏数据返回 { ok: false }（界面二次确认后才整体替换 ems.meta）。 */
+/** 导入校验：前缀、base64url 解码、JSON、版本都要对，坏数据返回 { ok: false }（界面二次确认后才整体替换 wl.meta）。 */
 export function importMetaString(str: string): MetaLoadResult {
   const trimmed = str.trim();
-  if (!trimmed.startsWith(META_EXPORT_PREFIX)) return { ok: false, error: '不是本游戏的跨局存档字符串' };
+  const prefix = trimmed.startsWith(META_EXPORT_PREFIX) ? META_EXPORT_PREFIX
+    : trimmed.startsWith(LEGACY_META_EXPORT_PREFIX) ? LEGACY_META_EXPORT_PREFIX : null;
+  if (prefix === null) return { ok: false, error: '不是本游戏的跨局存档字符串' };
   let text: string;
   try {
-    text = new TextDecoder().decode(fromBase64Url(trimmed.slice(META_EXPORT_PREFIX.length)));
+    text = new TextDecoder().decode(fromBase64Url(trimmed.slice(prefix.length)));
   } catch {
     return { ok: false, error: '跨局存档字符串无法解码' };
   }

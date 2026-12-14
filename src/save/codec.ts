@@ -32,7 +32,9 @@ import { reconstructPublicWeeks } from '../sim/selectors';
 import { frontierFlopsPerWattFromEff } from '../forecast/calibrate';
 import type { RngStreams } from '../sim/random';
 
-export const SAVE_FORMAT = 'ems-save';
+export const SAVE_FORMAT = 'worldlines-save';
+/** 旧名（Elon Musk Simulator）时期写出的存档格式串；只接受读取，不再写出。 */
+const LEGACY_SAVE_FORMAT = 'ems-save';
 
 export interface SaveEnvelope {
   format: typeof SAVE_FORMAT;
@@ -498,7 +500,7 @@ export function deserializeState(
   } catch {
     return { ok: false, error: '存档不是有效的 JSON' };
   }
-  if (!env || env.format !== SAVE_FORMAT || typeof env.schema !== 'number' || typeof env.state !== 'object' || env.state === null) {
+  if (!env || (env.format !== SAVE_FORMAT && (env.format as string) !== LEGACY_SAVE_FORMAT) || typeof env.schema !== 'number' || typeof env.state !== 'object' || env.state === null) {
     return { ok: false, error: '不是本游戏的存档' };
   }
   if (env.schema > target) return { ok: false, error: `存档来自更新的版本（第 ${env.schema} 版），请更新游戏` };

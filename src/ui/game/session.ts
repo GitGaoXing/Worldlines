@@ -222,11 +222,11 @@ export function randomSeed(): number {
 }
 
 // ---------------------------------------------------------------------------
-// 调试入口：开发模式下挂到 window.__ems（生产构建里这段被整体去掉）
+// 调试入口：开发模式下挂到 window.__wl（生产构建里这段被整体去掉）
 // ---------------------------------------------------------------------------
 
 if (import.meta.env.DEV && typeof window !== 'undefined') {
-  (window as unknown as { __ems: unknown }).__ems = {
+  (window as unknown as { __wl: unknown }).__wl = {
     store: gameStore,
     saves,
     selectors,

@@ -1,5 +1,5 @@
-// metaStore.ts — 跨局存档 ems.meta 的浏览器适配层（M5，E5；设计 13.4）。唯一碰 localStorage 键 ems.meta 的地方；
-// 与 storage.ts 的 ems.save.* 分开（清存档不清它）。序列化、迁移、导出/导入字符串、洞见与解锁的业务逻辑都是
+// metaStore.ts — 跨局存档 wl.meta 的浏览器适配层（M5，E5；设计 13.4）。唯一碰 localStorage 键 wl.meta 的地方；
+// 与 storage.ts 的 wl.save.* 分开（清存档不清它）。序列化、迁移、导出/导入字符串、洞见与解锁的业务逻辑都是
 // src/sim/meta.ts 的纯函数，这里只做“读、写、替换”。
 //
 // 用法（界面，H5）：
@@ -7,14 +7,14 @@
 //   const cur = meta.load();                 // MetaSave（第一次用返回 emptyMetaSave()）
 //   meta.save({ ...cur, insight: { earned: cur.insight.earned + 5, spent: cur.insight.spent } });
 //   meta.recordRun(summary);                 // 追加一条 RunSummary，并把它的洞见计入 insight.earned
-//   meta.exportCurrent() / meta.importString(str)（导入前界面要二次确认，导入成功后整体替换 ems.meta）
+//   meta.exportCurrent() / meta.importString(str)（导入前界面要二次确认，导入成功后整体替换 wl.meta）
 
 import {
   deserializeMetaSave, emptyMetaSave, exportMetaString, importMetaString, type MetaLoadResult, type MetaSave, type RunSummary,
 } from '../sim/meta';
 import type { KeyValueStorage } from './storage';
 
-const KEY_META = 'ems.meta';
+const KEY_META = 'wl.meta';
 
 export interface MetaStore {
   /** 读跨局存档；没有存过或坏了就返回一份新的（emptyMetaSave()），不抛错。 */

@@ -32,10 +32,10 @@ export function createBrowserPool(): PoolInfo {
   return { pool: new ForecastPool({ simWorkers: debugWorkerCount() ?? defaultWorkerCount(hc ?? undefined), create: createModuleWorker }), hardwareConcurrency: hc, realWorkers: true };
 }
 
-/** 测性能用：localStorage 里的 ems.debug.workers 指定推进 Worker 个数（1–16），没有就按核数自动选。 */
+/** 测性能用：localStorage 里的 wl.debug.workers 指定推进 Worker 个数（1–16），没有就按核数自动选。 */
 function debugWorkerCount(): number | null {
   try {
-    const v = Number(localStorage.getItem('ems.debug.workers'));
+    const v = Number(localStorage.getItem('wl.debug.workers'));
     return Number.isInteger(v) && v >= 1 && v <= 16 ? v : null;
   } catch {
     return null;

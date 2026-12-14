@@ -1,4 +1,4 @@
-// panelCache.ts — 信号面板的侧缓存 ems.panel.<局>（M5 设计 11.2 方案 c，拍板 Q-6）。
+// panelCache.ts — 信号面板的侧缓存 wl.panel.<局>（M5 设计 11.2 方案 c，拍板 Q-6）。
 //
 // 【为什么在侧缓存】面板在界面层的 Worker 里算，不在 step 里；把它写进 GameState 会让在线局与离线、重放的 JSON 不再相等。
 //   侧缓存只是缓存：面板对同一组输入是确定的，丢了可以按同一个面板版本补算；揭晓页缺的点只补“答题那几个时点”。
@@ -7,7 +7,7 @@
 //   最近 PANEL_CACHE_PARAM_ROWS 条另带全部隐藏参数的区间（揭晓页参数表用最后一条）。年终题开题时面板答题者的概率与数据截止日
 //   记在 answers[题 id]；揭晓页算出的先验答题者概率记在 prior[题 id]（下次打开揭晓页不用再推演）。
 // 【版本】键里带 MODEL_VERSION、面板算法版本与先验表、面板常数的指纹（panelCacheVersion）；不匹配就整份作废。
-// 【保留】最近 PANEL_CACHE_KEEP_RUNS 局（索引键 ems.panel.index，按最近写入排序）。
+// 【保留】最近 PANEL_CACHE_KEEP_RUNS 局（索引键 wl.panel.index，按最近写入排序）。
 // 不碰 GameState；墙钟不用（写入顺序靠索引）。localStorage 写不进去（满了、隐私模式）时静默放弃：缓存丢了只是揭晓时要补算。
 
 import type { ParamInterval, SignalPanelResult } from '../../forecast/signalPanel';
@@ -17,8 +17,8 @@ import type { PanelMilestoneBand, PanelParamInterval } from '../../sim/meta';
 import type { KeyValueStorage } from '../../save/storage';
 import { PANEL_TRACKED_MILESTONES } from './panelFreeze';
 
-export const PANEL_CACHE_PREFIX = 'ems.panel.';
-export const PANEL_CACHE_INDEX_KEY = 'ems.panel.index';
+export const PANEL_CACHE_PREFIX = 'wl.panel.';
+export const PANEL_CACHE_INDEX_KEY = 'wl.panel.index';
 /** 保留最近几局的侧缓存（设计 11.2）。 */
 export const PANEL_CACHE_KEEP_RUNS = 3;
 /**

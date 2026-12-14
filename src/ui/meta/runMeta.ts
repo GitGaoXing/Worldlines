@@ -61,7 +61,7 @@ export function makeRunId(nowMs: number, rand32: number): string {
 }
 
 /**
- * 局的键（跨局存档的 firstAnswers、侧缓存 ems.panel.<键> 用）：run.id；没有 id 的局（M5 之前的存档、测试与工具开的局）
+ * 局的键（跨局存档的 firstAnswers、侧缓存 wl.panel.<键> 用）：run.id；没有 id 的局（M5 之前的存档、测试与工具开的局）
  * 用种子与局序号拼一个，同一份存档读几次都是同一个键。
  */
 export function runKeyOf(s: Pick<GameState, 'seed' | 'run'>): string {

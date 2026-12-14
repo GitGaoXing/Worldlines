@@ -148,7 +148,7 @@ describe('浏览器存档适配层（内存 storage）', () => {
     const state: GameState = createInitialState(7);
     const saves = createSaveManager({ getState: () => state, storage, now: () => 1 });
     expect(saves.saveNow()).toEqual({ ok: true });
-    const before = storage.getItem('ems.save.current');
+    const before = storage.getItem('wl.save.current');
     state.markets.shock[3] = NaN;
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const r = saves.saveNow();
@@ -156,6 +156,18 @@ describe('浏览器存档适配层（内存 storage）', () => {
     if (!r.ok) { expect(r.error).toContain('无效的数'); expect(r.error).toContain('markets.shock[3]'); }
     expect(err).toHaveBeenCalled();
     err.mockRestore();
-    expect(storage.getItem('ems.save.current')).toBe(before);
+    expect(storage.getItem('wl.save.current')).toBe(before);
+  });
+
+  it('新写出的存档用 worldlines-save 格式并可往返；旧 ems-save 格式仍可读', () => {
+    const s = createInitialState(11);
+    const text = serializeState(s);
+    expect(JSON.parse(text).format).toBe('worldlines-save');
+    expect(SAVE_FORMAT).toBe('worldlines-save');
+    const r = deserializeState(text);
+    expect(r.ok).toBe(true);
+    const old = JSON.stringify({ ...JSON.parse(text), format: 'ems-save' });
+    expect(deserializeState(old).ok).toBe(true);
+    expect(importString(exportString(s)).ok).toBe(true);
   });
 });

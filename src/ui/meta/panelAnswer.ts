@@ -10,7 +10,7 @@
 // 条件“出题那天还没发生”与年终题的出题规则一致（只问还没发生的里程碑）：研发自动化、AGI、认知工作过半已由公开事件约束，
 // 其余里程碑面板没有约束，粒子上已经提前发生的不计入分母。分母为 0（所有粒子都认为早就发生了）时给 null（不评这道题的面板分）。
 //
-// 这是界面层的参照答题者，不进 GameState、不进存档；结果写进侧缓存 ems.panel.<runId>.answers（panelCache.ts）。
+// 这是界面层的参照答题者，不进 GameState、不进存档；结果写进侧缓存 wl.panel.<runId>.answers（panelCache.ts）。
 
 import { signalPosteriorSamples, type PublicWorldEvent } from '../../forecast/signalPanel';
 import type { WorldParams } from '../../data/priors';

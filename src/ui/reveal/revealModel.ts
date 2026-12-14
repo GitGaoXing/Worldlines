@@ -1,4 +1,4 @@
-// revealModel.ts — 揭晓页的数据（M5 设计第 11、12 节）：把 sim/meta 的揭晓选择器、侧缓存（ems.panel.<局>）、跨局存档的第一次作答、
+// revealModel.ts — 揭晓页的数据（M5 设计第 11、12 节）：把 sim/meta 的揭晓选择器、侧缓存（wl.panel.<局>）、跨局存档的第一次作答、
 // 先验答题者与面板答题者的概率拼成一份展示用的模型。纯函数：不碰 localStorage、不开 Worker（那些在 RevealPage.tsx）。
 //
 // 隐藏量只经 sim/meta 的揭晓选择器读（它们先查 revealAllowed）。侧缓存只认与这一局最终输入时间线指纹相同的条目

@@ -189,7 +189,7 @@ export function MetaTransfer() {
         <textarea class="field__input save-text" readOnly rows={3} value={exported} aria-label="跨局存档字符串"
           onFocus={(e) => (e.currentTarget as HTMLTextAreaElement).select()} />
       )}
-      <textarea class="field__input save-text" rows={3} value={text} placeholder="在这里粘贴跨局存档字符串（EMSMETA1. 开头）" aria-label="要导入的跨局存档字符串"
+      <textarea class="field__input save-text" rows={3} value={text} placeholder="在这里粘贴跨局存档字符串（WLMETA1. 开头）" aria-label="要导入的跨局存档字符串"
         onInput={(e) => { setText((e.currentTarget as HTMLTextAreaElement).value); setParsed(null); setMsg(null); }} />
       {!parsed ? (
         <button type="button" class="btn btn--secondary btn--sm" onClick={check}>读取并校验</button>

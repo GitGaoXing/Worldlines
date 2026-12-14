@@ -1,5 +1,5 @@
 // RevealPage.tsx — 揭晓页的容器（这一局 run.over 之后 GameShell 挂它）：
-// - 读侧缓存 ems.panel.<局>、跨局存档（第一次作答、洞见）；数据由 revealModel.buildRevealModel 拼好交给 RevealView。
+// - 读侧缓存 wl.panel.<局>、跨局存档（第一次作答、洞见）；数据由 revealModel.buildRevealModel 拼好交给 RevealView。
 // - 先验答题者：年终里程碑题的先验概率在推演 Worker 池里算（priorAnswerer.ts，固定条数与种子），算完写进侧缓存（下次打开不用再推演）。
 // - 面板答题者：侧缓存里缺的、玩家答过的年终题，按出题那天的面板输入逐题在信号面板 Worker 里补算（按出题日先后，增量缓存接得上），标“揭晓时补算”。
 // - 两个参照都算完（或出错）后把这一局写进跨局存档（洞见每局只在第一次揭晓时发）；玩家等不及点“开始下一局”时按已有的参照写。

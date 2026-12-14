@@ -20,9 +20,9 @@ export const AUTOSAVE_MS = 10_000;
 /** 最多保留几个年度检查点（localStorage 只有约 5 MB；多出来的删最旧的）。 */
 export const CHECKPOINT_KEEP = 12;
 
-const KEY_CURRENT = 'ems.save.current';
-const KEY_SAVED_AT = 'ems.save.savedAt';
-const KEY_CHECKPOINT_PREFIX = 'ems.save.checkpoint.';
+const KEY_CURRENT = 'wl.save.current';
+const KEY_SAVED_AT = 'wl.save.savedAt';
+const KEY_CHECKPOINT_PREFIX = 'wl.save.checkpoint.';
 
 /** localStorage 的最小接口（测试时可以传一个内存实现）。 */
 export interface KeyValueStorage {

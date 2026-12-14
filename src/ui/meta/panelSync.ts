@@ -1,6 +1,6 @@
 // panelSync.ts — 让信号面板在后台跟上这一局，并把结果写进侧缓存（M5 设计 11.2 方案 c）：
 // - 季度读数或公开事件变了就把面板输入交给 signalClient（不必等玩家打开信号面板）；客户端按输入指纹去重、停更后不再算。
-// - 每收到一份面板结果（含分段的部分结果）写一条紧凑摘要进 ems.panel.<局>（panelCache.writeResult）。
+// - 每收到一份面板结果（含分段的部分结果）写一条紧凑摘要进 wl.panel.<局>（panelCache.writeResult）。
 // - 年终里程碑题开题时（待决决策是这道题）向 Worker 要面板答题者的概率，连同数据截止日写进 answers[题 id]。
 // 只在界面层：读 GameState 的公开部分（selectors.signalPanelInput），不写 GameState，墙钟与随机数都不碰。
 

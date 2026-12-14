@@ -1,5 +1,5 @@
-// metaSession.ts — 浏览器里的跨局存档会话：内存里一份 MetaSave，改了就经 save/metaStore 写回 ems.meta，并通知订阅者。
-// 跨局存档只在界面层：模拟只读开局时组装进 run 的 loadout，从不读 ems.meta（设计 13.4）。
+// metaSession.ts — 浏览器里的跨局存档会话：内存里一份 MetaSave，改了就经 save/metaStore 写回 wl.meta，并通知订阅者。
+// 跨局存档只在界面层：模拟只读开局时组装进 run 的 loadout，从不读 wl.meta（设计 13.4）。
 // localStorage 用不了（隐私模式、Node 测试）时只放内存，写盘的错误记下来给界面提示。
 
 import { useEffect, useReducer } from 'preact/hooks';
