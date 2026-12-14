@@ -22,7 +22,8 @@ import {
 import { HORIZONS, MODEL_LABEL, REPORT_RUNS } from './config';
 import { SHIFT_KEYS, useForecast } from './useForecast';
 import { CATS, T0, T_END } from '../../data/priors';
-import { formatCount, formatPct, formatYearCompact, formatYearMonth } from '../format';
+import { formatCount, formatIsoDate, formatPct, formatYearCompact, formatYearMonth } from '../format';
+import { REALITY_SYNCED_THROUGH } from '../../data/observations';
 import type { Tier } from '../charts/types';
 
 export const LIMITS: string[] = [
@@ -86,7 +87,12 @@ export function ReportPage() {
   return (
     <article class="page report">
       <header class="report__header">
-        <p class="eyebrow">推演报告</p>
+        <div class="report__eyebrow-row">
+          <p class="eyebrow">推演报告</p>
+          <span class="report__synced" title="每周对照现实一次：这天之前公开的现实读数已经查过">
+            <Chip tone="accent"><span class="num">现实同步到 {formatIsoDate(REALITY_SYNCED_THROUGH)}</span></Chip>
+          </span>
+        </div>
         <h1 class="page-title">智能起飞的时间表，<wbr />按世界线数一数</h1>
         <p class="lead">
           这是 {nText} 条世界线的情景分布，不是预测。每条世界线从先验里抽一组参数，用同一套方程从 2027 年推下去；

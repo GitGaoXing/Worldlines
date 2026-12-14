@@ -188,6 +188,13 @@ export function yearMonth(t: number): { year: number; month: number } {
   return { year, month };
 }
 
+/** 日历日期串 “2026-12-12” → “2026 年 12 月 12 日”；不是这个格式就原样返回。只拆字符串，不经 Date，免得时区挪一天。 */
+export function formatIsoDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  return `${m[1]} 年 ${Number(m[2])} 月 ${Number(m[3])} 日`;
+}
+
 /** 小数年 → “2032 年 4 月”。 */
 export function formatYearMonth(t: number): string {
   if (!Number.isFinite(t)) return '—';
