@@ -2,7 +2,7 @@
 // observationKernel（信号面板走的那条）对收入的结果不变。
 import { describe, expect, it } from 'vitest';
 import {
-  labRevenueFromCogShare, logLikelihoods, observationKernel, observationLogLik, kernelLogLik, predict, observationSds,
+  labRevenueFromCogShare, logLikelihoods, NO_RELEASE_LAG, observationKernel, observationLogLik, kernelLogLik, predict, observationSds,
   type Observation,
 } from '../src/forecast/calibrate';
 import { sampleEnsemble, simulateEnsemble } from '../src/forecast/ensemble';
@@ -36,7 +36,7 @@ describe('收入读数：每份额收入漂移的似然', () => {
       { id: 'h', quantity: 'horizonHours', t: 2028, value: 200, distribution: 'lognormal', role: 'reading', label: '', source: '', asOf: '', logSd: 0.4 },
       { id: 's', quantity: 'cogShareInUse', t: 2028.5, value: 0.04, distribution: 'normal', role: 'hypothetical', label: '', source: '', asOf: '', ci95: [0.03, 0.06] },
     ];
-    const r = logLikelihoods(ens, [...ANCHORS, ...others]);
+    const r = logLikelihoods(ens, [...ANCHORS, ...others], NO_RELEASE_LAG);   // 对照用世界线状态（时间跨度不加发布滞后）
     const want = new Float64Array(ens.n);
     for (const o of others) { const ll = observationLogLik(predict(ens, o), o); for (let i = 0; i < ens.n; i++) want[i] += ll[i]; }
     for (let i = 0; i < ens.n; i++) expect(r.logLik[i]).toBe(want[i]);

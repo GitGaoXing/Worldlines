@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calibrate, conditionWeights, ESS_WARN_MIN, indicesToWeights, LAB_REVENUE_PER_COG_SHARE, logLikelihoods, observationSds,
+  calibrate, conditionWeights, ESS_WARN_MIN, indicesToWeights, LAB_REVENUE_PER_COG_SHARE, logLikelihoods, NO_RELEASE_LAG, observationSds,
   predict, startCogShare, systematicResample, weightsFromLogLik, Z975, type Observation,
 } from '../src/forecast/calibrate';
 import { runEnsemble, simulateEnsemble, sampleEnsemble } from '../src/forecast/ensemble';
@@ -89,7 +89,8 @@ describe('likelihood weights', () => {
       predict(ens, { ...base, ...o, id: 'p', value: 1 } as Observation)[TRUE];
     const o1: Observation = { ...base, id: 'h29', quantity: 'horizonHours', t: 2029, value: probe({ quantity: 'horizonHours', t: 2029 }), logSd: 0.1 };
     const o2: Observation = { ...base, id: 'p29', quantity: 'aiPowerGW', t: 2029, value: probe({ quantity: 'aiPowerGW', t: 2029 }), logSd: 0.1 };
-    const res = calibrate(ens, [o1, o2]);
+    // 合成读数取世界线状态（predict 不加发布滞后），所以用 v1.5 的观测模型对照
+    const res = calibrate(ens, [o1, o2], null, NO_RELEASE_LAG);
     expect(res.used).toEqual(['h29', 'p29']);
     let sum = 0;
     for (const x of res.weights) sum += x;

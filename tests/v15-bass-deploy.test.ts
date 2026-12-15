@@ -46,7 +46,8 @@ const withoutA2027 = (ms: Record<string, number | undefined>): Record<string, nu
 
 describe('v1.5 先验表与版本', () => {
   it('版本号；v（1.2 / 0.7 / 2.0，C 级）走 priorAR 子流；θ（0.07 / 0.02 / 0.25，封顶 1，D 级）走 priorDep 子流、在表尾', () => {
-    expect(MODEL_VERSION).toBe('v1.5');
+    // v1.5.1 只改观测模型（公开能力读数的发布滞后），先验表不变（tests/release-lag.test.ts）
+    expect(MODEL_VERSION).toBe('v1.5.1');
     const v = PRIORS.find((s) => s.key === 'v')!, th = PRIORS.find((s) => s.key === 'depTheta')!;
     expect(v).toMatchObject({ kind: 'lognormal', median: 1.2, p5: 0.7, p95: 2.0, tier: 'C', stream: 'ar' });
     expect(th).toMatchObject({ kind: 'lognormal', median: 0.07, p5: 0.02, p95: 0.25, max: 1, tier: 'D', stream: 'dep' });

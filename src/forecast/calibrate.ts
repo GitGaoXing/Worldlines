@@ -21,13 +21,25 @@
 //   copula 让链上每多一条读数都把权重往两段式窄的那一侧推，几天内近乎重复的读数推到 sdHi/sdLo 倍（METR 那种区间约 3.7 倍），
 //   一串落在先验中位上的季度读数也会把后验推到中位以下。用 z 没有这个偏差。代价：区间不对称时，链上第 2 条起各条的边际分布不再正好是
 //   两段式（链首仍是），同步报告的条件分位（forecast/sync.ts）是近似的。
-//   同一链上同一时刻的读数是同一信息：只用数组里靠前的一条，其余跳过。收入读数（只用最新一条）、起点锚、假设读数不进链。
+//   同一链上同一时刻、同一前沿（公开或内部，v1.5.1）的读数是同一信息：只用数组里靠前的一条，其余跳过。收入读数（只用最新一条）、
+//   起点锚、假设读数不进链。
+//
+// 发布滞后（v1.5.1，observations.ts 的 RELEASE_LAG）：世界线的 G 是内部前沿，公开能力读数（时间跨度、翻倍时间、ECI，frontier 不是 internal）
+//   在 t 对应世界线在 s(t) = t − D(t) 的状态，D(t) = D₀ + clamp(β·(t − T₀), −B, L_cap)。β 是一条世界线上所有公开能力读数共用的潜变量，
+//   不进抽样，在似然里对几个节点求和：每条世界线的似然 = 其余读数的似然 × Σₖ wₖ·（β = βₖ 时公开能力读数及与它们同链的读数的似然）。
+//   每个节点内部照旧走误差链。滞后处处为 0（D₀ = 0、β 只有 0）时走原来的代码路径，与 v1.5 逐位相同；没有随 β 变的读数时也走原来的
+//   代码路径，只有内部能力读数（frontier: internal）按 D₀ 加一个不随时间变的偏移（log10 H(T₀) − log10 H(T₀ − D₀)）。
+//   predict 不给滞后时给的是世界线状态（「路标」的硬分组用它），给了 β 节点才是公开或内部读数。注意世界线状态不是内部前沿的水平：
+//   状态的增长是内部的（G 驱动），水平却从公开的 H₀ 起算，所以滞后不变（β = 0）时它约等于公开前沿的水平；内部前沿比它高出
+//   log10 H(T₀) − log10 H(T₀ − D₀)（D₀ 那段增长，2027 年底中位约 1.5 倍）；β > 0 时公开前沿低于它（β = 0.15 时 2027 年底中位约 0.8 倍）。
+//   增速（翻倍天数）：滞后不变时状态、公开、内部三者相同；滞后在增长时公开的翻倍天数约长 1/(1 − β) 倍。
 
 import { LOGIT_AR_SHARE, startCogShare, T0 } from '../data/priors';
 import { START } from '../data/start2027';
 import {
-  AL4_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_DRIFT, LAB_REVENUE_LIKELIHOOD_ANCHOR, LAB_REVENUE_START_USD,
-  OBSERVATION_QUANTITIES, READING_ERROR_CORRELATION,
+  AECI_POINTS_PER_DOUBLING, AL4_ANCHOR, ANTHROPIC_AECI_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, FRONTIER_QUANTITIES,
+  LAB_REVENUE_DRIFT, LAB_REVENUE_LIKELIHOOD_ANCHOR, LAB_REVENUE_START_USD, OBSERVATION_QUANTITIES, READING_ERROR_CORRELATION, RELEASE_LAG,
+  type ReleaseLagSpec,
 } from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
@@ -64,7 +76,13 @@ export type ObservationQuantity =
    * logit AL4(t) = logit 0.26 + λ_AL·s_A·(G(t) − G(2026-08))，锚点 2026-08 的 26%（observations.ts 的 AL4_ANCHOR）只定偏移。
    * 读数要带指数版本（Observation.version）：任务篮会重做版本，只有与锚点同一版本的读数才进似然。
    */
-  | 'anthropicAL4Share';
+  | 'anthropicAL4Share'
+  /**
+   * v1.5.1：Anthropic 内部能力指数（AECI），分，按内部发布日期（内部前沿，不加发布滞后）。模型侧：锚点值 + 每次翻倍的分数 × log2(H(t)/H(t_锚))，
+   * 只用世界线状态的增量（内部的增长），与水平无关。
+   * 只建格式：锚点（observations.ts 的 ANTHROPIC_AECI_ANCHOR）还没登记，读数校验不过、也不进似然。
+   */
+  | 'anthropicAECI';
 
 export { OBSERVATION_QUANTITIES, DISTRIBUTION_BY_QUANTITY };
 
@@ -79,6 +97,7 @@ export const QUANTITY_LABELS: Readonly<Record<ObservationQuantity, { label: stri
   robotShipmentsPerYear: { label: '通用机器人年出货量', unit: '台/年' },
   labRevenueUSDPerYear: { label: '头部实验室年化收入（OpenAI + Anthropic）', unit: '美元/年' },
   anthropicAL4Share: { label: 'Anthropic 研发自动化指数 AL4+ 份额', unit: '份额' },
+  anthropicAECI: { label: 'Anthropic 内部能力指数（AECI）', unit: '分' },
 };
 
 /**
@@ -110,6 +129,11 @@ export interface Observation {
    * 读数所用口径的版本（v1.4）。会重做版本的指数（Anthropic AL4+）必填：只有与锚点同一版本的读数才进似然（logLikelihoods 跳过别的版本）。
    */
   version?: string;
+  /**
+   * v1.5.1：前沿能力读数（observations.ts 的 FRONTIER_QUANTITIES）测的是哪个前沿。不写或 public：已公开发布的模型，t 取发布日，
+   * 按发布滞后对到世界线（RELEASE_LAG）；internal：来源给了未发布模型的读数和内部日期，对到 t 时的世界线状态。别的量不写。
+   */
+  frontier?: 'public' | 'internal';
   role: ObservationRole;
   /** 中文说明。 */
   label: string;
@@ -176,8 +200,10 @@ export function frontierFlopsPerWattFromEff(eff: number): number {
 /**
  * AL4+ 模型侧用的“2027 年初 G 的增速”Ġ0 的窗口，年：Ġ0 = (G(T0 + 窗口) − G(T0)) / 窗口。取一个季度（13 周），正好是世界线网格的
  * 第二个点，与分析试算（AR.md 的 lib_ar.mjs modelAL：dG0 = G 第 13 周 / 0.25）同一口径。是可观测量定义的一部分，不是模型参数。
+ * v1.5.1 起发布滞后往回推 log10 H 也用这个窗口（START_RATE_WINDOW）。
  */
-export const AL4_G_RATE_WINDOW = 13 / 52;
+export const START_RATE_WINDOW = 13 / 52;
+export const AL4_G_RATE_WINDOW = START_RATE_WINDOW;
 
 const logitOf = (x: number): number => Math.log(x / (1 - x));
 
@@ -218,24 +244,149 @@ function interpStored(e: Ensemble, key: SeriesKey, t: number): Float64Array {
 }
 const pow10 = (a: Float64Array): Float64Array => a.map((x) => Math.pow(10, x));
 
-/** 模型对这个观测的读数，每条世界线一个值。 */
-export function predict(e: Ensemble, obs: Observation): Float64Array {
+// ============================================================================
+// 发布滞后（v1.5.1；设定在 observations.ts 的 RELEASE_LAG，文件头“发布滞后”）
+// ============================================================================
+
+/** 关掉发布滞后：D ≡ 0，即 v1.5 的观测模型（公开读数直接对到读数时刻）。测试和对照用。 */
+export const NO_RELEASE_LAG: ReleaseLagSpec = { d0Years: 0, betas: [0], weights: [1], maxCatchUpYears: 0, maxExtraYears: 0 };
+
+/** 只保留起点滞后 D₀（β 只有节点 0）：回测演练另列的对照（β 的先验是按 2026 年底的证据定的，用到 2019 年起的读数不对题）。 */
+export function releaseLagD0Only(spec: ReleaseLagSpec): ReleaseLagSpec {
+  return { ...spec, betas: [0], weights: [1] };
+}
+
+/** 滞后处处为 0：D₀ = 0，且每个节点的 ΔL 恒为 0（β 都是 0，或 B 与 L_cap 都是 0）。这时走原来的代码路径，与 v1.5 逐位相同。 */
+export function releaseLagIsZero(spec: ReleaseLagSpec): boolean {
+  return spec.d0Years === 0 && (spec.betas.every((b) => b === 0) || (spec.maxCatchUpYears === 0 && spec.maxExtraYears === 0));
+}
+
+/** 滞后的增量 ΔL(t) = clamp(β·(t − tRef), −B, L_cap)，年。tRef 是起点（推演 T₀，演练 2019.0）。 */
+export function extraReleaseLag(spec: ReleaseLagSpec, beta: number, t: number, tRef: number): number {
+  return Math.min(spec.maxExtraYears, Math.max(-spec.maxCatchUpYears, beta * (t - tRef)));
+}
+
+/** 公开读数在时刻 t 对应的世界线时刻 s(t) = t − D₀ − ΔL(t)。 */
+export function releaseStateTime(spec: ReleaseLagSpec, beta: number, t: number, tRef: number): number {
+  return t - spec.d0Years - extraReleaseLag(spec, beta, t, tRef);
+}
+
+/** 这条读数是不是公开前沿的能力读数（按发布滞后对到世界线）：前沿能力读数，且 frontier 不是 internal。 */
+export function isPublicFrontierReading(obs: Pick<Observation, 'quantity' | 'frontier'>): boolean {
+  return FRONTIER_QUANTITIES.includes(obs.quantity) && obs.frontier !== 'internal';
+}
+
+/** 一组世界线的 log10 时间跨度轨迹（读数用）：at(x) 给 x ≥ tRef 时各条线的值。推演是 Ensemble 网格的插值，回测演练是按周的记录。 */
+export interface HorizonTrack {
+  n: number;
+  tRef: number;
+  at: (x: number) => Float64Array;
+}
+
+/** 推演世界线的轨迹：Ensemble 的 log10HorizonH，起点 T₀。 */
+export function ensembleHorizonTrack(e: Ensemble): HorizonTrack {
+  return { n: e.n, tRef: T0, at: (x) => interpStored(e, 'log10HorizonH', x) };
+}
+
+/** 按发布滞后读前沿的 log10 时间跨度（frontierReader 给出）。 */
+export interface FrontierReader {
+  spec: ReleaseLagSpec;
+  /** 任意时刻 x 的世界线状态 log10 H：x ≥ tRef 时就是 at(x)，更早的用第一个季度的增速往回推（START_RATE_WINDOW）。 */
+  stateAt(x: number): Float64Array;
+  /**
+   * 公开前沿在 t 的 log10 H（β 节点）：at(tRef) + [stateAt(s(t)) − stateAt(tRef − D₀)]。D₀ = 0 时就是 stateAt(s(t))；
+   * 滞后为 0（s(t) = t）时就是 at(t) 本身，与 v1.5 逐位相同。
+   */
+  publicAt(t: number, beta: number): Float64Array;
+  /** 内部前沿在 t 的 log10 H：at(tRef) + [at(t) − stateAt(tRef − D₀)]，不随 β 变。D₀ = 0 时就是 at(t)。 */
+  internalAt(t: number): Float64Array;
+}
+
+/** 给一组世界线的轨迹和滞后设定，造一个前沿读数器（起点值、起点增速、起点减 D₀ 处的值按需算一次）。 */
+export function frontierReader(track: HorizonTrack, spec: ReleaseLagSpec): FrontierReader {
+  const n = track.n, tRef = track.tRef;
+  let l0: Float64Array | null = null, rate0: Float64Array | null = null, lRef: Float64Array | null = null;
+  const start = (): { l0: Float64Array; rate0: Float64Array } => {
+    if (!l0 || !rate0) {
+      const a = track.at(tRef), b = track.at(tRef + START_RATE_WINDOW), r = new Float64Array(n);
+      for (let i = 0; i < n; i++) r[i] = (b[i] - a[i]) / START_RATE_WINDOW;
+      l0 = a; rate0 = r;
+    }
+    return { l0, rate0 };
+  };
+  const stateAt = (x: number): Float64Array => {
+    if (x >= tRef) return track.at(x);
+    const s = start(), out = new Float64Array(n);
+    for (let i = 0; i < n; i++) out[i] = s.l0[i] + (x - tRef) * s.rate0[i];
+    return out;
+  };
+  /** at(tRef) + [ls − stateAt(tRef − D₀)]。 */
+  const shift = (ls: Float64Array): Float64Array => {
+    const s = start();
+    if (!lRef) lRef = stateAt(tRef - spec.d0Years);
+    const ref = lRef, out = new Float64Array(n);
+    for (let i = 0; i < n; i++) out[i] = s.l0[i] + (ls[i] - ref[i]);
+    return out;
+  };
+  return {
+    spec,
+    stateAt,
+    publicAt(t, beta) {
+      const s = releaseStateTime(spec, beta, t, tRef);
+      if (spec.d0Years === 0) return s === t ? track.at(t) : stateAt(s);
+      return shift(stateAt(s));
+    },
+    internalAt(t) {
+      return spec.d0Years === 0 ? track.at(t) : shift(track.at(t));
+    },
+  };
+}
+
+/** predict 用的滞后：读数器和 β 节点的值。 */
+export interface LagNode { reader: FrontierReader; beta: number }
+
+/** 一个滞后设定下 β = beta 的节点（读数器按需新建；同一个 Ensemble 要读很多次时，自己建一个 frontierReader 复用）。 */
+export function lagNode(e: Ensemble, spec: ReleaseLagSpec, beta: number): LagNode {
+  return { reader: frontierReader(ensembleHorizonTrack(e), spec), beta };
+}
+
+/**
+ * 模型对这个观测的读数，每条世界线一个值。
+ * lag 不给（null）：前沿能力读数取世界线在读数时刻的状态（「路标」的硬分组用它）。状态的水平从公开的 H₀ 起算，滞后不变时约等于公开前沿，
+ * 不是内部前沿的水平（文件头“发布滞后”）。给了：公开读数按发布滞后取 t − D(t) 时的状态，内部读数取 t 时、相对 T₀ − D₀ 的增量
+ * （FrontierReader）。别的量不受 lag 影响。
+ */
+export function predict(e: Ensemble, obs: Observation, lag: LagNode | null = null): Float64Array {
   const needWindow = obs.quantity === 'horizonDoublingDays';
   if (needWindow && obs.tStart === undefined) throw new Error(`观测 ${obs.id}：翻倍时间需要窗口起点 tStart`);
+  /** 前沿能力读数用的 log10 H。 */
+  const h = (t: number): Float64Array => {
+    if (!lag) return interpStored(e, 'log10HorizonH', t);
+    return obs.frontier === 'internal' ? lag.reader.internalAt(t) : lag.reader.publicAt(t, lag.beta);
+  };
   switch (obs.quantity) {
-    case 'horizonHours': return pow10(interpStored(e, 'log10HorizonH', obs.t));
+    case 'horizonHours': return pow10(h(obs.t));
     case 'horizonDoublingDays': {
       const t0 = obs.tStart as number;
-      const a = interpStored(e, 'log10HorizonH', t0), b = interpStored(e, 'log10HorizonH', obs.t);
+      const a = h(t0), b = h(obs.t);
       const out = new Float64Array(e.n);
       for (let i = 0; i < e.n; i++) out[i] = doublingDaysFromLog10(a[i], b[i], obs.t - t0);
       return out;
     }
     case 'eciFrontier': {
       // ECI(t) = 起点 ECI + 每次翻倍的分数 × log2(H(t)/H(T0))。
-      const a = interpStored(e, 'log10HorizonH', T0), b = interpStored(e, 'log10HorizonH', obs.t);
+      const a = interpStored(e, 'log10HorizonH', T0), b = h(obs.t);
       const perLog10 = ECI_POINTS_PER_DOUBLING / Math.log10(2);
       return b.map((x, i) => ECI_FRONTIER_START + perLog10 * (x - a[i]));
+    }
+    case 'anthropicAECI': {
+      // 内部前沿：AECI(t) = 锚点值 + 每次翻倍的分数 × log2(H(t)/H(t_锚))；与 D₀ 无关（偏移相减抵消），早于 T₀ 的往回推。
+      const anchor = ANTHROPIC_AECI_ANCHOR;
+      if (anchor === null) throw new Error(`观测 ${obs.id}：AECI 还没有登记锚点（observations.ts 的 ANTHROPIC_AECI_ANCHOR）`);
+      const reader = lag ? lag.reader : frontierReader(ensembleHorizonTrack(e), NO_RELEASE_LAG);
+      const a = reader.stateAt(anchor.t), b = reader.stateAt(obs.t);
+      const perLog10 = AECI_POINTS_PER_DOUBLING / Math.log10(2);
+      return b.map((x, i) => anchor.value + perLog10 * (x - a[i]));
     }
     case 'aiPowerGW': return pow10(interpStored(e, 'log10AiPowerGW', obs.t));
     case 'cogShareInUse': return interpStored(e, 'aCog', obs.t);
@@ -414,7 +565,10 @@ const REVENUE_ONLY_LATEST_REASON = '收入读数只用最新一条（每份额�
 
 /** 同一误差链、同一时刻的第二条读数的跳过原因。 */
 const sameInfoReason = (kept: Observation): string =>
-  `与 ${kept.id} 是同一信息（同一观测量、同一口径版本、同一时刻）：只用数组里靠前的那一条`;
+  `与 ${kept.id} 是同一信息（同一观测量、同一口径版本、同一前沿（公开或内部）、同一时刻）：只用数组里靠前的那一条`;
+
+/** 判“同一信息”时的前沿：不写 frontier 的就是公开（v1.5.1）。 */
+const frontierOf = (o: Observation): 'public' | 'internal' => (o.frontier === 'internal' ? 'internal' : 'public');
 
 /** 一条误差链：同一观测量、同一口径版本、进似然的现实读数，按 t 排好（同一信息已剔除）。 */
 export interface ErrorChain {
@@ -441,9 +595,10 @@ const chainKey = (o: Observation): string => (o.version === undefined ? o.quanti
 
 /**
  * 逐条决定观测怎么进似然（顺序同输入）。anchor 永远跳过；超出记录范围的跳过并说明原因；收入读数（非 anchor）只取 t 最新的一条
- * （同一时刻有多条时取数组里靠后的一条），其余跳过；AL4+ 版本与锚点不同的跳过。
- * 余下的现实读数（role = reading，READING_ERROR_CORRELATION 不为 null）按“观测量 + 版本”分链，链内按 t 稳定排序：同一时刻的第二条起
- * 是同一信息，跳过（只留数组里靠前的一条）；链上剩两条以上的，每条记下所在的链和位置（文件头“多条读数”）。
+ * （同一时刻有多条时取数组里靠后的一条），其余跳过；AL4+ 版本与锚点不同的跳过；AECI 没登记锚点或版本与锚点不同的跳过（v1.5.1）。
+ * 余下的现实读数（role = reading，READING_ERROR_CORRELATION 不为 null）按“观测量 + 版本”分链，链内按 t 稳定排序：同一时刻、同一前沿
+ * （公开或内部，v1.5.1）的第二条起是同一信息，跳过（只留数组里靠前的一条）；同一时刻的一条公开、一条内部读数都留下（内部与公开在同一条链上，
+ * 相隔 0 时共用部分完全相关，独立的一份 f 仍各算各的）。链上剩两条以上的，每条记下所在的链和位置（文件头“多条读数”）。
  * tMin：世界线记录的起点，早于它的读数跳过。默认是推演起点 T0（2027-01-01）；回测演练（forecast/drill.ts）的世界线从 2019 年起跑，传 2019.0。
  */
 export function planObservations(observations: readonly Observation[], gridEnd: number, tMin: number = T0): PlannedObservation[] {
@@ -463,6 +618,11 @@ export function planObservations(observations: readonly Observation[], gridEnd: 
     if (obs.quantity === 'anthropicAL4Share' && obs.version !== AL4_ANCHOR.version) {
       return skip(`AL4+ 读数的指数版本（${obs.version ?? '未写'}）与锚点（${AL4_ANCHOR.version}）不同：要先登记新版本的锚点`);
     }
+    if (obs.quantity === 'anthropicAECI') {
+      const anchor = ANTHROPIC_AECI_ANCHOR;
+      if (anchor === null) return skip('AECI 还没有登记锚点（observations.ts 的 ANTHROPIC_AECI_ANCHOR）：只建了格式，满足三条再录');
+      if (obs.version !== anchor.version) return skip(`AECI 读数的方法版本（${obs.version ?? '未写'}）与锚点（${anchor.version}）不同：要先登记新版本的锚点`);
+    }
     return { obs, use: 'kernel', chain: null };
   });
   const groups = new Map<string, number[]>();
@@ -476,9 +636,15 @@ export function planObservations(observations: readonly Observation[], gridEnd: 
     const spec = READING_ERROR_CORRELATION[plan[idx[0]].obs.quantity] as { tauYears: number; f: number };
     idx.sort((a, b) => plan[a].obs.t - plan[b].obs.t || a - b);
     const kept: number[] = [];
+    // 同一时刻的读数在排好的链上相邻；按前沿分开记，每个时刻每种前沿只留第一条
+    let tNow = NaN;
+    const firstAt = new Map<'public' | 'internal', Observation>();
     for (const j of idx) {
-      const prev = kept.length ? plan[kept[kept.length - 1]].obs : null;
-      if (prev !== null && plan[j].obs.t === prev.t) { plan[j] = { obs: plan[j].obs, use: 'skip', reason: sameInfoReason(prev), chain: null }; continue; }
+      const o = plan[j].obs;
+      if (o.t !== tNow) { tNow = o.t; firstAt.clear(); }
+      const prev = firstAt.get(frontierOf(o));
+      if (prev !== undefined) { plan[j] = { obs: o, use: 'skip', reason: sameInfoReason(prev), chain: null }; continue; }
+      firstAt.set(frontierOf(o), o);
       kept.push(j);
     }
     if (kept.length < 2) continue;
@@ -522,18 +688,152 @@ export function chainPredictions(chain: ErrorChain, z: readonly ArrayLike<number
   return { mu, s2 };
 }
 
-/**
- * 一组观测的对数似然之和（跳过与分链的规则见 planObservations）。收入读数走带漂移的核（labRevenueDriftLogLik）；
- * 其余读数走两段式核，误差链上第 2 条起换成链上的条件项（chainLogLik，文件头“多条读数”）。没有链的时候与各条独立相加逐位相同。
- */
-export function logLikelihoods(e: Ensemble, observations: readonly Observation[]): LogLikResult {
-  const plan = planObservations(observations, e.grid.t[e.grid.t.length - 1]);
-  return logLikelihoodsFromPlan(e.n, plan, (o) => predict(e, o), (o) => labRevenueDriftLogLik(e, o));
+/** 发布滞后下的似然（v1.5.1）：其余读数一份，β 各节点上受滞后影响的读数各一份（logLikelihoodsLagged）。 */
+export interface LagLikelihood {
+  spec: ReleaseLagSpec;
+  /** 不随 β 变的读数的对数似然之和（每条世界线一个）。 */
+  rest: Float64Array;
+  /** byNode[k]：β = spec.betas[k] 时，公开能力读数及与它们同链的读数的对数似然之和。 */
+  byNode: Float64Array[];
+}
+
+export interface LaggedLogLikResult extends LogLikResult {
+  /** 有受滞后影响的读数、且滞后不处处为 0 时给出；否则为 null（这时 logLik 与 v1.5 的算法逐位相同）。 */
+  lag: LagLikelihood | null;
 }
 
 /**
- * logLikelihoods 的核心：给定计划（planObservations）和模型读数，算每条世界线的对数似然之和。logLikelihoods 就是
- * logLikelihoodsFromPlan(e.n, planObservations(…), o => predict(e, o), o => labRevenueDriftLogLik(e, o))，运算顺序不变、结果逐位相同。
+ * 一组观测的对数似然之和（跳过与分链的规则见 planObservations）。收入读数走带漂移的核（labRevenueDriftLogLik）；
+ * 其余读数走两段式核，误差链上第 2 条起换成链上的条件项（chainLogLik，文件头“多条读数”）。没有链的时候与各条独立相加逐位相同。
+ * v1.5.1：公开能力读数按发布滞后 lag（默认 RELEASE_LAG）对到世界线，β 在似然里求和（logLikelihoodsLagged）。lag 处处为 0 时与 v1.5 逐位相同。
+ */
+export function logLikelihoods(e: Ensemble, observations: readonly Observation[], lag: ReleaseLagSpec = RELEASE_LAG): LaggedLogLikResult {
+  const plan = planObservations(observations, e.grid.t[e.grid.t.length - 1]);
+  const reader = frontierReader(ensembleHorizonTrack(e), lag);
+  return logLikelihoodsLagged(e.n, plan, (o, k) => predict(e, o, { reader, beta: lag.betas[k] }), (o) => labRevenueDriftLogLik(e, o), lag);
+}
+
+/**
+ * 计划里随 β 变的项（v1.5.1）：进似然的公开能力读数（isPublicFrontierReading），以及与公开能力读数在同一条误差链上的读数
+ * （同一量、同一版本的内部读数：它的链上条件项依赖更早的公开读数）。
+ */
+export function releaseLagGroup(plan: readonly PlannedObservation[]): Set<PlannedObservation> {
+  const publicChains = new Set<ErrorChain>();
+  for (const p of plan) if (p.use === 'kernel' && p.chain && isPublicFrontierReading(p.obs)) publicChains.add(p.chain.chain);
+  const out = new Set<PlannedObservation>();
+  for (const p of plan) {
+    if (p.use !== 'kernel') continue;
+    if (isPublicFrontierReading(p.obs) || (p.chain && publicChains.has(p.chain.chain))) out.add(p);
+  }
+  return out;
+}
+
+/** 按观测缓存模型读数（同一条观测在链上会被要好几次）。 */
+function cachedPredict(f: (obs: Observation) => ArrayLike<number>): (obs: Observation) => ArrayLike<number> {
+  const cache = new Map<Observation, ArrayLike<number>>();
+  return (o) => {
+    let x = cache.get(o);
+    if (!x) { x = f(o); cache.set(o, x); }
+    return x;
+  };
+}
+
+/**
+ * 发布滞后下的对数似然（v1.5.1；logLikelihoods 的核心，回测演练 forecast/drill.ts 也用）。
+ * predictAt(obs, k)：β = lag.betas[k] 时每条世界线的模型读数（不随 β 变的读数，任何 k 都一样）。
+ * 滞后处处为 0（releaseLagIsZero），或计划里没有随 β 变的项（releaseLagGroup 为空）：就是 logLikelihoodsFromPlan(n, plan, o => predictAt(o, 0), …)，
+ * 与 v1.5 的算法逐位相同，lag 为 null。否则：其余读数照旧算一份 rest；β 各节点上，随 β 变的项（整条链一起）各算一份 byNode[k]；
+ * 每条世界线 logLik = rest + log Σₖ wₖ·exp(byNode[k])（先减去最大值，数值稳定）。
+ */
+export function logLikelihoodsLagged(
+  n: number, plan: readonly PlannedObservation[], predictAt: (obs: Observation, k: number) => ArrayLike<number>,
+  revenueLogLik: ((obs: Observation) => Float64Array) | undefined, lag: ReleaseLagSpec,
+): LaggedLogLikResult {
+  const group = releaseLagGroup(plan);
+  if (releaseLagIsZero(lag) || group.size === 0) {
+    return { ...logLikelihoodsFromPlan(n, plan, (o) => predictAt(o, 0), revenueLogLik), lag: null };
+  }
+  const rest = logLikelihoodsFromPlan(n, plan.filter((p) => !group.has(p)), cachedPredict((o) => predictAt(o, 0)), revenueLogLik).logLik;
+  const lagPlan = plan.filter((p) => group.has(p));
+  const byNode = lag.betas.map((_, k) => logLikelihoodsFromPlan(n, lagPlan, cachedPredict((o) => predictAt(o, k))).logLik);
+  const logLik = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = -Infinity;
+    for (let k = 0; k < byNode.length; k++) if (lag.weights[k] > 0 && byNode[k][i] > m) m = byNode[k][i];
+    if (!(m > -Infinity)) { logLik[i] = -Infinity; continue; }
+    let s = 0;
+    for (let k = 0; k < byNode.length; k++) if (lag.weights[k] > 0) s += lag.weights[k] * Math.exp(byNode[k][i] - m);
+    logLik[i] = rest[i] + m + Math.log(s);
+  }
+  const used: string[] = [], skipped: { id: string; reason: string }[] = [];
+  for (const p of plan) {
+    if (p.use === 'skip') skipped.push({ id: p.obs.id, reason: p.reason as string });
+    else used.push(p.obs.id);
+  }
+  return { logLik, used, skipped, lag: { spec: lag, rest, byNode } };
+}
+
+/** β 的后验与世界线 × β 节点的联合权重（v1.5.1）。 */
+export interface ReleaseLagPosterior {
+  betas: readonly number[];
+  prior: readonly number[];
+  /** 读数推断的 β 后验（和为 1；全部退化时全 0）。 */
+  posterior: number[];
+  /** nodeWeights[k][i]：世界线 i、β 节点 k 的联合权重（全部加起来为 1）。同步报告和回测演练的读数分位用。 */
+  nodeWeights: Float64Array[];
+}
+
+/** 由 LagLikelihood 和先验权重 base（省略 = 等权）算 β 的后验和联合权重：w_k·base_i·exp(rest_i + byNode[k]_i)，归一化。 */
+export function releaseLagPosterior(ll: LagLikelihood, base?: ArrayLike<number> | null): ReleaseLagPosterior {
+  const { spec, rest, byNode } = ll, n = rest.length, K = byNode.length;
+  let m = -Infinity;
+  for (let k = 0; k < K; k++) {
+    if (!(spec.weights[k] > 0)) continue;
+    for (let i = 0; i < n; i++) {
+      if (base && !(base[i] > 0)) continue;
+      const v = rest[i] + byNode[k][i];
+      if (v > m) m = v;
+    }
+  }
+  const nodeWeights = byNode.map(() => new Float64Array(n));
+  const posterior = byNode.map(() => 0);
+  if (!(m > -Infinity)) return { betas: spec.betas, prior: spec.weights, posterior, nodeWeights };
+  let total = 0;
+  for (let k = 0; k < K; k++) {
+    const wk = spec.weights[k];
+    if (!(wk > 0)) continue;
+    const out = nodeWeights[k];
+    for (let i = 0; i < n; i++) {
+      const b = base ? base[i] : 1;
+      const v = b > 0 ? wk * b * Math.exp(rest[i] + byNode[k][i] - m) : 0;
+      out[i] = v > 0 ? v : 0;
+      posterior[k] += out[i];
+    }
+    total += posterior[k];
+  }
+  if (total > 0) {
+    for (let k = 0; k < K; k++) {
+      posterior[k] /= total;
+      const out = nodeWeights[k];
+      for (let i = 0; i < n; i++) out[i] /= total;
+    }
+  }
+  return { betas: spec.betas, prior: spec.weights, posterior, nodeWeights };
+}
+
+/**
+ * 世界线 × β 节点的联合权重，用来给公开能力读数算分位（v1.5.1）：c 里有 β 的后验就用它的联合权重；没有（更早的读数里没有随 β 变的）
+ * 就是边际权重 × β 的先验权重。
+ */
+export function nodeWeightsOf(c: CalibrationResult, lag: ReleaseLagSpec): Float64Array[] {
+  if (c.releaseLag) return c.releaseLag.nodeWeights;
+  return lag.weights.map((wk) => c.weights.map((x) => x * wk));
+}
+
+/**
+ * logLikelihoods 的核心：给定计划（planObservations）和模型读数，算每条世界线的对数似然之和。发布滞后处处为 0（或没有随 β 变的读数）时，
+ * logLikelihoods 就是 logLikelihoodsFromPlan(e.n, planObservations(…), o => predict(e, o), o => labRevenueDriftLogLik(e, o))，运算顺序不变、
+ * 结果逐位相同（v1.5.1 起经 logLikelihoodsLagged；有随 β 变的读数时，logLikelihoodsLagged 对计划的两部分分别调用它）。
  * 单独导出给回测演练（forecast/drill.ts）：那里的世界线从 2019 年起跑，模型读数不在 Ensemble 的 2027 网格上，由调用方给。
  * n：世界线条数。predictOf(obs)：每条世界线的模型读数（同一条观测可能要好几次，调用方可以缓存）。
  * revenueLogLik：收入读数的似然；计划里有收入读数却没给时抛错。
@@ -621,17 +921,27 @@ export interface CalibrationResult {
   degenerate: boolean;
   used: string[];
   skipped: { id: string; reason: string }[];
+  /** v1.5.1：β 的后验与联合权重；没有随 β 变的读数、或滞后处处为 0 时为 null（这时 β 的后验就是先验）。 */
+  releaseLag: ReleaseLagPosterior | null;
 }
 
-/** 观测更新：对数似然 → 权重 → 有效样本量。base 是已有的权重（例如前几个季度的更新结果或硬分组）。 */
-export function calibrate(e: Ensemble, observations: readonly Observation[], base?: ArrayLike<number> | null): CalibrationResult {
-  const { logLik, used, skipped } = logLikelihoods(e, observations);
-  const weights = weightsFromLogLik(logLik, base);
+/**
+ * 观测更新：对数似然 → 权重 → 有效样本量。base 是与读数无关的已有权重：硬分组、事件似然（events.ts）这类。
+ * 不能拿已经用公开能力读数算过的结果当 base 再喂新的公开能力读数（v1.5.1）：β 是全部公开读数共用的，base 只带世界线的边际权重，
+ * 新一轮会让 β 从先验重来、丢掉读数之间经 β 的关联（误差链也一样，前后读数要在同一次调用里才连得上）。要更新就把全部读数一起重算。
+ * lag：公开能力读数的发布滞后（v1.5.1，默认 RELEASE_LAG；NO_RELEASE_LAG 即 v1.5 的观测模型，结果逐位相同）。
+ */
+export function calibrate(
+  e: Ensemble, observations: readonly Observation[], base?: ArrayLike<number> | null, lag: ReleaseLagSpec = RELEASE_LAG,
+): CalibrationResult {
+  const ll = logLikelihoods(e, observations, lag);
+  const weights = weightsFromLogLik(ll.logLik, base);
   const ess = effectiveSampleSize(weights);
   const degenerate = ess === 0;
   return {
-    weights, logLik, ess, essFraction: e.n > 0 ? ess / e.n : 0,
-    lowEss: ess < Math.max(ESS_WARN_MIN, ESS_WARN_FRACTION * e.n), degenerate, used, skipped,
+    weights, logLik: ll.logLik, ess, essFraction: e.n > 0 ? ess / e.n : 0,
+    lowEss: ess < Math.max(ESS_WARN_MIN, ESS_WARN_FRACTION * e.n), degenerate, used: ll.used, skipped: ll.skipped,
+    releaseLag: ll.lag ? releaseLagPosterior(ll.lag, base) : null,
   };
 }
 

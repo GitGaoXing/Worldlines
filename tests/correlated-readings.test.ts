@@ -1,10 +1,12 @@
 // 读数的相关误差（calibrate.ts 文件头“多条读数”；PLAN.md「上线前的验收」第 1 项：同一信息重复录入，后验不比只录一条更窄）。
 // 误差链：同一观测量、同一口径版本的现实读数，标准化残差 z = √(1 − f)·a + √f·b，a 按 t 是 AR(1)（r = exp(−Δt/τ)），b 各条独立
 // （observations.ts 的 READING_ERROR_CORRELATION）。
+// 这里查的是误差链本身：模型读数取世界线状态（predict 不加发布滞后），似然、权重和分位都显式用 NO_RELEASE_LAG（v1.5 的观测模型）。
+// 发布滞后与误差链合在一起的情形见 tests/release-lag.test.ts。
 import { describe, expect, it } from 'vitest';
 import {
-  calibrate, chainLogLik, chainPredictions, DISTRIBUTION_BY_QUANTITY, kernelZ, labRevenueDriftLogLik, logLikelihoods, observationKernel,
-  observationLogLik, planObservations, predict, weightsFromLogLik, Z975, type ErrorChain, type Observation,
+  calibrate, chainLogLik, chainPredictions, DISTRIBUTION_BY_QUANTITY, kernelZ, labRevenueDriftLogLik, logLikelihoods, NO_RELEASE_LAG,
+  observationKernel, observationLogLik, planObservations, predict, weightsFromLogLik, Z975, type ErrorChain, type Observation,
 } from '../src/forecast/calibrate';
 import { runEnsemble } from '../src/forecast/ensemble';
 import { effectiveSampleSize, weightedQuantiles } from '../src/forecast/stats';
@@ -118,7 +120,7 @@ describe('误差相关的设定', () => {
 
 describe('逐位不变：单条读数、不同链的读数', () => {
   it('每个观测量单独一条：对数似然与原来逐位相同', () => {
-    for (const o of ONE_EACH) expect(sameBits(logLikelihoods(ens, [o]).logLik, independentSum([o]))).toBe(true);
+    for (const o of ONE_EACH) expect(sameBits(logLikelihoods(ens, [o], NO_RELEASE_LAG).logLik, independentSum([o]))).toBe(true);
   });
 
   it('各在不同的链上（含换了版本的同一观测量、假设读数、起点锚）：与各条独立相加逐位相同', () => {
@@ -126,7 +128,7 @@ describe('逐位不变：单条读数、不同链的读数', () => {
     const hyp = HYPOTHETICAL_READINGS[0];   // 假设读数不进链（与 dbl 同一观测量）
     const anchor = ANCHORS[0];
     const all = [anchor, ...ONE_EACH, hOtherVersion, hyp];
-    const r = logLikelihoods(ens, all);
+    const r = logLikelihoods(ens, all, NO_RELEASE_LAG);
     const usedList = [...ONE_EACH, hOtherVersion, hyp];
     expect(r.used).toEqual(usedList.map((o) => o.id));
     expect(r.skipped.map((s) => s.id)).toEqual([anchor.id]);
@@ -136,7 +138,7 @@ describe('逐位不变：单条读数、不同链的读数', () => {
 
   it('对照：同一条链上的两条确实不等于独立相加', () => {
     const a = ONE_EACH[0], b = reading({ ...a, id: 'h2', t: a.t + 0.25 });
-    expect(sameBits(logLikelihoods(ens, [a, b]).logLik, independentSum([a, b]))).toBe(false);
+    expect(sameBits(logLikelihoods(ens, [a, b], NO_RELEASE_LAG).logLik, independentSum([a, b]))).toBe(false);
   });
 });
 
@@ -145,7 +147,7 @@ describe('同一信息', () => {
   const DUP = { ...H, id: 'h-2028-dup' };
 
   it('同一观测量、时刻、读数、区间重复录入：权重与只录一条逐位相同（PLAN「上线前的验收」第 1 项）', () => {
-    const one = calibrate(ens, [H]), two = calibrate(ens, [H, DUP]);
+    const one = calibrate(ens, [H], null, NO_RELEASE_LAG), two = calibrate(ens, [H, DUP], null, NO_RELEASE_LAG);
     expect(sameBits(two.weights, one.weights)).toBe(true);
     expect(sameBits(two.logLik, one.logLik)).toBe(true);
     expect(two.ess).toBe(one.ess);
@@ -157,11 +159,11 @@ describe('同一信息', () => {
   });
 
   it('留数组里靠前的一条；同一时刻读数不同也算同一信息', () => {
-    expect(calibrate(ens, [DUP, H]).used).toEqual([DUP.id]);
+    expect(calibrate(ens, [DUP, H], null, NO_RELEASE_LAG).used).toEqual([DUP.id]);
     const other = reading({ ...H, id: 'h-2028-other', value: 900, ci95: [300, 60000] });
-    const r = calibrate(ens, [H, other]);
+    const r = calibrate(ens, [H, other], null, NO_RELEASE_LAG);
     expect(r.used).toEqual([H.id]);
-    expect(sameBits(r.weights, calibrate(ens, [H]).weights)).toBe(true);
+    expect(sameBits(r.weights, calibrate(ens, [H], null, NO_RELEASE_LAG).weights)).toBe(true);
   });
 });
 
@@ -181,9 +183,9 @@ describe('相隔几天的近乎重复的读数', () => {
   for (const [label, quantity, v, unc] of cases) {
     it(`后验在“只录一条”与“当成独立的两条”之间（有效样本量、模型读数的 p10–p90 宽度）：${label}`, () => {
       const [o1, o2] = pairOf(quantity, v, unc);
-      const pairCal = calibrate(ens, [o1, o2]);
+      const pairCal = calibrate(ens, [o1, o2], null, NO_RELEASE_LAG);
       expect(pairCal.used).toEqual(['n1', 'n2']);
-      const one = spread(calibrate(ens, [o1]).weights, quantity, t1);
+      const one = spread(calibrate(ens, [o1], null, NO_RELEASE_LAG).weights, quantity, t1);
       const pair = spread(pairCal.weights, quantity, t1);
       const indep = spread(weightsFromLogLik(independentSum([o1, o2])), quantity, t1);
       expect(pair.ess).toBeLessThanOrEqual(one.ess);
@@ -204,7 +206,7 @@ describe('相隔几天的近乎重复的读数', () => {
   for (const [label, quantity, v, unc] of slopeCases) {
     it(`没有假的增长信息（AR 中位、kappa 中位）：${label}`, () => {
       const [o1, o2] = pairOf(quantity, v, unc);
-      const wOne = calibrate(ens, [o1]).weights, wPair = calibrate(ens, [o1, o2]).weights;
+      const wOne = calibrate(ens, [o1], null, NO_RELEASE_LAG).weights, wPair = calibrate(ens, [o1, o2], null, NO_RELEASE_LAG).weights;
       const arOne = milestoneQuantiles(ens, 'AR', wOne, [0.5])[0], arPair = milestoneQuantiles(ens, 'AR', wPair, [0.5])[0];
       const kOne = weightedQuantiles(ens.params.kappa, wOne, [0.5])[0], kPair = weightedQuantiles(ens.params.kappa, wPair, [0.5])[0];
       expect(Number.isFinite(arOne) && Number.isFinite(arPair)).toBe(true);
@@ -224,12 +226,12 @@ describe('相隔很远', () => {
     expect(pos.chain.members).toEqual([a, b]);
     expect(pos.chain.r[1]).toBeCloseTo(Math.exp(-8), 15);
     expect(pos.chain.f).toBe(F_H);   // 两条误差的相关系数 (1 − f)·e^{−8}
-    const chained = calibrate(ens, [a, b]).weights, indep = weightsFromLogLik(independentSum([a, b]));
+    const chained = calibrate(ens, [a, b], null, NO_RELEASE_LAG).weights, indep = weightsFromLogLik(independentSum([a, b]));
     expect(totalVariation(chained, indep)).toBeLessThan(0.005);
     expect(Math.abs(effectiveSampleSize(chained) / effectiveSampleSize(indep) - 1)).toBeLessThan(0.01);
     // 对照：同样两条挪到相隔 3 天，链上与独立差得多
     const b3 = reading({ ...b, t: t1 + 3 * DAY, value: a.value });
-    expect(totalVariation(calibrate(ens, [a, b3]).weights, weightsFromLogLik(independentSum([a, b3])))).toBeGreaterThan(0.05);
+    expect(totalVariation(calibrate(ens, [a, b3], null, NO_RELEASE_LAG).weights, weightsFromLogLik(independentSum([a, b3])))).toBeGreaterThan(0.05);
   });
 });
 
@@ -238,9 +240,9 @@ describe('口径版本', () => {
   const v2 = reading({ id: 'v2', quantity: 'horizonHours', t: 2028 + 3 * DAY, value: 500, logSd: 0.3, version: 'TH3（测试）' });
 
   it('版本换了，链重新开始：与独立相加逐位相同', () => {
-    expect(sameBits(logLikelihoods(ens, [v1, v2]).logLik, independentSum([v1, v2]))).toBe(true);
+    expect(sameBits(logLikelihoods(ens, [v1, v2], NO_RELEASE_LAG).logLik, independentSum([v1, v2]))).toBe(true);
     const sameVersion = { ...v2, version: v1.version };
-    expect(sameBits(logLikelihoods(ens, [v1, sameVersion]).logLik, independentSum([v1, sameVersion]))).toBe(false);
+    expect(sameBits(logLikelihoods(ens, [v1, sameVersion], NO_RELEASE_LAG).logLik, independentSum([v1, sameVersion]))).toBe(false);
   });
 
   it('新版本的下一条接在新版本的链上；不写版本是默认链', () => {
@@ -261,7 +263,7 @@ describe('数值', () => {
     expect(chainLogLik(2, 1, 0.75)).toBeCloseTo(-0.5 / 0.75, 15);
     const a = reading({ id: 't1', quantity: 'horizonHours', t: 2028, value: 500, logSd: 1e-160 });
     const b = reading({ id: 't2', quantity: 'horizonHours', t: 2028.25, value: 900, logSd: 1e-160 });
-    const ll = logLikelihoods(ens, [a, b]).logLik;
+    const ll = logLikelihoods(ens, [a, b], NO_RELEASE_LAG).logLik;
     expect(Array.from(ll).some((x) => Number.isNaN(x))).toBe(false);
   });
 
@@ -295,7 +297,7 @@ describe('数值', () => {
       reading({ id: 'e2', quantity: 'horizonHours', t: 2027.65, value: 150, ci95: [50, 3000] }),
       reading({ id: 'e3', quantity: 'horizonHours', t: 2028.1, value: 600, ci95: [200, 9000] }),
     ];
-    const ll = logLikelihoods(ens, obs).logLik;
+    const ll = logLikelihoods(ens, obs, NO_RELEASE_LAG).logLik;
     const C = chainCov(obs.map((o) => o.t), TAU_H, F_H);
     const z = obs.map((o) => { const k = observationKernel(o), x = predict(ens, o); return Array.from(x, (xi) => kernelZ(k, xi)); });
     let checked = 0;
@@ -323,22 +325,22 @@ describe('数值', () => {
 describe('读数的预测分位（PIT）', () => {
   const H1 = reading({ id: 'p1', quantity: 'horizonHours', t: 2027.5, value: 150, ci95: [60, 600] });
   const H2 = reading({ id: 'p2', quantity: 'horizonHours', t: 2027.95, value: 400, ci95: [150, 1500] });
-  const CTX = { modelVersion: 'v-test', modelFingerprint: 'v-test-00000000', syncedThrough: '2027-01-05', seed: SEED };
+  const CTX = { modelVersion: 'v-test', modelFingerprint: 'v-test-00000000', syncedThrough: '2027-01-05', seed: SEED, releaseLag: NO_RELEASE_LAG };
 
   it('链首的分位与原来逐位相同；第二条以链上更早的读数为条件', () => {
     const r = runSync(ens, [H1, H2], null, CTX);
     expect(r.hardError).toBe(false);
     const [row1, row2] = r.rows;
     const plan = planObservations([H1, H2], GRID_END);
-    const w0 = calibrate(ens, []).weights;
+    const w0 = calibrate(ens, [], null, NO_RELEASE_LAG).weights;
     expect(row1.chain).toBeNull();
-    expect(Object.is(row1.pit, predictiveQuantile(ens, H1, w0).pit)).toBe(true);
-    expect(Object.is(predictiveQuantile(ens, H1, w0, plan[0].chain).pit, predictiveQuantile(ens, H1, w0).pit)).toBe(true);
+    expect(Object.is(row1.pit, predictiveQuantile(ens, H1, w0, null, NO_RELEASE_LAG).pit)).toBe(true);
+    expect(Object.is(predictiveQuantile(ens, H1, w0, plan[0].chain, NO_RELEASE_LAG).pit, predictiveQuantile(ens, H1, w0, null, NO_RELEASE_LAG).pit)).toBe(true);
     const pos = plan[1].chain!;
     expect(row2.chain).toEqual({ earlier: 1, prevId: H1.id, r: (1 - pos.chain.f) * pos.chain.r[1] });
-    const w = calibrate(ens, [H1]).weights;
-    expect(Object.is(row2.pit, predictiveQuantile(ens, H2, w, pos).pit)).toBe(true);
-    expect(row2.pit).not.toBe(predictiveQuantile(ens, H2, w).pit);
+    const w = calibrate(ens, [H1], null, NO_RELEASE_LAG).weights;
+    expect(Object.is(row2.pit, predictiveQuantile(ens, H2, w, pos, NO_RELEASE_LAG).pit)).toBe(true);
+    expect(row2.pit).not.toBe(predictiveQuantile(ens, H2, w, null, NO_RELEASE_LAG).pit);
   });
 
   it('同一信息被跳过的读数：分位为 null，写明原因', () => {
@@ -375,8 +377,8 @@ describe('读数的预测分位（PIT）', () => {
       let prevCond = NaN, prevFree = NaN;
       for (let k = 0; k < TS.length; k++) {
         expect(plan[k].chain!.k).toBe(k);
-        const pc = predictiveQuantile(ens, obs[k], w, plan[k].chain).pit as number;
-        const pf = predictiveQuantile(ens, obs[k], w).pit as number;
+        const pc = predictiveQuantile(ens, obs[k], w, plan[k].chain, NO_RELEASE_LAG).pit as number;
+        const pf = predictiveQuantile(ens, obs[k], w, null, NO_RELEASE_LAG).pit as number;
         condPits.push(pc);
         if (k > 0) { pairsCond.push([prevCond, pc]); pairsFree.push([prevFree, pf]); }
         prevCond = pc; prevFree = pf;

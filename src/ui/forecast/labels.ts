@@ -131,9 +131,15 @@ export const SENS_LABELS: Record<string, string> = { AR: '研发自动化', COG5
 export type SignpostKind = 'days' | 'hours' | 'oomPerYear' | 'gw' | 'share';
 
 export const SIGNPOST_OBSERVABLES: { key: string; label: string; kind: SignpostKind; hint?: string }[] = [
-  { key: 'dblDays2027', label: '2027 年内时间跨度的翻倍天数', kind: 'days', hint: '最有分辨力，也最好查：METR 每季度更新' },
-  { key: 'h2027', label: '2027 年底的时间跨度', kind: 'hours' },
-  { key: 'h2028', label: '2028 年底的时间跨度', kind: 'hours' },
+  {
+    key: 'dblDays2027', label: '2027 年内时间跨度的翻倍天数', kind: 'days',
+    hint: '最有分辨力：看 METR 的评估报告和实验室系统卡里的 METR 测量（METR 时间跨度页 2026-09 起不再主动更新）。表里是实验室发布节奏不变时的数；实验室扣着最强的模型不发时，公开模型测出的翻倍天数会更长',
+  },
+  {
+    key: 'h2027', label: '2027 年底的时间跨度', kind: 'hours',
+    hint: '表里是发布节奏不变时公开模型的水平。实验室扣着不发时，公开读数会更低（按默认判断约为表值的八成）；实验室内部的模型约高一半',
+  },
+  { key: 'h2028', label: '2028 年底的时间跨度', kind: 'hours', hint: '同上；扣着不发时公开读数按默认判断约为表值的七成' },
   { key: 'softOOM2027', label: '2027 年的软件效率进步', kind: 'oomPerYear' },
   { key: 'cog2028', label: '2028 年初认知工作已替代份额', kind: 'share', hint: '没有直接统计，可以用 AI 服务收入代理' },
   { key: 'cog2030', label: '2030 年初认知工作已替代份额', kind: 'share' },

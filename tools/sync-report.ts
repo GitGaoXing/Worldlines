@@ -18,7 +18,7 @@ import {
   PIT_REVIEW_HI, PIT_REVIEW_LO, SELF_CHECK_TOL_YEARS, SYNC_MILESTONES, parseSyncState, readingCi95, runSync, serializeSyncState,
   type MilestoneStats, type Shift, type SyncResult, type SyncState,
 } from '../src/forecast/sync';
-import { EVENT_EPS, EVENT_TIMING, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH } from '../src/data/observations';
+import { EVENT_EPS, EVENT_TIMING, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH, RELEASE_LAG } from '../src/data/observations';
 import { EVENT_KIND_LABELS, type EventLikelihood } from '../src/forecast/events';
 import { T0 } from '../src/data/priors';
 import { MODEL_VERSION, T_END } from '../src/data/priors';
@@ -202,7 +202,7 @@ export function render(r: SyncResult): string {
     })));
     L.push('', `分位是读数在模型预测分布里的位置，只用读数时刻之前知道的信息加权：时刻更早的读数，日期更早的事件，以及其余事件“截至读数时刻`
       + `（不晚于现实同步到的日期）未发生”；低于 ${PIT_REVIEW_LO} 或高于 ${PIT_REVIEW_HI} 就落在 80% 区间之外。`
-      + '同一误差链（同一观测量、同一口径版本）上第二条起，分位以链上更早的读数为条件。'
+      + '同一误差链（同一观测量、同一口径版本）上第二条起，分位以链上更早的读数为条件。公开能力读数的分位对世界线和发布滞后 β 一起加权（见「发布滞后」）。'
       + '模型中位是模型读数本身（不含读数误差；收入含每份额收入漂移的中心）。“记录时的分位”是读数第一次出现时算的，审核触发看它。');
     const notes = r.rows.flatMap((x) => [
       ...(x.chain
@@ -213,6 +213,21 @@ export function render(r: SyncResult): string {
     ]);
     if (notes.length) L.push('', ...notes);
   }
+  L.push('');
+
+  // ---- 发布滞后（v1.5.1）
+  L.push('## 发布滞后', '');
+  const lg = r.releaseLag, sp = lg.spec;
+  L.push(`公开能力读数（时间跨度、翻倍时间、能力指数）对应世界线在 t − D(t) 的状态：D(t) = ${formatNumber(sp.d0Years)} + clamp(β·(t − ${T0.toFixed(1)}), `
+    + `−${formatNumber(sp.maxCatchUpYears)}, ${formatNumber(sp.maxExtraYears)}) 年；β（滞后每年多出几年）在似然里对下面几个节点求和（observations.ts 的 RELEASE_LAG）。`
+    + '内部读数（frontier: internal）不加滞后。', '');
+  // 情形的文字只对 RELEASE_LAG 自己的节点：传进来的设定节点不同（数或个数对不上）就不写情形，免得配错
+  const casesMatch = sp.betas.length === RELEASE_LAG.betas.length && sp.betas.every((b, k) => b === RELEASE_LAG.betas[k]);
+  L.push(...table(['β', '情形', '先验', '本周后验'], sp.betas.map((b, k) => [
+    formatNumber(b), casesMatch ? (RELEASE_LAG.cases[k] ?? '') : '', formatPct(sp.weights[k]), formatPct(lg.now[k]),
+  ])));
+  L.push('', lg.informative ? '后验是本周全部读数推断的发布滞后（对世界线加权求和）。只看公开读数，分不清“内部真的放慢”和“扣着不发”，两者怎么分主要由 β 的先验定；能分开它们的是内部读数。'
+    : '本周没有随 β 变的读数，后验就是先验。');
   L.push('');
 
   // ---- 未进似然的读数

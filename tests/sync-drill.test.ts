@@ -3,7 +3,7 @@
 // 以及 2019 年起跑的世界线与回测同一组参数、同一套方程。
 import { describe, expect, it } from 'vitest';
 import {
-  calibrate, DISTRIBUTION_BY_QUANTITY, logLikelihoods, logLikelihoodsFromPlan, planObservations, predict, weightsFromLogLik, Z975,
+  calibrate, DISTRIBUTION_BY_QUANTITY, logLikelihoods, logLikelihoodsFromPlan, NO_RELEASE_LAG, planObservations, predict, weightsFromLogLik, Z975,
   type Observation,
 } from '../src/forecast/calibrate';
 import {
@@ -247,7 +247,7 @@ describe('与每周同步共用的似然和分位（逐位相同）', () => {
   ];
 
   it('logLikelihoodsFromPlan 等于 logLikelihoods；planObservations 不传起点时照旧', () => {
-    const a = logLikelihoods(ens, list);
+    const a = logLikelihoods(ens, list, NO_RELEASE_LAG);
     const b = logLikelihoodsFromPlan(ens.n, planObservations(list, gridEnd), (o) => predict(ens, o));
     expect(sameBits(a.logLik, b.logLik)).toBe(true);
     expect(b.used).toEqual(a.used);
@@ -261,9 +261,9 @@ describe('与每周同步共用的似然和分位（逐位相同）', () => {
     const chains = new Map(planObservations(list, gridEnd).flatMap((p) => (p.chain ? [[p.obs, p.chain] as const] : [])));
     for (const obs of list) {
       const earlier = list.filter((o) => o.t < obs.t);
-      const w = earlier.length ? calibrate(ens, earlier).weights : null;
+      const w = earlier.length ? calibrate(ens, earlier, null, NO_RELEASE_LAG).weights : null;
       const pos = chains.get(obs) ?? null;
-      const a = predictiveQuantile(ens, obs, w, pos);
+      const a = predictiveQuantile(ens, obs, w, pos, NO_RELEASE_LAG);
       const b = drillPit(ens.n, obs, (o) => predict(ens, o), w, pos);
       expect(Object.is(a.pit, b.pit)).toBe(true);
       expect(Object.is(a.droppedWeight, b.droppedWeight)).toBe(true);
@@ -276,7 +276,7 @@ describe('与每周同步共用的似然和分位（逐位相同）', () => {
   });
 
   it('权重走同一个 weightsFromLogLik', () => {
-    const c = calibrate(ens, list);
+    const c = calibrate(ens, list, null, NO_RELEASE_LAG);
     const w = weightsFromLogLik(logLikelihoodsFromPlan(ens.n, planObservations(list, gridEnd), (o) => predict(ens, o)).logLik);
     expect(sameBits(c.weights, w)).toBe(true);
   });

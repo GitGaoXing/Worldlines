@@ -1,7 +1,7 @@
 // 推演模式的事件似然（src/forecast/events.ts）：没有事件项时逐位不变、发生了的事件把权重集中到日期附近、“截至某日未发生”、
 // 寒冬结束的规则、模型一侧的事件日期与游戏信号面板同一口径、同步状态文件带上事件。
 import { describe, expect, it } from 'vitest';
-import { calibrate, DISTRIBUTION_BY_QUANTITY, type Observation } from '../src/forecast/calibrate';
+import { calibrate, DISTRIBUTION_BY_QUANTITY, nodeWeightsOf, type Observation } from '../src/forecast/calibrate';
 import { runEnsemble, sampleEnsemble, simulateEnsemble, SWITCH_KEYS, type Ensemble } from '../src/forecast/ensemble';
 import { EVENT_KIND_LABELS, eventLikelihood, eventLikelihoodBefore, modelEventDates } from '../src/forecast/events';
 import { normCdf } from '../src/forecast/normal';
@@ -10,7 +10,8 @@ import {
 } from '../src/forecast/signalPanel';
 import { parseSyncState, predictiveQuantile, runSync, serializeSyncState, type SyncState } from '../src/forecast/sync';
 import {
-  decimalYear, EVENT_EPS, EVENT_TIMING, REAL_EVENT_KINDS, REAL_EVENTS, REALITY_SYNCED_THROUGH, validateRealEvent, type RealEvent, type RealEventKind,
+  decimalYear, EVENT_EPS, EVENT_TIMING, REAL_EVENT_KINDS, REAL_EVENTS, REALITY_SYNCED_THROUGH, RELEASE_LAG, validateRealEvent, type RealEvent,
+  type RealEventKind,
 } from '../src/data/observations';
 import { STEPS_PER_YEAR, T0, type WorldParams } from '../src/data/priors';
 import { createInitialState } from '../src/sim/state';
@@ -270,7 +271,9 @@ describe('同步：状态文件带上事件', () => {
     const cases: [Observation, Observation[]][] = [[early, []], [late, [early]]];
     for (const [obs, earlier] of cases) {
       const base = eventLikelihoodBefore(ens, events, obs.t, asOf);
-      const want = predictiveQuantile(ens, obs, calibrate(ens, earlier, base.lik).weights);
+      const c = calibrate(ens, earlier, base.lik);
+      // 两条都是公开能力读数：分位对 (世界线, β 节点) 一起加权（发布滞后，v1.5.1）
+      const want = predictiveQuantile(ens, obs, c.weights, null, RELEASE_LAG, nodeWeightsOf(c, RELEASE_LAG));
       expect(r.rows.find((x) => x.obs.id === obs.id)!.pit).toBe(want.pit);
     }
     // 读数在事件之前：监管减速按“截至读数时刻未发生”；之后：按发生了

@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | `horizonHours` 前沿 50% 时间跨度 | [METR 时间跨度](https://metr.org/time-horizons/)和 METR 博客；METR 单篇的评估报告；三家实验室系统卡里引用的 METR 测量 | 只录前沿那一款，区间用 METR 给的。METR 说 16 小时以上不可靠，照录，在 note 里写上。时间跨度页 2026-09-08 起不再主动更新（2026-12-14 同步时核实），所以另两处也要看。只录 METR 自己测的、任务集与口径和已录的相同的数（`version` 照写）；第三方复现和实验室自测的不录。三处都没有新数时只靠 ECI |
 | `eciFrontier` Epoch 能力指数前沿纪录 | [Epoch ECI](https://epoch.ai/eci) | 只录新纪录。见第 3 节“不重复” |
+| `anthropicAECI` Anthropic 内部能力指数（v1.5.1） | Anthropic 的风险报告、系统卡与指数页 | 还没登记锚点（`ANTHROPIC_AECI_ANCHOR` 是 null），代码不收读数。三条都满足时写修订草案登记锚点：数字写在正文或表里（不是只有图）；写明方法版本；能在至少一个公开模型上与 Epoch ECI 对齐。t 取内部发布日期，`version` 写方法版本 |
 | `horizonDoublingDays` 翻倍时间 | — | 不录：由时间跨度推出，是同一信息 |
 | `aiPowerGW` 全球 AI 数据中心 IT 功率 | [Epoch 数据中心](https://epoch.ai/data/data-centers) | 按 Epoch 跟踪的合计 ÷ 覆盖率推算，区间来自覆盖率的区间，与起点锚 `ai-power-2026-12` 同一做法。Epoch 更新覆盖率或季度汇总时才录 |
 | `labRevenueUSDPerYear` OpenAI + Anthropic 年化收入 | 公司公告与 SEC 文件；没有时用首发报道（不用转述的转述） | 口径必须与 `LAB_REVENUE_LIKELIHOOD_ANCHOR` 相同：OpenAI 对投资者口径 + Anthropic run-rate。只有一家更新时，与另一家最近的数相加，t 按收入加权，做法同锚点。口径变了不录，改写修订草案（新锚点）。只有最新一条进似然，旧的照留 |
@@ -35,6 +36,8 @@
 | `anthropicAL4Share` Anthropic 研发自动化指数的 AL4+ 份额 | [Anthropic 指数页](https://www.anthropic.com/institute/measuring-pace-of-ai-development) | `version` 必须与 `AL4_ANCHOR.version` 相同。指数重做版本时不录，改写修订草案（登记新版本的锚点） |
 | `robotShipmentsPerYear` 通用机器人年产量 | Counterpoint、IFR 等的出货统计 | 人形机器人的口径比模型窄。要录就放宽区间，并在 note 写明口径差别；拿不准就只记进周报 |
 | `cogShareInUse` 认知工作在用份额 | — | 没有直接统计，暂不录。想用 RPS 省时份额（FRED `RPSGENAITSALL`）之类的劳动统计，先写修订草案说明换算，用户同意后再录 |
+
+能力读数（时间跨度、翻倍时间、ECI）默认是公开前沿：测的是已公开发布的模型，t 写发布日，代码按发布滞后对到世界线（v1.5.1，`WORLD_MODEL.md`「前沿实验室的读数」）。来源用未发布模型测、给了内部日期的（例如 METR 用内部权限测的时间跨度），写 `frontier: 'internal'`，t 写内部日期；同一款模型发布后不再录公开读数。每周看一眼实验室有没有扣着不发或集中发布，写进周报；同步报告的“发布滞后”一节给出读数推断的 β 后验。
 
 另外每周扫一遍三家实验室的博客、系统卡、风险报告，以及 METR、Epoch、AI Futures Project。目的是找第 4 节的事件，和第 5 节要的“模型表示不了的东西”。
 
@@ -64,6 +67,8 @@
 - 不同的量之间没有建相关，所以同一款模型的时间跨度和能力指数只录一个：METR 测了就录时间跨度，没测就录 ECI。
 - 来源换了口径（例如 METR 换任务集），在 `version` 里写新口径，误差链从头算。
 - 收入读数之间共用漂移，代码只让最新一条进似然，所以几条都录不算重复。
+- 公开与内部（v1.5.1）：同一款模型只算一次。内部读数录过的，发布后不再录它的公开读数；别家的公开纪录照录。
+- 同一批 AECI 数据，录了水平读数（`anthropicAECI`）就不再录由它算出的研发提速倍数（`researchSpeedup`），反过来也一样。METR 的 1.9 倍和 Anthropic 的 2.17 倍用的是同一批内部数据，只算一次。
 
 **查过但没录的**也写进周报：看到了什么、为什么不录。
 

@@ -7,8 +7,8 @@ import type { EnsembleSummary } from '../../forecast/summary';
 import { QUANTITY_LABELS, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
 import { EVENT_KIND_LABELS } from '../../forecast/events';
 import {
-  HYPOTHETICAL_READINGS, LAB_REVENUE_LIKELIHOOD_ANCHOR, OBSERVATION_QUANTITIES, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH, decimalYear, validateReading,
-  type RealEventKind, type ReadingInput,
+  FRONTIER_QUANTITIES, HYPOTHETICAL_READINGS, LAB_REVENUE_LIKELIHOOD_ANCHOR, OBSERVATION_QUANTITIES, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH,
+  RELEASE_LAG, decimalYear, quantityAcceptsReadings, validateReading, type RealEventKind, type ReadingInput,
 } from '../../data/observations';
 import { T0 } from '../../data/priors';
 import { CdfChart } from '../charts/CdfChart';
@@ -120,7 +120,7 @@ export function ObservationsPanel(p: Props) {
 
       <section class="obs__group" aria-labelledby="obs-hyp">
         <h3 class="subhead" id="obs-hyp">假设读数</h3>
-        <p class="fineprint">不是现实数据。打开一个，看“如果真测到这个数”分布会往哪边移。</p>
+        <p class="fineprint">不是现实数据。打开一个，看“如果真测到这个数”分布会往哪边移。假设的都是已公开发布的模型，按发布滞后对照（见下面输入框的说明）。</p>
         <ul class="obs__list">
           {HYPOTHETICAL_READINGS.map((o) => {
             const on = p.hypotheticals.includes(o.id);
@@ -292,7 +292,7 @@ function ReadingForm({ tEnd, onAdd }: { tEnd: number; onAdd: (r: StoredReading) 
       <label class="field">
         <span class="field__label">观测量</span>
         <select class="field__input" value={q} onChange={(e) => { setQ((e.currentTarget as HTMLSelectElement).value as ObservationQuantity); setErrors([]); }}>
-          {OBSERVATION_QUANTITIES.map((k) => <option value={k} key={k}>{QUANTITY_LABELS[k].label}</option>)}
+          {OBSERVATION_QUANTITIES.filter(quantityAcceptsReadings).map((k) => <option value={k} key={k}>{QUANTITY_LABELS[k].label}</option>)}
         </select>
       </label>
       <div class="field-row">
@@ -325,6 +325,12 @@ function ReadingForm({ tEnd, onAdd }: { tEnd: number; onAdd: (r: StoredReading) 
         <p class="fineprint">
           收入读数要和锚点同一口径：OpenAI 自己对外报的口径（不计云伙伴代售）加 Anthropic run-rate（过去 28 天按量收费 ×13 加月订阅 ×12），锚点约 {Math.round(LAB_REVENUE_LIKELIHOOD_ANCHOR.value / 1e8).toLocaleString('en-US')} 亿美元（2026 年 10 月前后）。
           模型假设每份额收入随时间涨、涨多快不确定，所以收入读数是很弱的读数；多条收入读数只用日期最新的一条，其余不会进入加权。
+        </p>
+      )}
+      {FRONTIER_QUANTITIES.includes(q) && (
+        <p class="fineprint">
+          {`按已公开发布的模型填，日期填发布日。模型里的能力是实验室内部的前沿，公开的模型落后它一段：起点约 ${formatNumber(RELEASE_LAG.d0Years * 12, 2)} 个月，`
+            + `以后多落后多少不确定（可能追回一点，也可能多落后至多 ${RELEASE_LAG.maxExtraYears} 年）。加权时按这段发布滞后对照，所以测得慢一些，一部分会被读成“扣着没发布”。`}
         </p>
       )}
       {errors.length > 0 && (

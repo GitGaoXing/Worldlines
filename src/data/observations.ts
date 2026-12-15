@@ -17,6 +17,10 @@
 //
 // v1.4（2026-12）：加可观测量 anthropicAL4Share（Anthropic AI 研发自动化指数的 AL4+ 份额）。锚点 2026-08 的 26% 只定偏移、不进似然
 // （AL4_ANCHOR，也列在 ANCHORS 里）；锚点之后还没有读数，所以 READINGS 里没有登记。误差在 logit 空间（logitnormal）。
+//
+// v1.5.1（2026-12-14，用户定）：公开能力读数的发布滞后（RELEASE_LAG）。世界线的 G 是内部前沿，能力读数测的是已公开发布的模型，
+// 读数对到 t − D(t) 时的状态，β 在似然里积掉（calibrate.ts「发布滞后」）。读数多一个字段 frontier（public | internal）；
+// 加可观测量 anthropicAECI（Anthropic 内部能力指数），只建格式、不录，锚点 ANTHROPIC_AECI_ANCHOR 还没登记。
 
 // 只从 calibrate.ts 引类型（编译后抹去），避免运行时的循环依赖；calibrate.ts 从这里引值。
 import type { Observation, ObservationQuantity } from '../forecast/calibrate';
@@ -27,8 +31,14 @@ import { T0, T_END } from './priors';
 /** 可观测量的列表（类型定义和说明见 calibrate.ts 的 ObservationQuantity）。 */
 export const OBSERVATION_QUANTITIES: readonly ObservationQuantity[] = [
   'horizonHours', 'horizonDoublingDays', 'eciFrontier', 'aiPowerGW', 'cogShareInUse', 'researchSpeedup', 'robotShipmentsPerYear', 'labRevenueUSDPerYear',
-  'anthropicAL4Share',
+  'anthropicAL4Share', 'anthropicAECI',
 ];
+
+/**
+ * v1.5.1：前沿能力读数（时间跨度、翻倍时间、ECI）。只有它们分公开前沿与内部前沿（Observation.frontier）：公开的按发布滞后对到世界线
+ * （RELEASE_LAG），内部的对到读数时刻。anthropicAECI 本身就是内部前沿（内部发布日期），不写 frontier。
+ */
+export const FRONTIER_QUANTITIES: readonly ObservationQuantity[] = ['horizonHours', 'horizonDoublingDays', 'eciFrontier'];
 
 /**
  * 各量的误差分布：正的读数用 lognormal，份额和能力指数（分数，线性刻度）用 normal；
@@ -37,6 +47,7 @@ export const OBSERVATION_QUANTITIES: readonly ObservationQuantity[] = [
 export const DISTRIBUTION_BY_QUANTITY: Readonly<Record<ObservationQuantity, 'lognormal' | 'normal' | 'logitnormal'>> = {
   horizonHours: 'lognormal', horizonDoublingDays: 'lognormal', eciFrontier: 'normal', aiPowerGW: 'lognormal', cogShareInUse: 'normal',
   researchSpeedup: 'lognormal', robotShipmentsPerYear: 'lognormal', labRevenueUSDPerYear: 'lognormal', anthropicAL4Share: 'logitnormal',
+  anthropicAECI: 'normal',
 };
 
 /** 月份天数（平年）。只用于把日期换成小数年。 */
@@ -72,6 +83,17 @@ const OPENAI_RR_NOV_SRC = 'https://techcrunch.com/2026/12/04/openais-annualized-
 const ANTHROPIC_FWP_SRC = 'https://www.sec.gov/Archives/edgar/data/2130357/000162828026072949/anthropicpbc-fwpipowebsi.htm';
 const COUNTERPOINT_HUMANOID = 'https://counterpointresearch.com/en/insights/global-humanoid-robot-shipments-soar-nearly-300-percent-yoy-in-h1-2026';
 const ANTHROPIC_AL_INDEX = 'https://www.anthropic.com/institute/measuring-pace-of-ai-development';
+// v1.5.1 发布滞后的证据（修订草案 sync/drafts/internal-lead.md 第 2 节；2026-12-14 读过原文的标“打开过”，见 RELEASE_LAG 的 note）。
+const ANTHROPIC_AIRD_RISK_2026_12 = 'https://www.anthropic.com/dec-2026-aird-risk-update';
+const ANTHROPIC_ALIGNMENT_RISK_2026_12 = 'https://www.anthropic.com/dec-2026-alignment-risk-update';
+const AMODEI_PACE_PART2 = 'https://darioamodei.com/post/we-must-pace-the-frontier-part-2';
+const ANTHROPIC_GLASSWING = 'https://www.anthropic.com/glasswing';
+const OPENAI_GPT4_REPORT = 'https://cdn.openai.com/papers/gpt-4.pdf';
+const OPENAI_PACING_2026_08 = 'https://openai.com/index/pacing-model-development-cyber-capabilities/';
+const OPENAI_CONTROL_2026_11 = 'https://openai.com/index/people-must-remain-in-control-of-the-future/';
+const OPENAI_GPT63_ASTRA_CARD = 'https://deploymentsafety.openai.com/gpt-6-3-astra';
+const GOOGLE_GEMINI_4_ARGON = 'https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-4-argon/';
+const EPOCH_ECI_CSV = 'https://epoch.ai/data/eci_scores.csv';
 
 // ============================================================================
 // 起点锚（2027 年之前，不进入似然）
@@ -171,6 +193,69 @@ export const LAB_REVENUE_DRIFT = {
     + '所以 μ̄ 取 1.0（最近的每份额增速，在 2025 年各在用代理 0.9–1.15 的范围内），σ_μ 取 0.6（95% 区间 −0.2 到 2.2，盖住观测到的全部半年值，也盖住“每份额收入不再涨”）。'
     + '只适合锚点后一两年内的读数：常数漂移越往后越不现实（收入不可能无限超过被替代的工资），方差同步变大所以不会误推权重。依据薄（约两年、8 个季度），世界模型升版本时要用新数据重估。',
 } as const;
+
+/**
+ * v1.5.1：公开能力读数的发布滞后的设定（calibrate.ts「发布滞后」用）。
+ * 世界线的 G 是内部前沿：实验室手里最强的模型，含没发布的（a_R0、研究提速的先验本来就按实验室内部的研发速度定）。能力读数（时间跨度、翻倍时间、
+ * ECI）测的是已公开发布的模型，日期取发布日。公开读数在时刻 t 对应世界线在 s(t) = t − D(t) 的状态：
+ *   D(t) = D₀ + ΔL(t)，ΔL(t) = clamp(β·(t − T₀), −B, L_cap)，ΔL(T₀) = 0。
+ * 起点锚（H₀、ECI_FRONTIER_START）的含义不变，是“T₀ 时的公开前沿”，只取增量：log10 H_公开(t) = log10 H(T₀) + [log10 H(s(t)) − log10 H(T₀ − D₀)]；
+ * 早于 T₀ 的 H 用第一个季度的增速往回推（与 AL4+ 的 al4ShareFromG 同一窗口）。β ≤ 1，所以 s(t) 不倒退。
+ * β 不进世界线抽样（方程、先验、随机数流都不动），在似然里对 betas 各节点按 weights 求和：β 是一条世界线上所有公开能力读数共用的潜变量。
+ * 内部读数（Observation.frontier = 'internal'，以及 anthropicAECI）对应 s(t) = t，仍相对 T₀ − D₀：log10 H_内部(t) = log10 H(T₀) + log10 H(t) − log10 H(T₀ − D₀)。
+ * 只用于推演的似然、同步报告和回测演练；游戏和信号面板不读它（游戏里的读数由同一套方程生成，没有发布滞后）。
+ * 都是判断值（用户 2026-12-14 定，照修订草案 sync/drafts/internal-lead.md 的建议）。以后只按实验室的发布行为调，不按读数调。
+ */
+export interface ReleaseLagSpec {
+  /** D₀：起点（推演 T₀；回测演练是 2019.0）时的发布滞后，年。 */
+  d0Years: number;
+  /** β 的节点：发布滞后每年多出几年（负的是追回）。 */
+  betas: readonly number[];
+  /** 各节点的先验权重，和为 1。 */
+  weights: readonly number[];
+  /** B：最多追回几年（ΔL ≥ −B）。 */
+  maxCatchUpYears: number;
+  /** L_cap：最多多落后几年（ΔL ≤ L_cap）。 */
+  maxExtraYears: number;
+}
+
+export const RELEASE_LAG: ReleaseLagSpec & {
+  cases: readonly string[]; d0Note: string; betaNote: string; capNote: string; evidence: string; source: string;
+} = {
+  d0Years: 0.2,
+  betas: [-0.2, 0, 0.15, 0.35, 0.7],
+  weights: [0.10, 0.25, 0.30, 0.25, 0.10],
+  maxCatchUpYears: 0.1,
+  maxExtraYears: 1,
+  /** 各节点对应的情形（同步报告的 β 后验表用）。 */
+  cases: [
+    '补发：扣着的模型陆续发布，公开前沿追近内部',
+    '照常：别家照常发布，公开前沿跟得上',
+    '一家扣着：领先的一家不发，别家略落后',
+    '两家扣着，或普遍放慢发布',
+    '普遍扣着：三家都基本停发前沿模型',
+  ],
+  d0Note: 'D₀ = 0.2 年（约 2.4 个月），固定，等级 C：内部部署或训完到公开有同等能力的模型，近来约 1–3 个月（Anthropic Model 3 到 Mythos 5.2；'
+    + 'Model 4 训完后 1–2 个月，11-17 发布的 GPT-6.2 Astra 与它相当）；GPT-4 那时是 7 个月（2022-08 训完，2023-03 发布）。只通过“内部的加速晚 D₀ 才看得到”起作用，量级小',
+  betaNote: 'β 五个节点 −0.2 / 0 / 0.15 / 0.35 / 0.7，先验权重 10 / 25 / 30 / 25 / 10%，中位 0.15，等级 D。往上的证据：Anthropic 暂停新前沿模型的通用发布，'
+    + 'Model 7 不打算部署；METR 说 Anthropic 发布前扣得更久了。一家实验室自己的滞后每年增长约 0.1–0.13 年（Anthropic 只用已发布模型、按公开日期 1.9 倍，'
+    + '按内部日期 2.17 倍；METR 只看已发布 1.7 倍、加内部模型 1.9 倍，断点后斜率之比约 0.88–0.89）。往下的证据：OpenAI、Google 照常发布'
+    + '（GPT-6.3 Astra 2026-12-11 发布，距 6.2 只 24 天；Gemini 4 Argon 两周内全面开放）；Anthropic 的暂停挂在滥用分类器上，是有条件的；'
+    + 'METR 2026-11 没看到公开前沿的斜率变化。公开前沿是三家里最高的那个，领先的一家扣着、别家照常发布时，公开前沿的滞后涨得比这一家慢，'
+    + '所以中位 0.15 可能偏快；中位取 0 的敏感度见 WORLD_MODEL.md「校准与回测」',
+  capNote: 'B = 0.1 年，等级 D：发布前的评估至少要几周（Gemini 4 Argon 分阶段约两周，GPT-4 六个月），总滞后不低于约 1 个月。'
+    + 'L_cap = 1 年，等级 C：三家都不发时，公开前沿落到还在发布的下一家；Grok 4.7（156.46）比前沿 Fable 5.2（172.35）低约 16 分，约合 2026 年公开前沿一年的进展（每年 16.45 分）',
+  evidence: '原文（2026-12-14 打开过）：Anthropic AI R&D Risk Update（2026-12-10，Model 7“we have not publicly deployed this model and do not plan to”，'
+    + 'Model 5、6、7 都没公开发布）；Anthropic Alignment Risk Update（同日）；Amodei《We Must Pace the Frontier, Part 2》（“paused the general release of new frontier models”，'
+    + '页面只写 2026-11，具体日期没核实）；Project Glasswing（2026-04-07，Mythos Preview 不普遍开放；它 2026-02-24 开始内部使用只见于转述，没核实）；'
+    + 'METR 2026-11-05（“holding onto more recent models for slightly longer”）与 2026-11-20；GPT-4 技术报告（“finished training in August of 2022”）；'
+    + 'OpenAI 2026-08-18 与 2026-11-30（9 月暂停的是训练和评估，不是发布；时长没核实）；GPT-6.3 Astra 系统卡（2026-12-11，更强的内部模型“has not yet been publicly released”）；'
+    + 'Gemini 4 Argon 发布文（2026-09-30 先给受信任的防御方，10-13 起 API 全球可用）。'
+    + '没打开：Claude Fable 5.2 & Mythos 5.2 系统卡（PDF 超过 10 MB）。Epoch ECI 表（12-13 / 12-14 版）这次没重开，用的是 12-12 调研和 W51 同步读过的数。'
+    + '没用：网上流传的“Model 8”、二手报道里的 OpenAI 内部模型与 Amodei 帖子转述',
+  source: `${ANTHROPIC_AIRD_RISK_2026_12} ; ${ANTHROPIC_ALIGNMENT_RISK_2026_12} ; ${AMODEI_PACE_PART2} ; ${ANTHROPIC_GLASSWING} ; ${METR_RD_ASSESSMENT} ; ${METR_Q4_2026} ; `
+    + `${OPENAI_GPT4_REPORT} ; ${OPENAI_PACING_2026_08} ; ${OPENAI_CONTROL_2026_11} ; ${OPENAI_GPT63_ASTRA_CARD} ; ${GOOGLE_GEMINI_4_ARGON} ; ${EPOCH_ECI_CSV}`,
+};
 /** Counterpoint：2026 年人形机器人全年出货预计超过 5 万台（上半年超过 2.2 万台）。 */
 export const HUMANOID_SHIPMENTS_2026 = 50e3;
 /**
@@ -198,12 +283,47 @@ export const AL4_ANCHOR = {
   version: '首发版（数据截至 2026-08，2026-09 发布）',
 } as const;
 
+/**
+ * v1.5.1：anthropicAECI（Anthropic 内部能力指数，按内部发布日期）的锚点。锚点只定偏移、不进似然，做法同 AL4_ANCHOR。
+ * 模型侧（calibrate.ts 的 predict）：AECI(t) = 锚点值 + AECI_POINTS_PER_DOUBLING/log10 2 × (log10 H(t) − log10 H(t_锚))，H 是世界线状态，
+ * 只用它的增量（内部前沿的增长，不加发布滞后；水平由锚点定）；早于推演起点的 H 用第一个季度的增速往回推。
+ */
+export interface AeciAnchor {
+  /** 锚点模型的内部发布日期（小数年）。 */
+  t: number;
+  /** 那款模型的 AECI，分。 */
+  value: number;
+  asOf: string;
+  source: string;
+  /** 指数的方法版本：只有与锚点同一版本的读数才进似然。 */
+  version: string;
+  /** 怎么与 Epoch ECI 对齐：在哪款公开模型上、两边各是多少。 */
+  alignment: string;
+}
+
+/**
+ * 还没登记（null）：先只建格式、不录（用户 2026-12-14 定）。三条都满足才登记锚点、开始录读数：
+ * 1. 数字写在正文或表里（2026-12 只有风险更新的图和工作论文里的约 186）；
+ * 2. 写明方法版本；
+ * 3. 能在至少一款公开模型上与 Epoch ECI 对齐定锚。
+ * 没登记时 AECI 读数校验不过（validateReading），也不进似然（planObservations 跳过）。
+ * 不重复计数：同一批 AECI 数据，录了水平读数就不再录由它算出的研究提速倍数（researchSpeedup），反过来也一样。
+ */
+export const ANTHROPIC_AECI_ANCHOR: AeciAnchor | null = null;
+
+/**
+ * AECI 与时间跨度的换算，分/翻倍：先按 Epoch ECI 的每 5 分一次翻倍（ECI_POINTS_PER_DOUBLING）。两个指数的刻度不一定相同，录读数时误差放宽：
+ * 风险更新说 Model 7 那一档的分辨力只有约四分之一（ANTHROPIC_AIRD_RISK_2026_12）。等级 D，登记锚点时一并复核。
+ */
+export const AECI_POINTS_PER_DOUBLING = ECI_POINTS_PER_DOUBLING;
+
 export const ANCHORS: readonly Observation[] = [
   {
     id: 'metr-horizon-2026-11', quantity: 'horizonHours', t: decimalYear('2026-11-20'),
     value: METR_HORIZON_H, ci95: METR_HORIZON_CI95, distribution: 'lognormal', role: 'anchor',
     label: '前沿模型 50% 时间跨度（OpenAI GPT-6 Astra 40 h，Anthropic Opus 5.5 39 h；都是 9 月发布的）', source: METR_Q4_2026, asOf: '2026-11-20',
-    note: 'METR 说 16 小时以上的读数不可靠。H0 的先验中位是 60 h：到年底前沿已是 11 月发布的三款模型，ECI 比这两款高 2.5–4 分（约 0.5–0.8 次翻倍）；METR 的趋势线在 2027 年初约 53–63 h',
+    note: 'METR 说 16 小时以上的读数不可靠。H0 的先验中位是 60 h：到年底前沿已是 11 月发布的三款模型，ECI 比这两款高 2.5–4 分（约 0.5–0.8 次翻倍）；METR 的趋势线在 2027 年初约 53–63 h。'
+      + 'H0 是 2027-01-01 的公开前沿（已发布的模型）；v1.5.1 起公开能力读数按发布滞后对到世界线（RELEASE_LAG），只取相对起点的增量',
   },
   {
     id: 'metr-horizon-gemini-3-pro', quantity: 'horizonHours', t: decimalYear('2025-11-18'),
@@ -221,7 +341,7 @@ export const ANCHORS: readonly Observation[] = [
     id: 'eci-frontier-anthropic-2026-11', quantity: 'eciFrontier', t: decimalYear('2026-11-09'),
     value: ECI_FRONTIER_START, ci95: ECI_FRONTIER_START_CI, distribution: 'normal', role: 'anchor',
     label: 'Epoch 能力指数：Anthropic Claude Fable 5.2（2026 年底的最高纪录）', source: EPOCH_ECI, asOf: '2026-11-09',
-    note: 'eciFrontier 这个观测量的起点就是它。区间是 Epoch 给的',
+    note: 'eciFrontier 这个观测量的起点就是它，是公开前沿（v1.5.1 起公开读数按发布滞后对到世界线，RELEASE_LAG）。区间是 Epoch 给的',
   },
   {
     id: 'eci-frontier-google-2026-11', quantity: 'eciFrontier', t: decimalYear('2026-11-18'),
@@ -312,6 +432,9 @@ export const ANCHORS: readonly Observation[] = [
  *   { id: 'anthropic-al4-2027-08', quantity: 'anthropicAL4Share', t: decimalYear('2027-08'), value: 0.6, logitSd: 0.5,
  *     distribution: 'logitnormal', role: 'reading', version: AL4_ANCHOR.version, label: '…', source: '…', asOf: '2027-08' }
  * 不确定度给 logitSd（logit 空间的标准差）或 ci95（份额的 95% 区间）。
+ * 能力读数（v1.5.1）：已公开发布的模型不写 frontier（= 公开，t 取发布日，按发布滞后对到世界线）；来源给了未发布模型的读数和内部日期时
+ * （例如 METR 用内部权限测的时间跨度）写 frontier: 'internal'，t 取内部日期。它和公开读数同一个量、同一版本，走同一条误差链。
+ * 同一款模型只算一次：内部读数录过的，发布后不再录它的公开读数（别家的公开纪录照录）。
  */
 export const READINGS: readonly Observation[] = [];
 
@@ -529,6 +652,13 @@ export const READING_ERROR_CORRELATION: Readonly<Record<ObservationQuantity, Rea
     f: 0.3,
     fNote: '每次发布量的是那一段时间的项目构成，评审在各项任务上的随机差也是那一次自己的；任务篮和评审的系统偏差共用',
   },
+  anthropicAECI: {
+    tauYears: 3,
+    tauNote: 'v1.5.1，只建格式、还没有读数。同一方法版本的 AECI 用同一套基准和拟合，加上固定的“每 5 分一次翻倍”换算，误差各期共用、持续存在（同 eciFrontier）；'
+      + '方法换版本时 version 变，链重新开始。取 3 年',
+    f: 0.5,
+    fNote: '一款内部模型的分数取决于给它跑了哪些评估；前沿是一级一级跳的。同 eciFrontier，约一半',
+  },
   labRevenueUSDPerYear: null,
 };
 
@@ -635,8 +765,10 @@ export interface ReadingInput {
   sd?: number;
   /** logit 空间的标准差（v1.4，只用于 AL4+ 份额这类 logitnormal 的量）。 */
   logitSd?: number;
-  /** 读数口径的版本（v1.4）。AL4+ 份额不填时默认是锚点的版本（AL4_ANCHOR.version）。 */
+  /** 读数口径的版本（v1.4）。AL4+ 份额不填时默认是锚点的版本（AL4_ANCHOR.version）；AECI 同理（ANTHROPIC_AECI_ANCHOR）。 */
   version?: string;
+  /** v1.5.1：能力读数测的是公开前沿还是内部前沿（只用于 FRONTIER_QUANTITIES；不填 = 公开）。 */
+  frontier?: string;
   label?: string;
   source?: string;
   asOf?: string;
@@ -688,6 +820,13 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
   if (input.logSd !== undefined && (dist !== 'lognormal' || !(input.logSd > 0))) errors.push('对数标准差只用于正的读数，且必须大于 0');
   if (input.sd !== undefined && (dist !== 'normal' || !(input.sd > 0))) errors.push('标准差只用于按线性刻度计误差的读数（份额、能力指数），且必须大于 0');
   if (input.logitSd !== undefined && (dist !== 'logitnormal' || !(input.logitSd > 0))) errors.push('logit 标准差只用于 AL4+ 份额这类按 logit 计误差的读数，且必须大于 0');
+  if (input.frontier !== undefined) {
+    if (!(FRONTIER_QUANTITIES as readonly string[]).includes(q)) errors.push(`只有前沿能力读数（${FRONTIER_QUANTITIES.join('、')}）分公开与内部（frontier）`);
+    else if (input.frontier !== 'public' && input.frontier !== 'internal') errors.push(`frontier 只能是 public 或 internal（现在是 ${input.frontier}）`);
+  }
+  if (q === 'anthropicAECI' && ANTHROPIC_AECI_ANCHOR === null) {
+    errors.push('Anthropic 内部能力指数（AECI）还没有登记锚点（ANTHROPIC_AECI_ANCHOR）：先只建了格式，满足 observations.ts 里写的三条再录');
+  }
   if (errors.length) return { ok: false, errors };
   const obs: Observation = {
     id: `user-${q}-${input.tStart !== undefined ? `${input.tStart}-` : ''}${input.t}`,
@@ -700,6 +839,14 @@ export function validateReading(input: ReadingInput, tEnd: number = T_END): Vali
   if (input.sd !== undefined) obs.sd = input.sd;
   if (input.logitSd !== undefined) obs.logitSd = input.logitSd;
   if (q === 'anthropicAL4Share') obs.version = input.version ?? AL4_ANCHOR.version;
+  else if (q === 'anthropicAECI' && ANTHROPIC_AECI_ANCHOR !== null) obs.version = input.version ?? ANTHROPIC_AECI_ANCHOR.version;
   else if (input.version !== undefined) obs.version = input.version;
+  if (input.frontier === 'internal') obs.frontier = 'internal';
+  else if (input.frontier === 'public') obs.frontier = 'public';
   return { ok: true, observation: obs };
+}
+
+/** 这个量现在能不能录读数（报告页的输入框只列能录的）：AECI 要先登记锚点。 */
+export function quantityAcceptsReadings(q: ObservationQuantity): boolean {
+  return q !== 'anthropicAECI' || ANTHROPIC_AECI_ANCHOR !== null;
 }

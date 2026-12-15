@@ -24,8 +24,10 @@ import { START } from './start2027';
  * θ 固定 1）推演输出与 v1.4 逐位相同（PriorModel、priorsFor）。
  * 版本进了推演报告的缓存键（ui/forecast/config.modelFingerprint）、信号面板侧缓存的版本（ui/meta/panelCache）和揭晓记录（ui/meta/runMeta），
  * 改版本即作废前两者；存档不带它（v1.4 给旧存档补 v、λ_AL 的办法见 patchWorldParamsV14，v1.5 补 θ = 1 见 patchWorldParamsV15）。
+ * v1.5.1（用户 2026-12-14 定）：只改观测模型——公开能力读数的发布滞后（observations.ts 的 RELEASE_LAG，calibrate.ts「发布滞后」）。
+ * 方程、先验（PRIORS）、随机数流都不变，没有读数时推演逐位不变；先例是 v1.3.1 的小版本号。
  */
-export const MODEL_VERSION = 'v1.5';
+export const MODEL_VERSION = 'v1.5.1';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 

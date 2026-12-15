@@ -2,6 +2,7 @@
 // 世界线从 2019 年初起跑，按时间顺序喂入 2019–2026 年的真实读数（METR 时间跨度、Epoch 能力指数两条前沿纪录序列，分开算），
 // 每条读数用更早的读数加权，算它的预测分位；判定分位是否大致均匀。计算全在 src/forecast/drill.ts（纯函数），数据在 src/data/drill2019.ts，
 // 这里只排版。默认 5,000 条世界线、种子 20190101（DRILL_RUNS、DRILL_SEED；判定只对默认设定有效）。
+// v1.5.1：观测模型带发布滞后（RELEASE_LAG，起点换成世界线的起点 lines.t0，即 2019.0），判定和退出码按它；另列一份只用 D₀ 的结果对照（β 的先验是按 2026 年底的证据定的）。
 //
 // 用法：npm run sync:drill -- [--n 条数] [--seed 种子] [--out 文件] [--json 文件]
 //   --out：报告写到文件（默认打印到标准输出）。--json：另存一份 JSON（每条读数的分位、判定）。用时打印到标准错误。
@@ -12,8 +13,8 @@ import { dirname, resolve } from 'node:path';
 import {
   DRILL_CRITERIA, DRILL_DATA_VINTAGE, DRILL_RUNS, DRILL_SEED, DRILL_SERIES, METR_UNRELIABLE_ABOVE_H, type DrillReading,
 } from '../src/data/drill2019';
-import { ECI_POINTS_PER_DOUBLING, READING_ERROR_CORRELATION } from '../src/data/observations';
-import { ESS_WARN_FRACTION } from '../src/forecast/calibrate';
+import { ECI_POINTS_PER_DOUBLING, READING_ERROR_CORRELATION, RELEASE_LAG } from '../src/data/observations';
+import { ESS_WARN_FRACTION, releaseLagD0Only } from '../src/forecast/calibrate';
 import { runDrillSeries, simulateDrillLines, type DrillSeriesResult } from '../src/forecast/drill';
 import { PIT_REVIEW_HI, PIT_REVIEW_LO } from '../src/forecast/sync';
 import { formatCount, formatPct } from '../src/ui/format';
@@ -116,13 +117,21 @@ function renderSeries(r: DrillSeriesResult<DrillReading>): string[] {
     + `${r.lowFinalEss ? `，低于 ${formatPct(ESS_WARN_FRACTION)}：后面几条的分位由少数世界线决定，蒙特卡洛噪声大` : ''}。`
     + (r.lowEssFrom ? `算分位用的权重从 ${r.rows.find((x) => x.obs.id === r.lowEssFrom)?.obs.model ?? r.lowEssFrom} 起有效样本低于 ${formatPct(ESS_WARN_FRACTION)}，这以后的分位噪声大。` : ''));
   if (r.skipped.length) L.push(`- 似然跳过的读数（不该有）：${r.skipped.map((x) => `${x.id}（${x.reason}）`).join('；')}。`);
+  if (r.betaPosterior) {
+    L.push(`- 发布滞后 β 的后验（全部读数加权后；先验 ${betaList(r.releaseLag.weights)}）：${betaList(r.betaPosterior)}。`);
+  }
   const lo = r.pits.filter((p) => p < 0.5).length;
   L.push(`- 分位列表（按日期）：${r.pits.map((p) => p.toFixed(3)).join('、')}。低于 0.5 的 ${lo} 条，高于等于 0.5 的 ${r.pits.length - lo} 条。`);
   L.push('');
   return L;
 }
 
-function render(results: DrillSeriesResult<DrillReading>[], a: Args, simSeconds: number): string {
+/** β 各节点的权重：“β −0.2 10%、0 25%、……”。 */
+const betaList = (w: readonly number[]): string => RELEASE_LAG.betas.map((b, k) => `${b} ${formatPct(w[k])}`).join('、');
+
+function render(
+  results: DrillSeriesResult<DrillReading>[], d0Only: DrillSeriesResult<DrillReading>[], a: Args, simSeconds: number, tStart: number,
+): string {
   const L: string[] = [];
   const isDefault = a.n === DRILL_RUNS && a.seed === DRILL_SEED;
   L.push('# 回测演练：2019 年起跑，按时间顺序喂入 2019–2026 年的真实读数', '');
@@ -132,11 +141,26 @@ function render(results: DrillSeriesResult<DrillReading>[], a: Args, simSeconds:
   L.push(`判定标准（${DRILL_CRITERIA.decided} 定，第一次运行之前写死，PLAN.md「现实同步」→「上线前的验收」）：两条序列分开算，每条的分位个数记作 n，`
     + `两条都要满足 KS 距离 < ${DRILL_CRITERIA.ksCoef}/√n，且落在 80% 区间之外的条数 ≤ Binomial(n, ${DRILL_CRITERIA.outsideProb}) 的 ${DRILL_CRITERIA.outsideQuantile * 100}% 分位。`
     + '读数之间相关，两个检验偏宽松，结果照列。没过就触发一次世界模型审核，不调参数、不换种子、不改判定。', '');
+  L.push(`观测模型与每周同步相同，含发布滞后（v1.5.1，observations.ts 的 RELEASE_LAG）：公开纪录对应世界线在 t − D(t) 的状态，`
+    + `D(t) = ${RELEASE_LAG.d0Years} + clamp(β·(t − ${tStart.toFixed(1)}), −${RELEASE_LAG.maxCatchUpYears}, ${RELEASE_LAG.maxExtraYears}) 年，β 取 ${RELEASE_LAG.betas.join(' / ')}，`
+    + `先验权重 ${RELEASE_LAG.weights.map((w) => formatPct(w)).join(' / ')}，在似然里求和。β 的先验是按 2026 年底的证据定的，用到 2019 年起的读数不对题，`
+    + '所以下面另列一份只用起点滞后 D₀ 的结果（不判定，只对照）。', '');
   L.push('## 总判定', '');
   L.push(...table(['序列', 'n', 'KS D（界）', '80% 外（界）', '最终有效样本', '判定'], results.map((r) => [
     r.spec.label, String(r.verdict.n), `${r.verdict.ks.d.toFixed(3)}（${r.verdict.ks.bound.toFixed(3)}）`,
     `${r.verdict.outside.count}（${r.verdict.outside.bound}）`, `${formatCount(Math.round(r.finalEss))}（${formatPct(r.finalEssFraction)}）`, yes(r.verdict.pass),
   ])));
+  L.push('');
+  L.push('## 对照：只用起点滞后 D₀（β 恒为 0）', '');
+  L.push(...table(['序列', 'n', 'KS D（界）', '80% 外（界）', '最终有效样本', '判定'], d0Only.map((r) => [
+    r.spec.label, String(r.verdict.n), `${r.verdict.ks.d.toFixed(3)}（${r.verdict.ks.bound.toFixed(3)}）`,
+    `${r.verdict.outside.count}（${r.verdict.outside.bound}）`, `${formatCount(Math.round(r.finalEss))}（${formatPct(r.finalEssFraction)}）`, yes(r.verdict.pass),
+  ])));
+  L.push('');
+  for (const r of d0Only) {
+    const lo = r.rows.filter((x) => x.pit !== null && x.pit < PIT_REVIEW_LO).length, hi = r.rows.filter((x) => x.pit !== null && x.pit > PIT_REVIEW_HI).length;
+    L.push(`- ${r.spec.label}：80% 区间之外偏低 ${lo} 条、偏高 ${hi} 条；分位 ${r.pits.map((p) => p.toFixed(3)).join('、')}。`);
+  }
   L.push('');
   for (const r of results) L.push(...renderSeries(r));
 
@@ -172,11 +196,12 @@ function main(): void {
   const t0 = performance.now();
   const lines = simulateDrillLines(a.n, a.seed);
   const t1 = performance.now();
-  const results = DRILL_SERIES.map((spec) => runDrillSeries(lines, spec));
+  const results = DRILL_SERIES.map((spec) => runDrillSeries(lines, spec, RELEASE_LAG));
+  const d0Only = DRILL_SERIES.map((spec) => runDrillSeries(lines, spec, releaseLagD0Only(RELEASE_LAG)));
   const t2 = performance.now();
   process.stderr.write(`推演 ${formatCount(a.n)} 条世界线用时 ${((t1 - t0) / 1000).toFixed(1)} 秒，演练计算 ${((t2 - t1) / 1000).toFixed(1)} 秒\n`);
 
-  const md = render(results, a, (t1 - t0) / 1000);
+  const md = render(results, d0Only, a, (t1 - t0) / 1000, lines.t0);
   if (a.out) {
     mkdirSync(dirname(a.out), { recursive: true });
     writeFileSync(a.out, md);
@@ -185,9 +210,10 @@ function main(): void {
 
   if (a.json) {
     const out = {
-      n: a.n, seed: a.seed, criteria: DRILL_CRITERIA, vintage: DRILL_DATA_VINTAGE,
+      n: a.n, seed: a.seed, criteria: DRILL_CRITERIA, vintage: DRILL_DATA_VINTAGE, releaseLag: RELEASE_LAG,
+      d0Only: d0Only.map((r) => ({ id: r.spec.id, verdict: r.verdict, pits: r.pits })),
       series: results.map((r) => ({
-        id: r.spec.id, label: r.spec.label, version: r.spec.version, verdict: r.verdict,
+        id: r.spec.id, label: r.spec.label, version: r.spec.version, verdict: r.verdict, betaPosterior: r.betaPosterior,
         finalEss: r.finalEss, finalEssFraction: r.finalEssFraction, lowEssFrom: r.lowEssFrom,
         anchors: r.prepared.anchors.map((x) => x.id),
         collapsed: r.prepared.collapsed.map((c) => ({ kept: c.kept.id, dropped: c.dropped.map((d) => d.id) })),

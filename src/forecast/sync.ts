@@ -25,14 +25,17 @@
 //   差一个只依赖更早各条残差的归一化因子）。
 //   每条读数第一次出现时的分位记进状态文件（recordedPits），以后不改；同一观测量按 t 相邻的两条记录分位都落在 80% 区间之外，
 //   触发一次世界模型审核（PLAN.md「读数的规矩」）。
+//   发布滞后（v1.5.1，calibrate.ts 文件头）：公开能力读数（及与它们同链的读数）的分位对 (世界线, β 节点) 一起加权：
+//   PIT = Σₖ Σᵢ Wₖᵢ·F(读数 | 世界线 i, β = βₖ) / Σ Wₖᵢ，Wₖᵢ 是更早读数给的联合权重（nodeWeightsOf）；只有一个节点时与原来逐位相同。
+//   报告另给 β 的后验（读数推断的发布滞后）。滞后处处为 0 时（ctx.releaseLag = NO_RELEASE_LAG）与 v1.5 逐位相同。
 // 现实事件只追加、不改：上次存的事件这次没了或变了，提醒（不是硬错误）。事件校验没过是硬错误，同读数。
 
-import { validateReading, validateRealEvent, type RealEvent } from '../data/observations';
+import { RELEASE_LAG, validateReading, validateRealEvent, type RealEvent, type ReleaseLagSpec } from '../data/observations';
 import type { MilestoneKey } from '../sim/world';
 import {
-  calibrate, DISTRIBUTION_BY_QUANTITY, ESS_WARN_FRACTION, kernelZ, labRevenueDriftKernel, OBSERVATION_QUANTITIES, observationKernel, observationSds,
-  chainPredictions, planObservations, predict, QUANTITY_LABELS, Z975, type CalibrationResult, type ErrorChain, type Observation, type ObservationKernel,
-  type ObservationQuantity,
+  calibrate, DISTRIBUTION_BY_QUANTITY, ESS_WARN_FRACTION, ensembleHorizonTrack, frontierReader, isPublicFrontierReading, kernelZ, labRevenueDriftKernel,
+  nodeWeightsOf, OBSERVATION_QUANTITIES, observationKernel, observationSds, chainPredictions, planObservations, predict, QUANTITY_LABELS, releaseLagIsZero,
+  Z975, type CalibrationResult, type ErrorChain, type Observation, type ObservationKernel, type ObservationQuantity,
 } from './calibrate';
 import { MILESTONE_KEYS, PARAM_COLUMNS, SERIES_KEYS, type Ensemble } from './ensemble';
 import { eventLikelihood, eventLikelihoodBefore, type EventLikelihood } from './events';
@@ -147,26 +150,87 @@ export interface PredictiveQuantile {
   note?: string;
 }
 
+/** 误差链上的条件：给定链上更早各条时这一条 z 的条件均值（每条世界线一个）与标准差。 */
+export interface ChainCondition { mu: Float64Array; s: number }
+
+/**
+ * 误差链上第 k ≥ 1 条读数的条件（chainPredictions，与似然同一个卡尔曼滤波），更早各条的模型读数由 predictOf 给；链首或不进链为 null。
+ */
+export function chainCondition(
+  n: number, chain: { chain: ErrorChain; k: number } | null, predictOf: (o: Observation) => ArrayLike<number>,
+): ChainCondition | null {
+  if (!chain || chain.k === 0) return null;
+  const z = chain.chain.members.slice(0, chain.k).map((o) => {
+    const ko = observationKernel(o), xo = predictOf(o), out = new Float64Array(n);
+    for (let i = 0; i < n; i++) out[i] = kernelZ(ko, xo[i]);
+    return out;
+  });
+  const { mu, s2 } = chainPredictions(chain.chain, z, chain.k, n);
+  return { mu: mu[chain.k], s: Math.sqrt(s2[chain.k]) };
+}
+
+/** 分位的一个混合成分（v1.5.1）：一组模型读数、它们的权重（null = 等权）、误差链上的条件（链首或不进链为 null）。 */
+export interface PitComponent {
+  pred: ArrayLike<number>;
+  weights: ArrayLike<number> | null;
+  cond: ChainCondition | null;
+}
+
+/**
+ * 两段式核（收入以外）的读数分位：Σ_c Σᵢ w_cᵢ·F(读数 | 成分 c, 世界线 i) / Σ w，模型读数不合法的剔除（剔除后其余重新归一）；
+ * 加权 p10 / p50 / p90 取全部成分的模型读数。成分是 β 的节点（发布滞后，v1.5.1）；只有一个成分时与 v1.5 的 predictiveQuantile 逐位相同。
+ * 误差链上第 k ≥ 1 条（cond 给出）F 以链上更早各条为条件（twoPieceCondCdf），更早某条在世界线 i 上的残差不合法（mu 为 NaN）的剔除。
+ */
+export function pitOfComponents(n: number, obs: Observation, comps: readonly PitComponent[]): PredictiveQuantile {
+  const K = comps.length;
+  const x = new Float64Array(K * n).fill(NaN);   // 模型读数（自然单位），剔除的为 NaN
+  const wKept = new Float64Array(K * n);
+  let wAll = 0, wSum = 0, fSum = 0;
+  const k = observationKernel(obs);
+  for (let c = 0; c < K; c++) {
+    const { pred, weights, cond } = comps[c], off = c * n;
+    for (let i = 0; i < n; i++) {
+      const wi = weights ? weights[i] : 1;
+      if (!(wi > 0)) continue;
+      wAll += wi;
+      // 更早某条的残差不合法（mu 为 NaN）时整条剔除：这样的世界线在那一条的似然里已经是 0
+      const f = cond ? (Number.isFinite(cond.mu[i]) ? kernelCdf(k, pred[i], { mu: cond.mu[i], s: cond.s }) : NaN) : kernelCdf(k, pred[i]);
+      if (f !== f) continue;
+      wKept[off + i] = wi; wSum += wi; fSum += wi * f; x[off + i] = pred[i];
+    }
+  }
+  if (!(wAll > 0)) return { pit: null, droppedWeight: 0, predicted: null, note: '所有世界线的权重都是 0' };
+  const droppedWeight = (wAll - wSum) / wAll;
+  if (!(wSum > 0)) return { pit: null, droppedWeight, predicted: null, note: '所有世界线的模型读数都不合法' };
+  const q = weightedQuantiles(x, wKept, QS);
+  return { pit: fSum / wSum, droppedWeight, predicted: [q[0], q[1], q[2]] };
+}
+
+/** 这条读数的分位要不要对 β 的节点混合：公开能力读数，或与公开能力读数在同一条误差链上（发布滞后，v1.5.1）。 */
+export function releaseLagAffects(obs: Observation, chain: { chain: ErrorChain; k: number } | null): boolean {
+  return isPublicFrontierReading(obs) || (chain !== null && chain.chain.members.some(isPublicFrontierReading));
+}
+
 /**
  * 读数在模型预测分布里的分位：Σ wᵢ·F(读数 | 世界线 i) / Σ wᵢ（权重省略 = 等权）。
  * 一般的量走 observationKernel + predict；收入走 labRevenueDriftKernel（与 logLikelihoods 的收入核同一组中心和方差）。
  * chain 是这条读数所在的误差链与它在链上的位置（planObservations 给出；不进链为 null）：位置 k ≥ 1 时 F 是以链上更早各条为条件的
  * 分布函数（twoPieceCondCdf，μ、s 来自 chainPredictions），更早某条在世界线 i 上的残差不合法的剔除；链首与不给 chain 逐位相同。
  * 收入不进链，chain 不起作用。
+ * v1.5.1：lag 是发布滞后（默认 RELEASE_LAG）。公开能力读数（及与它们同链的读数）对 β 的节点混合（pitOfComponents），
+ * nodeWeights[k] 是更早读数给的联合权重（calibrate.ts 的 nodeWeightsOf）；不给就用 weights × β 的先验权重。其余读数只有一个成分。
+ * 滞后处处为 0 时与 v1.5 逐位相同。
  * 不判断读数会不会被 logLikelihoods 跳过（那是 runSync 的事）。
  */
 export function predictiveQuantile(
   e: Ensemble, obs: Observation, weights?: ArrayLike<number> | null, chain: { chain: ErrorChain; k: number } | null = null,
+  lag: ReleaseLagSpec = RELEASE_LAG, nodeWeights: readonly ArrayLike<number>[] | null = null,
 ): PredictiveQuantile {
   const n = e.n;
-  const x = new Float64Array(n).fill(NaN);   // 模型读数（自然单位），剔除的为 NaN
-  const wKept = new Float64Array(n);
-  let wAll = 0, wSum = 0, fSum = 0;
-  const add = (i: number, wi: number, f: number, xi: number): void => {
-    if (f !== f) return;
-    wKept[i] = wi; wSum += wi; fSum += wi * f; x[i] = xi;
-  };
   if (obs.quantity === 'labRevenueUSDPerYear') {
+    const x = new Float64Array(n).fill(NaN);   // 模型读数（自然单位），剔除的为 NaN
+    const wKept = new Float64Array(n);
+    let wAll = 0, wSum = 0, fSum = 0;
     const k = labRevenueDriftKernel(e, obs);
     const sLo = Math.sqrt(k.vLo), sHi = Math.sqrt(k.vHi), lnR = Math.log(obs.value);
     for (let i = 0; i < n; i++) {
@@ -175,38 +239,41 @@ export function predictiveQuantile(
       wAll += wi;
       if (!k.ok[i]) continue;                     // aCog 比值不合法：剔除
       const r = k.r[i], below = r > 0;            // r > 0：模型低于读数，用 vLo（与 labRevenueDriftLogLik 同一规则）
-      add(i, wi, twoPieceCdf(-r / (below ? sLo : sHi), below, sLo, sHi), Math.exp(lnR - r));
+      const f = twoPieceCdf(-r / (below ? sLo : sHi), below, sLo, sHi);
+      if (f !== f) continue;
+      wKept[i] = wi; wSum += wi; fSum += wi * f; x[i] = Math.exp(lnR - r);
     }
-  } else if (chain && chain.k > 0) {
-    const k = observationKernel(obs), pred = predict(e, obs);
-    const z = chain.chain.members.slice(0, chain.k).map((o) => {
-      const ko = observationKernel(o), xo = predict(e, o), out = new Float64Array(n);
-      for (let i = 0; i < n; i++) out[i] = kernelZ(ko, xo[i]);
-      return out;
-    });
-    const { mu: muAll, s2 } = chainPredictions(chain.chain, z, chain.k, n);
-    const mu = muAll[chain.k], s = Math.sqrt(s2[chain.k]);
-    for (let i = 0; i < n; i++) {
-      const wi = weights ? weights[i] : 1;
-      if (!(wi > 0)) continue;
-      wAll += wi;
-      // 更早某条的残差不合法（mu 为 NaN）时整条剔除：这样的世界线在那一条的似然里已经是 0
-      add(i, wi, Number.isFinite(mu[i]) ? kernelCdf(k, pred[i], { mu: mu[i], s }) : NaN, pred[i]);
-    }
-  } else {
-    const k = observationKernel(obs), pred = predict(e, obs);
-    for (let i = 0; i < n; i++) {
-      const wi = weights ? weights[i] : 1;
-      if (!(wi > 0)) continue;
-      wAll += wi;
-      add(i, wi, kernelCdf(k, pred[i]), pred[i]);
-    }
+    if (!(wAll > 0)) return { pit: null, droppedWeight: 0, predicted: null, note: '所有世界线的权重都是 0' };
+    const droppedWeight = (wAll - wSum) / wAll;
+    if (!(wSum > 0)) return { pit: null, droppedWeight, predicted: null, note: '所有世界线的模型读数都不合法' };
+    const q = weightedQuantiles(x, wKept, QS);
+    return { pit: fSum / wSum, droppedWeight, predicted: [q[0], q[1], q[2]] };
   }
-  if (!(wAll > 0)) return { pit: null, droppedWeight: 0, predicted: null, note: '所有世界线的权重都是 0' };
-  const droppedWeight = (wAll - wSum) / wAll;
-  if (!(wSum > 0)) return { pit: null, droppedWeight, predicted: null, note: '所有世界线的模型读数都不合法' };
-  const q = weightedQuantiles(x, wKept, QS);
-  return { pit: fSum / wSum, droppedWeight, predicted: [q[0], q[1], q[2]] };
+  const reader = frontierReader(ensembleHorizonTrack(e), lag);
+  const predictAt = (beta: number): ((o: Observation) => Float64Array) => {
+    const cache = new Map<Observation, Float64Array>();
+    return (o) => {
+      let v = cache.get(o);
+      if (!v) { v = predict(e, o, { reader, beta }); cache.set(o, v); }
+      return v;
+    };
+  };
+  if (releaseLagIsZero(lag) || !releaseLagAffects(obs, chain)) {
+    const p = predictAt(lag.betas[0]);
+    return pitOfComponents(n, obs, [{ pred: p(obs), weights: weights ?? null, cond: chainCondition(n, chain, p) }]);
+  }
+  const comps = lag.betas.map((beta, k): PitComponent => {
+    const p = predictAt(beta);
+    let w: ArrayLike<number>;
+    if (nodeWeights) w = nodeWeights[k];
+    else {
+      const wk = lag.weights[k], out = new Float64Array(n);
+      for (let i = 0; i < n; i++) out[i] = (weights ? weights[i] : 1) * wk;
+      w = out;
+    }
+    return { pred: p(obs), weights: w, cond: chainCondition(n, chain, p) };
+  });
+  return pitOfComponents(n, obs, comps);
 }
 
 /** 读数的 95% 区间：给了 ci95 就用它，否则由 logSd / sd / logitSd 换算。没有不确定度时为 null。 */
@@ -229,7 +296,7 @@ const nonEmpty = (s: unknown): boolean => typeof s === 'string' && s.trim().leng
 
 /**
  * 同步用的读数校验：observations.ts 的 validateReading（数值、时刻、窗口、不确定度），外加 READINGS 自己的要求：
- * role 是 reading，误差分布与观测量相符，写了 id、说明、来源和数据日期，AL4+ 份额写了指数版本。返回错误列表（空 = 通过）。
+ * role 是 reading，误差分布与观测量相符，写了 id、说明、来源和数据日期，AL4+ 份额写了指数版本，AECI 写了方法版本。返回错误列表（空 = 通过）。
  */
 export function validateSyncReading(obs: Observation, tEnd: number): string[] {
   const errors: string[] = [];
@@ -237,7 +304,7 @@ export function validateSyncReading(obs: Observation, tEnd: number): string[] {
   if (!isQuantity(obs.quantity)) return [...errors, `不认识的观测量“${String(obs.quantity)}”`];
   const r = validateReading({
     quantity: obs.quantity, value: obs.value, t: obs.t, tStart: obs.tStart, ci95: obs.ci95,
-    logSd: obs.logSd, sd: obs.sd, logitSd: obs.logitSd, version: obs.version,
+    logSd: obs.logSd, sd: obs.sd, logitSd: obs.logitSd, version: obs.version, frontier: obs.frontier,
   }, tEnd);
   if (!r.ok) errors.push(...r.errors);
   if (obs.role !== 'reading') errors.push(`role 应是 reading（现在是 ${String(obs.role)}）：起点锚放 ANCHORS，假设读数放 HYPOTHETICAL_READINGS`);
@@ -245,6 +312,7 @@ export function validateSyncReading(obs: Observation, tEnd: number): string[] {
     errors.push(`误差分布应是 ${DISTRIBUTION_BY_QUANTITY[obs.quantity]}（现在是 ${String(obs.distribution)}）`);
   }
   if (obs.quantity === 'anthropicAL4Share' && !nonEmpty(obs.version)) errors.push('AL4+ 读数要写指数版本（version）');
+  if (obs.quantity === 'anthropicAECI' && !nonEmpty(obs.version)) errors.push('AECI 读数要写方法版本（version）');
   if (!nonEmpty(obs.label)) errors.push('缺说明（label）');
   if (!nonEmpty(obs.source)) errors.push('缺来源（source）');
   if (!nonEmpty(obs.asOf)) errors.push('缺数据日期（asOf）');
@@ -362,7 +430,7 @@ function storeMilestone(m: MilestoneStats): StoredMilestone {
 
 /** 读数对象的固定键序（状态文件的 diff 好读）。不在表里的键按字母序排在后面。 */
 const OBS_KEY_ORDER = [
-  'id', 'quantity', 't', 'tStart', 'value', 'ci95', 'logSd', 'sd', 'logitSd', 'distribution', 'version', 'role', 'label', 'source', 'asOf', 'note',
+  'id', 'quantity', 't', 'tStart', 'value', 'ci95', 'logSd', 'sd', 'logitSd', 'distribution', 'version', 'frontier', 'role', 'label', 'source', 'asOf', 'note',
 ] as const;
 
 /** 读数换成固定键序的普通对象（去掉值为 undefined 的键）。值原样保留。 */
@@ -514,6 +582,8 @@ export interface SyncContext {
   events?: readonly RealEvent[];
   /** 运行环境（命令行给 'node ' + process.version）。不给就不知道，摘要变了时按“原因不明”提醒。 */
   runtime?: string;
+  /** 公开能力读数的发布滞后（v1.5.1；不给 = RELEASE_LAG）。NO_RELEASE_LAG 时与 v1.5 逐位相同（测试用）。 */
+  releaseLag?: ReleaseLagSpec;
 }
 
 export interface SyncReadingRow {
@@ -553,6 +623,15 @@ export interface PreviousInfo {
 }
 
 /** 本次与上次的事件似然（报告的「事件」一节）。 */
+/** 发布滞后（v1.5.1）：β 的节点、先验与读数推断的后验。 */
+export interface SyncReleaseLag {
+  spec: ReleaseLagSpec;
+  /** 本周读数的 β 后验；没有随 β 变的读数时等于先验。 */
+  now: number[];
+  /** 本周读数里随 β 变的读数有没有（没有时后验就是先验）。 */
+  informative: boolean;
+}
+
 export interface SyncEvents {
   /** 本周用的（ctx.events 没给时为 null）。 */
   now: EventLikelihood | null;
@@ -584,6 +663,8 @@ export interface SyncResult {
   /** 没进似然的读数及原因（logLikelihoods 跳过的，加上校验没过的）。 */
   notInLikelihood: { id: string; reason: string }[];
   events: SyncEvents;
+  /** 发布滞后的 β 后验（v1.5.1）。 */
+  releaseLag: SyncReleaseLag;
   triggers: ReviewTrigger[];
   alerts: SyncAlert[];
   /** 有硬错误（自检没过、本周后验退化、读数校验没过）：命令行非零退出，也不写状态文件。 */
@@ -620,7 +701,7 @@ function selfCheckMismatches(e: Ensemble, oldWeights: ArrayLike<number>, stored:
  * （eventLikelihoodBefore：日期严格早于 t 的事件算发生了，其余种类算“截至 min(t, asOf) 未发生”）。按 t 缓存。
  */
 function conditioner(
-  e: Ensemble, readings: readonly Observation[], events: readonly RealEvent[] | null, asOf: string,
+  e: Ensemble, readings: readonly Observation[], events: readonly RealEvent[] | null, asOf: string, lag: ReleaseLagSpec,
 ): (t: number) => { c: CalibrationResult; count: number } {
   const cache = new Map<number, { c: CalibrationResult; count: number }>();
   return (t) => {
@@ -628,7 +709,7 @@ function conditioner(
     if (!hit) {
       const earlier = readings.filter((o) => o.t < t);
       const base = events ? eventLikelihoodBefore(e, events, t, asOf).lik : null;
-      hit = { c: calibrate(e, earlier, base), count: earlier.length };
+      hit = { c: calibrate(e, earlier, base, lag), count: earlier.length };
       cache.set(t, hit);
     }
     return hit;
@@ -641,6 +722,7 @@ function conditioner(
  */
 export function runSync(e: Ensemble, readings: readonly Observation[], previous: SyncState | null, ctx: SyncContext): SyncResult {
   const alerts: SyncAlert[] = [];
+  const lag = ctx.releaseLag ?? RELEASE_LAG;
   const hard = (kind: SyncAlertKind, text: string): void => { alerts.push({ kind, hard: true, text }); };
   const soft = (kind: SyncAlertKind, text: string): void => { alerts.push({ kind, hard: false, text }); };
   const notInLikelihood: { id: string; reason: string }[] = [];
@@ -683,7 +765,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
 
   // ---- 先验与本周
   const prior: PosteriorView = { milestones: milestoneTable(e, null), ess: e.n, essFraction: 1, lowEss: false, degenerate: false };
-  const nowCal = calibrate(e, valid, nowEv?.lik ?? null);
+  const nowCal = calibrate(e, valid, nowEv?.lik ?? null, lag);
   const now = viewOf(e, nowCal);
   if (now.degenerate) hard('degenerate', '本周的读数让所有世界线的权重都是 0：读数与模型完全不相容');
   else if (now.essFraction < ESS_MCMC_FRACTION) {
@@ -737,7 +819,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
         });
         prevEv = eventLikelihood(e, prevEvents, pe.asOf);
       }
-      const c = calibrate(e, prevValid, prevEv?.lik ?? null);
+      const c = calibrate(e, prevValid, prevEv?.lik ?? null, lag);
       old = viewOf(e, c);
       oldWeights = c.weights;
       if (old.degenerate) soft('oldDegenerate', '上次的读数在当前模型下让所有世界线的权重都是 0：修订让旧读数变得不可能，移动拆分没有意义');
@@ -795,7 +877,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
   // ---- 读数的预测分位
   const skipReason = new Map(nowCal.skipped.map((s) => [s.id, s.reason]));
   const order = valid.map((o, i) => ({ o, i })).sort((a, b) => a.o.t - b.o.t || a.i - b.i).map((x) => x.o);
-  const cond = conditioner(e, valid, evOn ? validEvents : null, ctx.syncedThrough);
+  const cond = conditioner(e, valid, evOn ? validEvents : null, ctx.syncedThrough, lag);
   // 误差链：与 calibrate(valid) 同一个 planObservations，所以跳过谁、链上有谁与似然一致
   const chains = new Map<Observation, { chain: ErrorChain; k: number }>();
   for (const p of planObservations(valid, e.grid.t[e.grid.t.length - 1])) if (p.chain) chains.set(p.obs, p.chain);
@@ -808,7 +890,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     if (skipped) pitNote = skipReason.get(obs.id);
     else if (c.degenerate) pitNote = '这条之前的读数让所有世界线的权重都是 0';
     else {
-      const q = predictiveQuantile(e, obs, c.weights, pos);
+      const q = predictiveQuantile(e, obs, c.weights, pos, lag, releaseLagIsZero(lag) ? null : nodeWeightsOf(c, lag));
       pit = q.pit; pitNote = q.note; droppedWeight = q.droppedWeight; predicted = q.predicted;
     }
     const before = prevPits.get(obs.id);
@@ -850,6 +932,8 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     n: e.n, seed: ctx.seed, tEnd: e.tEnd,
     modelVersion: ctx.modelVersion, modelFingerprint: ctx.modelFingerprint, syncedThrough: ctx.syncedThrough, ensembleDigest: digest,
     previous: prevInfo, comparison, sameModel, prior, old, now, last, shifts, selfCheck, rows, notInLikelihood,
-    events: { now: nowEv, old: prevEv, invalid: invalidEvents }, triggers, alerts, hardError: alerts.some((a) => a.hard), nextState,
+    events: { now: nowEv, old: prevEv, invalid: invalidEvents },
+    releaseLag: { spec: lag, now: nowCal.releaseLag ? nowCal.releaseLag.posterior : [...lag.weights], informative: nowCal.releaseLag !== null },
+    triggers, alerts, hardError: alerts.some((a) => a.hard), nextState,
   };
 }
