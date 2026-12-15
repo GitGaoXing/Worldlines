@@ -2,29 +2,41 @@
 // 纯函数：不读写文件，没有 DOM、Date.now()、Math.random()；同一输入逐位相同的输出。读写状态文件、报告的文字排版在 tools/sync-report.ts。
 //
 // 四个后验。前三个在当前模型的同一组世界线上重算：
-//   先验：等权；上次读数（old）：calibrate(上次状态文件里存的读数)；本周（now）：calibrate(READINGS)。
-//   第四个“上次”（last）重算不了：上次状态文件里存的本周后验汇总，即旧模型 + 旧读数。
-// 移动拆分（PLAN.md「修订的规矩」）：读数带来 = now − old，修订带来 = old − last，合计 = 两者之和（按定义就是 now − last；
+//   先验：等权；上次读数和事件（old）：calibrate(上次存的读数, 上次存的事件与截止日的事件似然)；
+//   本周（now）：calibrate(READINGS, REAL_EVENTS 截至 REALITY_SYNCED_THROUGH 的事件似然)。
+//   第四个“上次”（last）重算不了：上次状态文件里存的本周后验汇总，即旧模型 + 旧读数 + 旧事件。
+// 事件似然（2026-12，forecast/events.ts）当 calibrate 的 base 传进去。ctx.events 给出时打开，截止日是 ctx.syncedThrough；不给（测试、
+//   schema 1 的旧状态文件）就没有事件项，与接上事件之前逐位相同。截止日早于推演起点时也没有任何一项（见 events.ts）。
+// 移动拆分（PLAN.md「修订的规矩」）：读数和事件带来 = now − old，修订带来 = old − last，合计 = 两者之和（按定义就是 now − last；
 //   直接取和，保证表里两项加起来正好等于合计）。条数、种子或终点与上次不同时，old − last 里混着抽样差别，不算修订带来的移动。
+//   “读数和事件带来”里也含截止日往后挪带来的移动（又一周没发生，也是信息）。
 //
 // 自检：上次与本次的 MODEL_VERSION、条数、种子、终点都相同时，old 必须复现 last（同一份代码、同一组读数，结果逐位相同，
 //   差别只来自状态文件里的舍入）。年份存 6 位小数（舍入误差 ≤ 5e-7 年），容差 1e-6 年；份额存 4 位小数，容差 1e-4。
 //   对不上就是方程或先验改了却没升版本：硬错误。另存一个世界线的逐位摘要（ensembleDigest），分位数对得上而摘要不同时只提醒
 //   （也可能是运行环境的数学库不同）。
 //
-// 读数的预测分位（PIT）：读数按 t 稳定排序，每条用 t 严格更早的读数加权（calibrate），再算
+// 读数的预测分位（PIT）：读数按 t 稳定排序，每条用 t 严格更早的读数加权（calibrate），事件打开时 base 是 t 之前知道的事件信息
+//   （eventLikelihoodBefore：日期严格早于 t 的事件算发生了，其余种类算“截至 min(t, 截止日) 未发生”），再算
 //   PIT = Σ wᵢ·F(读数 | 世界线 i) / Σ wᵢ，F 是似然那个两段式误差分布的分布函数（twoPieceCdf）。
+//   误差链（calibrate.ts 文件头“多条读数”）上第 2 条起，F 换成以链上更早各条为条件的分布函数（twoPieceCondCdf：
+//   z ~ N(μᵢ, S)，μᵢ、S 由似然用的同一个卡尔曼滤波（chainPredictions）从更早各条在世界线 i 上的标准化残差算出）；链首与原来逐位相同。
+//   同一信息被跳过的读数分位为 null。区间对称时这是精确的一步预测分布；不对称时是近似（似然用的联合分布不是逐步归一的，
+//   差一个只依赖更早各条残差的归一化因子）。
 //   每条读数第一次出现时的分位记进状态文件（recordedPits），以后不改；同一观测量按 t 相邻的两条记录分位都落在 80% 区间之外，
 //   触发一次世界模型审核（PLAN.md「读数的规矩」）。
-// 事件似然还没接进推演模式（PLAN.md「上线前的验收」第 3 项），这里不处理事件。
+// 现实事件只追加、不改：上次存的事件这次没了或变了，提醒（不是硬错误）。事件校验没过是硬错误，同读数。
 
-import { validateReading } from '../data/observations';
+import { validateReading, validateRealEvent, type RealEvent } from '../data/observations';
 import type { MilestoneKey } from '../sim/world';
 import {
-  calibrate, DISTRIBUTION_BY_QUANTITY, ESS_WARN_FRACTION, labRevenueDriftKernel, OBSERVATION_QUANTITIES, observationKernel, observationSds, predict,
-  QUANTITY_LABELS, Z975, type CalibrationResult, type Observation, type ObservationKernel, type ObservationQuantity,
+  calibrate, DISTRIBUTION_BY_QUANTITY, ESS_WARN_FRACTION, kernelZ, labRevenueDriftKernel, OBSERVATION_QUANTITIES, observationKernel, observationSds,
+  chainPredictions, planObservations, predict, QUANTITY_LABELS, Z975, type CalibrationResult, type ErrorChain, type Observation, type ObservationKernel,
+  type ObservationQuantity,
 } from './calibrate';
 import { MILESTONE_KEYS, PARAM_COLUMNS, SERIES_KEYS, type Ensemble } from './ensemble';
+import { eventLikelihood, eventLikelihoodBefore, type EventLikelihood } from './events';
+import { normCdf } from './normal';
 import { weightedQuantiles, weightedShare } from './stats';
 import { milestoneQuantiles } from './summary';
 
@@ -32,8 +44,10 @@ import { milestoneQuantiles } from './summary';
 // 常数
 // ============================================================================
 
-/** 状态文件格式的版本：字段有变就加一。 */
-export const SYNC_STATE_SCHEMA = 1;
+/** 状态文件格式的版本：字段有变就加一。2（2026-12）：加 eventLikelihood（事件似然用的事件与截止日）。 */
+export const SYNC_STATE_SCHEMA = 2;
+/** 还认的旧版本：1 没有事件似然，按“没有事件项”读（它就是这样算出来的）。 */
+export const SYNC_STATE_SCHEMA_LEGACY: readonly number[] = [1];
 
 /** 报告的里程碑：推演报告页顶部的四个（src/ui/forecast/labels.ts 的 HEADLINE_KEYS：AR、AGI、ROB、ASI），再加认知工作过半 COG50。 */
 export const SYNC_MILESTONES = ['AR', 'AGI', 'ROB', 'ASI', 'COG50'] as const satisfies readonly MilestoneKey[];
@@ -62,35 +76,8 @@ export const SELF_CHECK_TOL_SHARE = 1e-4;
 // 标准正态分布函数
 // ============================================================================
 
-/** |z| 超过它时 Φ(z) 在双精度下已是 0 或 1。 */
-const Z_LIMIT = 37;
-
-/**
- * 标准正态分布函数 Φ（West 2005,《Better approximations to cumulative normal functions》里 Hart 1968 的双精度算法，相对误差约 1e-15）。
- * 与 forecast/signalPanel.ts 的私有实现、sim/replication.ts 的 normCdf 是同一算法：那两份一份不导出、一份属于游戏层，这里另抄一份。
- * 下面的系数是这个算法本身的常数。
- */
-export function normCdf(x: number): number {
-  const a = Math.abs(x);
-  let c: number;
-  if (a > Z_LIMIT) c = 0;
-  else {
-    const e = Math.exp(-0.5 * a * a);
-    if (a < 7.07106781186547) {
-      let n = 3.52624965998911e-2 * a + 0.700383064443688;
-      n = n * a + 6.37396220353165; n = n * a + 33.912866078383; n = n * a + 112.079291497871;
-      n = n * a + 221.213596169931; n = n * a + 220.206867912376;
-      let d = 8.83883476483184e-2 * a + 1.75566716318264;
-      d = d * a + 16.064177579207; d = d * a + 86.7807322029461; d = d * a + 296.564248779674;
-      d = d * a + 637.333633378831; d = d * a + 793.826512519948; d = d * a + 440.413735824752;
-      c = (e * n) / d;
-    } else {
-      let b = a + 0.65; b = a + 4 / b; b = a + 3 / b; b = a + 2 / b; b = a + 1 / b;
-      c = e / b / 2.506628274631;
-    }
-  }
-  return x > 0 ? 1 - c : c;
-}
+/** 标准正态分布函数 Φ（2026-12 起定义在 normal.ts，事件似然也用它）；这里照旧导出。 */
+export { normCdf };
 
 // ============================================================================
 // 读数的预测分位
@@ -99,19 +86,8 @@ export function normCdf(x: number): number {
 const logit = (x: number): number => Math.log(x / (1 - x));
 const logistic = (z: number): number => 1 / (1 + Math.exp(-z));
 
-/**
- * 与 calibrate.ts 的 kernelLogLik 同一式子的标准化残差 z = (g(x) − 中心)/sd_侧（g 是 ln、logit 或原值；模型读数 x 低于读数用 sd_下，
- * 否则 sd_上），满足 −z²/2 = kernelLogLik(k, x)（tests/sync-report.test.ts 逐位核对）。x 不合法（NaN、±∞、取对数却 ≤ 0、logit 却不在 (0, 1) 里）
- * 时返回 NaN。
- */
-export function kernelZ(k: ObservationKernel, x: number): number {
-  if (!Number.isFinite(x) || (k.log && !(x > 0))) return NaN;
-  if (k.logit) {
-    if (!(x > 0 && x < 1)) return NaN;
-    return (logit(x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
-  }
-  return ((k.log ? Math.log(x) : x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
-}
+/** 标准化残差 z（2026-12 起定义在 calibrate.ts，误差链的似然也用它）；这里照旧导出。 */
+export { kernelZ };
 
 /**
  * 两段式误差分布的分布函数：给定一条世界线的模型读数 x，读数落在 y 及以下的概率。
@@ -128,11 +104,24 @@ export function twoPieceCdf(z: number, modelBelow: boolean, sdLo: number, sdHi: 
 }
 
 /**
+ * 误差链上第 k ≥ 2 条读数的条件分布函数（calibrate.ts 文件头“多条读数”的多元两段式正态）：给定链上更早各条在这条世界线上的标准化
+ * 残差，这一条的 z 服从 N(μ, s²)，μ、s² 是 chainPredictions 的条件均值与方差；换回误差空间时每一侧仍用自己的尺度，
+ * 归一化 D = sdHi·Φ(μ/s) + sdLo·Φ(−μ/s)。z、modelBelow 的含义同 twoPieceCdf。
+ *   x < y：F = 1 − sdLo·Φ((z − μ)/s)/D（z ≤ 0）；x ≥ y：F = sdHi·Φ((μ − z)/s)/D（z ≥ 0）。
+ * μ = 0、s = 1 时等于 twoPieceCdf；两侧相同时是 Φ((μ − z)/s)，即高斯链的条件分位。
+ */
+export function twoPieceCondCdf(z: number, modelBelow: boolean, sdLo: number, sdHi: number, mu: number, s: number): number {
+  const d = sdHi * normCdf(mu / s) + sdLo * normCdf(-mu / s);
+  return modelBelow ? 1 - (sdLo * normCdf((z - mu) / s)) / d : (sdHi * normCdf((mu - z) / s)) / d;
+}
+
+/**
  * 一条世界线上读数的分布函数值（似然的同一个核）。模型读数在误差空间里是 ±∞ 时取极限：x = +∞（或对数下 0、logit 下 0 和 1 的对侧）
  * 读数以下的概率是 0 或 1——这些世界线的似然本来就是 0，但它们在预测分布里是实打实的尾部，不该剔除。
  * 真正不合法的（NaN、对数下 < 0、logit 下不在 [0, 1] 里）返回 NaN，由调用方剔除。
+ * cond 给出时是误差链上的条件分布函数（twoPieceCondCdf，μ、s 见那里）；两端的极限相同。
  */
-function kernelCdf(k: ObservationKernel, x: number): number {
+function kernelCdf(k: ObservationKernel, x: number, cond: { mu: number; s: number } | null = null): number {
   if (x !== x) return NaN;
   if (k.logit) {
     if (x < 0 || x > 1) return NaN;
@@ -144,6 +133,7 @@ function kernelCdf(k: ObservationKernel, x: number): number {
   }
   if (x === Infinity) return 0;
   if (x === -Infinity) return 1;
+  if (cond) return twoPieceCondCdf(kernelZ(k, x), x < k.value, k.sdLo, k.sdHi, cond.mu, cond.s);
   return twoPieceCdf(kernelZ(k, x), x < k.value, k.sdLo, k.sdHi);
 }
 
@@ -160,9 +150,14 @@ export interface PredictiveQuantile {
 /**
  * 读数在模型预测分布里的分位：Σ wᵢ·F(读数 | 世界线 i) / Σ wᵢ（权重省略 = 等权）。
  * 一般的量走 observationKernel + predict；收入走 labRevenueDriftKernel（与 logLikelihoods 的收入核同一组中心和方差）。
+ * chain 是这条读数所在的误差链与它在链上的位置（planObservations 给出；不进链为 null）：位置 k ≥ 1 时 F 是以链上更早各条为条件的
+ * 分布函数（twoPieceCondCdf，μ、s 来自 chainPredictions），更早某条在世界线 i 上的残差不合法的剔除；链首与不给 chain 逐位相同。
+ * 收入不进链，chain 不起作用。
  * 不判断读数会不会被 logLikelihoods 跳过（那是 runSync 的事）。
  */
-export function predictiveQuantile(e: Ensemble, obs: Observation, weights?: ArrayLike<number> | null): PredictiveQuantile {
+export function predictiveQuantile(
+  e: Ensemble, obs: Observation, weights?: ArrayLike<number> | null, chain: { chain: ErrorChain; k: number } | null = null,
+): PredictiveQuantile {
   const n = e.n;
   const x = new Float64Array(n).fill(NaN);   // 模型读数（自然单位），剔除的为 NaN
   const wKept = new Float64Array(n);
@@ -181,6 +176,22 @@ export function predictiveQuantile(e: Ensemble, obs: Observation, weights?: Arra
       if (!k.ok[i]) continue;                     // aCog 比值不合法：剔除
       const r = k.r[i], below = r > 0;            // r > 0：模型低于读数，用 vLo（与 labRevenueDriftLogLik 同一规则）
       add(i, wi, twoPieceCdf(-r / (below ? sLo : sHi), below, sLo, sHi), Math.exp(lnR - r));
+    }
+  } else if (chain && chain.k > 0) {
+    const k = observationKernel(obs), pred = predict(e, obs);
+    const z = chain.chain.members.slice(0, chain.k).map((o) => {
+      const ko = observationKernel(o), xo = predict(e, o), out = new Float64Array(n);
+      for (let i = 0; i < n; i++) out[i] = kernelZ(ko, xo[i]);
+      return out;
+    });
+    const { mu: muAll, s2 } = chainPredictions(chain.chain, z, chain.k, n);
+    const mu = muAll[chain.k], s = Math.sqrt(s2[chain.k]);
+    for (let i = 0; i < n; i++) {
+      const wi = weights ? weights[i] : 1;
+      if (!(wi > 0)) continue;
+      wAll += wi;
+      // 更早某条的残差不合法（mu 为 NaN）时整条剔除：这样的世界线在那一条的似然里已经是 0
+      add(i, wi, Number.isFinite(mu[i]) ? kernelCdf(k, pred[i], { mu: mu[i], s }) : NaN, pred[i]);
     }
   } else {
     const k = observationKernel(obs), pred = predict(e, obs);
@@ -276,7 +287,7 @@ function viewOf(e: Ensemble, c: CalibrationResult): PosteriorView {
 /** 三个分位的移动（年）；NaN = 有一边落在“之后”，不可比。 */
 export interface Shift { p10: number; p50: number; p90: number }
 export interface MilestoneShift {
-  /** 读数带来：now − old。 */
+  /** 读数和事件带来：now − old（2026-12 起含事件；字段名照旧）。 */
   readings: Shift;
   /** 修订带来：old − last；条数、种子或终点与上次不同时为 null（不可比）。 */
   revision: Shift | null;
@@ -323,7 +334,15 @@ export interface SyncState {
   /** 本周后验的里程碑汇总（下次的“上次”）。 */
   milestones: Partial<Record<MilestoneKey, StoredMilestone>>;
   ess: { ess: number; essFraction: number };
+  /**
+   * 本次事件似然用的现实事件（原样、原顺序）与截止日（下次的“上次读数和事件”后验要逐位重算出本次的“本周”）。
+   * 没打开事件似然时没有这一项（schema 1 的旧文件也没有），读作“没有事件项”。
+   */
+  eventLikelihood?: StoredEvents;
 }
+
+/** 状态文件里的事件似然：截止日（'YYYY-MM-DD'）与现实事件。 */
+export interface StoredEvents { asOf: string; events: RealEvent[] }
 
 const roundTo = (x: number, d: number): number => Number(x.toFixed(d));
 const roundOrNull = (x: number, d: number): number | null => (Number.isFinite(x) ? roundTo(x, d) : null);
@@ -355,6 +374,19 @@ export function canonicalObservation(o: Observation): Observation {
   return out as unknown as Observation;
 }
 
+/** 事件对象的固定键序。不在表里的键按字母序排在后面。 */
+const EVENT_KEY_ORDER = ['kind', 'date', 'label', 'source', 'note'] as const;
+
+/** 事件换成固定键序的普通对象（去掉值为 undefined 的键）。值原样保留。 */
+export function canonicalEvent(ev: RealEvent): RealEvent {
+  const src = ev as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const known = new Set<string>(EVENT_KEY_ORDER);
+  for (const k of EVENT_KEY_ORDER) if (src[k] !== undefined) out[k] = src[k];
+  for (const k of Object.keys(src).filter((x) => !known.has(x)).sort()) if (src[k] !== undefined) out[k] = src[k];
+  return out as unknown as RealEvent;
+}
+
 /** 状态文件的文本：2 空格缩进、键序固定、末尾换行。 */
 export function serializeSyncState(s: SyncState): string {
   return `${JSON.stringify(s, null, 2)}\n`;
@@ -365,7 +397,10 @@ export function parseSyncState(raw: unknown): SyncState {
   const fail = (why: string): never => { throw new Error(`状态文件格式不对：${why}`); };
   if (!raw || typeof raw !== 'object') fail('不是对象');
   const o = raw as Record<string, unknown>;
-  if (o.schemaVersion !== SYNC_STATE_SCHEMA) fail(`schemaVersion 是 ${String(o.schemaVersion)}，这版工具只认 ${SYNC_STATE_SCHEMA}`);
+  const legacy = SYNC_STATE_SCHEMA_LEGACY.includes(o.schemaVersion as number);
+  if (o.schemaVersion !== SYNC_STATE_SCHEMA && !legacy) {
+    fail(`schemaVersion 是 ${String(o.schemaVersion)}，这版工具只认 ${[SYNC_STATE_SCHEMA, ...SYNC_STATE_SCHEMA_LEGACY].join('、')}`);
+  }
   for (const k of ['modelVersion', 'modelFingerprint', 'syncedThrough', 'ensembleDigest'] as const) if (typeof o[k] !== 'string') fail(`${k} 不是字符串`);
   for (const k of ['n', 'seed', 'tEnd'] as const) if (typeof o[k] !== 'number') fail(`${k} 不是数`);
   if (!Array.isArray(o.readings)) fail('readings 不是数组');
@@ -379,10 +414,22 @@ export function parseSyncState(raw: unknown): SyncState {
   if (!o.milestones || typeof o.milestones !== 'object') fail('milestones 不是对象');
   const ess = o.ess as Record<string, unknown> | undefined;
   if (!ess || typeof ess.ess !== 'number' || typeof ess.essFraction !== 'number') fail('ess 不对');
+  if (o.eventLikelihood !== undefined) {
+    if (legacy) fail(`schemaVersion ${String(o.schemaVersion)} 不该有 eventLikelihood`);
+    const ev = o.eventLikelihood as Record<string, unknown> | null;
+    if (!ev || typeof ev !== 'object' || typeof ev.asOf !== 'string' || !Array.isArray(ev.events)) fail('eventLikelihood 不对');
+    for (const x of (ev as { events: unknown[] }).events) {
+      const r = x as Record<string, unknown>;
+      if (!r || typeof r !== 'object' || typeof r.kind !== 'string' || typeof r.date !== 'string') fail('eventLikelihood.events 里有一项不对');
+    }
+  }
   return o as unknown as SyncState;
 }
 
-/** 世界线的逐位摘要：里程碑、参数、轨迹、终点时刻的全部字节，32 位一字做 FNV-1a。只用来发现“结果变了”，不是密码学摘要。 */
+/**
+ * 世界线的逐位摘要：里程碑、参数、轨迹、终点时刻的全部字节，32 位一字做 FNV-1a。只用来发现“结果变了”，不是密码学摘要。
+ * 开关的生效时刻（Ensemble.switches，2026-12 加）不在内：它们与里程碑是同一次推进记下的，加进来只会让旧状态文件的摘要无故对不上。
+ */
 export function ensembleDigest(e: Ensemble): string {
   let h = 0x811c9dc5;
   const eat = (a: Float64Array | Float32Array): void => {
@@ -438,6 +485,11 @@ export interface SyncContext {
   syncedThrough: string;
   /** 抽世界线用的种子（Ensemble 里没有存）。 */
   seed: number;
+  /**
+   * 现实事件（REAL_EVENTS，原顺序）。给出时打开事件似然，截止日是 syncedThrough（命令行总是给）；不给就没有事件项
+   * （与接上事件之前逐位相同，测试用）。
+   */
+  events?: readonly RealEvent[];
 }
 
 export interface SyncReadingRow {
@@ -455,18 +507,33 @@ export interface SyncReadingRow {
   recorded: RecordedPit;
   /** 加权用了几条更早的读数。 */
   conditionedOn: number;
+  /** 误差链上更早的读数（分位以它们为条件）：几条、最近一条是谁、与最近一条误差的相关系数 (1 − f)·exp(−Δt/τ)；链首或不进链为 null。 */
+  chain: { earlier: number; prevId: string; r: number } | null;
 }
 
 export type SyncAlertKind =
   | 'invalidReading' | 'degenerate' | 'selfCheck'
   | 'fingerprint' | 'digest' | 'review' | 'essMcmc' | 'essLow' | 'oldDegenerate' | 'oldFailed' | 'prevInvalidReading'
-  | 'readingChanged' | 'readingRemoved' | 'syncDate';
+  | 'readingChanged' | 'readingRemoved' | 'syncDate'
+  | 'invalidEvent' | 'eventSkipped' | 'prevInvalidEvent' | 'eventChanged' | 'eventRemoved';
 
 export interface SyncAlert { kind: SyncAlertKind; hard: boolean; text: string }
 
 export interface PreviousInfo {
   modelVersion: string; modelFingerprint: string; syncedThrough: string; n: number; seed: number; tEnd: number;
   readingCount: number; ess: number; essFraction: number;
+  /** 上次的事件似然：截止日与事件件数；上次没打开（含 schema 1 的旧文件）为 null。 */
+  events: { asOf: string; count: number } | null;
+}
+
+/** 本次与上次的事件似然（报告的「事件」一节）。 */
+export interface SyncEvents {
+  /** 本周用的（ctx.events 没给时为 null）。 */
+  now: EventLikelihood | null;
+  /** 上次读数和事件后验用的（上次没打开或没有上次时为 null）。 */
+  old: EventLikelihood | null;
+  /** 本周的现实事件里校验没过的（硬错误，不进任何计算）。 */
+  invalid: { kind: string; date: string; reason: string }[];
 }
 
 export interface SyncResult {
@@ -490,6 +557,7 @@ export interface SyncResult {
   rows: SyncReadingRow[];
   /** 没进似然的读数及原因（logLikelihoods 跳过的，加上校验没过的）。 */
   notInLikelihood: { id: string; reason: string }[];
+  events: SyncEvents;
   triggers: ReviewTrigger[];
   alerts: SyncAlert[];
   /** 有硬错误（自检没过、本周后验退化、读数校验没过）：命令行非零退出，也不写状态文件。 */
@@ -521,14 +589,20 @@ function selfCheckMismatches(e: Ensemble, oldWeights: ArrayLike<number>, stored:
   return out;
 }
 
-/** 同一个 t 的读数共用一组条件权重（t 严格更早的读数），按 t 缓存。 */
-function conditioner(e: Ensemble, readings: readonly Observation[]): (t: number) => { c: CalibrationResult; count: number } {
+/**
+ * 同一个 t 的读数共用一组条件权重：t 严格更早的读数；事件打开（events 不为 null）时 base 再乘 t 之前知道的事件信息
+ * （eventLikelihoodBefore：日期严格早于 t 的事件算发生了，其余种类算“截至 min(t, asOf) 未发生”）。按 t 缓存。
+ */
+function conditioner(
+  e: Ensemble, readings: readonly Observation[], events: readonly RealEvent[] | null, asOf: string,
+): (t: number) => { c: CalibrationResult; count: number } {
   const cache = new Map<number, { c: CalibrationResult; count: number }>();
   return (t) => {
     let hit = cache.get(t);
     if (!hit) {
       const earlier = readings.filter((o) => o.t < t);
-      hit = { c: calibrate(e, earlier), count: earlier.length };
+      const base = events ? eventLikelihoodBefore(e, events, t, asOf).lik : null;
+      hit = { c: calibrate(e, earlier, base), count: earlier.length };
       cache.set(t, hit);
     }
     return hit;
@@ -560,9 +634,30 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     valid.push(o);
   }
 
+  // ---- 校验本周的现实事件（事件似然打开时）：没过的不进任何计算，硬错误（同读数）
+  const evOn = ctx.events !== undefined;
+  const validEvents: RealEvent[] = [];
+  const invalidEvents: SyncEvents['invalid'] = [];
+  if (ctx.events) {
+    const kinds = new Set<string>();
+    for (const ev of ctx.events) {
+      const errs = validateRealEvent(ev, ctx.syncedThrough);
+      if (kinds.has(ev.kind)) errs.push('同一种事件前面已经有一件（一条世界线上每种至多一次）');
+      kinds.add(ev.kind);
+      if (errs.length) {
+        hard('invalidEvent', `现实事件 ${String(ev.kind)}（${String(ev.date)}）校验没过：${errs.join('；')}`);
+        invalidEvents.push({ kind: String(ev.kind), date: String(ev.date), reason: errs.join('；') });
+        continue;
+      }
+      validEvents.push(ev);
+    }
+  }
+  const nowEv = evOn ? eventLikelihood(e, validEvents, ctx.syncedThrough) : null;
+  for (const sk of nowEv?.skipped ?? []) soft('eventSkipped', `现实事件 ${sk.kind}（${sk.date}）没进似然：${sk.reason}`);
+
   // ---- 先验与本周
   const prior: PosteriorView = { milestones: milestoneTable(e, null), ess: e.n, essFraction: 1, lowEss: false, degenerate: false };
-  const nowCal = calibrate(e, valid);
+  const nowCal = calibrate(e, valid, nowEv?.lik ?? null);
   const now = viewOf(e, nowCal);
   if (now.degenerate) hard('degenerate', '本周的读数让所有世界线的权重都是 0：读数与模型完全不相容');
   else if (now.essFraction < ESS_MCMC_FRACTION) {
@@ -581,12 +676,15 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
   const selfCheck = { ran: false, mismatches: [] as string[] };
   const digest = ensembleDigest(e);
   let prevInfo: PreviousInfo | null = null;
+  let prevEv: EventLikelihood | null = null;
   const prevPits = new Map<string, RecordedPit>();
   if (previous) {
+    const pe = previous.eventLikelihood ?? null;
     prevInfo = {
       modelVersion: previous.modelVersion, modelFingerprint: previous.modelFingerprint, syncedThrough: previous.syncedThrough,
       n: previous.n, seed: previous.seed, tEnd: previous.tEnd, readingCount: previous.readings.length,
       ess: previous.ess.ess, essFraction: previous.ess.essFraction,
+      events: pe ? { asOf: pe.asOf, count: pe.events.length } : null,
     };
     for (const p of previous.recordedPits) prevPits.set(p.id, p);
     comparison = previous.n === e.n && previous.seed === ctx.seed && previous.tEnd === e.tEnd ? 'comparable' : 'incomparable';
@@ -603,7 +701,16 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
       return errs.length === 0;
     });
     try {
-      const c = calibrate(e, prevValid);
+      // 上次的事件似然（上次没打开、或 schema 1 的旧文件：没有事件项，与上次的算法相同）
+      if (pe) {
+        const prevEvents = pe.events.filter((ev) => {
+          const errs = validateRealEvent(ev, pe.asOf);
+          if (errs.length) soft('prevInvalidEvent', `上次存的现实事件 ${String(ev.kind)}（${String(ev.date)}）在当前的校验下不通过（没算进“上次读数和事件”后验）：${errs.join('；')}`);
+          return errs.length === 0;
+        });
+        prevEv = eventLikelihood(e, prevEvents, pe.asOf);
+      }
+      const c = calibrate(e, prevValid, prevEv?.lik ?? null);
       old = viewOf(e, c);
       oldWeights = c.weights;
       if (old.degenerate) soft('oldDegenerate', '上次的读数在当前模型下让所有世界线的权重都是 0：修订让旧读数变得不可能，移动拆分没有意义');
@@ -631,7 +738,21 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
       const c = cur.get(p.id);
       if (!c) { if (!seen.has(p.id)) soft('readingRemoved', `上次的读数 ${p.id} 这次没有了：读数应只追加、不删`); continue; }
       if (JSON.stringify(canonicalObservation(c)) !== JSON.stringify(canonicalObservation(p))) {
-        soft('readingChanged', `读数 ${p.id} 和上次存的不一样：读数应只追加、不改（改动带来的移动算在“读数带来”里）`);
+        soft('readingChanged', `读数 ${p.id} 和上次存的不一样：读数应只追加、不改（改动带来的移动算在“读数和事件带来”里）`);
+      }
+    }
+    // 现实事件也应只追加、不改（每种至多一件，按种类对）
+    if (pe && ctx.events) {
+      const cur = new Map(validEvents.map((ev) => [ev.kind as string, ev]));
+      for (const p of pe.events) {
+        const c = cur.get(p.kind);
+        if (!c) {
+          if (!ctx.events.some((x) => x.kind === p.kind)) soft('eventRemoved', `上次的现实事件 ${p.kind}（${p.date}）这次没有了：事件应只追加、不删`);
+          continue;
+        }
+        if (JSON.stringify(canonicalEvent(c)) !== JSON.stringify(canonicalEvent(p))) {
+          soft('eventChanged', `现实事件 ${p.kind} 和上次存的不一样：事件应只追加、不改（改动带来的移动算在“读数和事件带来”里）`);
+        }
       }
     }
     if (!(ctx.syncedThrough > previous.syncedThrough)) {
@@ -648,23 +769,32 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
   // ---- 读数的预测分位
   const skipReason = new Map(nowCal.skipped.map((s) => [s.id, s.reason]));
   const order = valid.map((o, i) => ({ o, i })).sort((a, b) => a.o.t - b.o.t || a.i - b.i).map((x) => x.o);
-  const cond = conditioner(e, valid);
+  const cond = conditioner(e, valid, evOn ? validEvents : null, ctx.syncedThrough);
+  // 误差链：与 calibrate(valid) 同一个 planObservations，所以跳过谁、链上有谁与似然一致
+  const chains = new Map<Observation, { chain: ErrorChain; k: number }>();
+  for (const p of planObservations(valid, e.grid.t[e.grid.t.length - 1])) if (p.chain) chains.set(p.obs, p.chain);
   const rows: SyncReadingRow[] = order.map((obs) => {
     let pit: number | null = null, pitNote: string | undefined, droppedWeight = 0;
     let predicted: [number, number, number] | null = null;
     const skipped = skipReason.has(obs.id);
     const { c, count } = cond(obs.t);
+    const pos = chains.get(obs) ?? null;
     if (skipped) pitNote = skipReason.get(obs.id);
     else if (c.degenerate) pitNote = '这条之前的读数让所有世界线的权重都是 0';
     else {
-      const q = predictiveQuantile(e, obs, c.weights);
+      const q = predictiveQuantile(e, obs, c.weights, pos);
       pit = q.pit; pitNote = q.note; droppedWeight = q.droppedWeight; predicted = q.predicted;
     }
     const before = prevPits.get(obs.id);
     const recorded: RecordedPit = before ?? {
       id: obs.id, pit: pit === null ? null : roundTo(pit, STATE_SHARE_DECIMALS), modelVersion: ctx.modelVersion, syncedThrough: ctx.syncedThrough,
     };
-    return { obs, isNew: !before, pit, pitNote, skipped, droppedWeight, predicted, recorded, conditionedOn: count };
+    return {
+      obs, isNew: !before, pit, pitNote, skipped, droppedWeight, predicted, recorded, conditionedOn: count,
+      chain: pos && pos.k > 0
+        ? { earlier: pos.k, prevId: pos.chain.members[pos.k - 1].id, r: (1 - pos.chain.f) * pos.chain.r[pos.k] }
+        : null,
+    };
   });
 
   const triggers = reviewTriggers(rows.map((r) => ({ obs: r.obs, recordedPit: r.recorded.pit, isNew: r.isNew })));
@@ -687,11 +817,12 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     milestones: Object.fromEntries(SYNC_MILESTONES.map((k) => [k, storeMilestone(now.milestones[k])])),
     ess: { ess: roundTo(now.ess, STATE_ESS_DECIMALS), essFraction: roundTo(now.essFraction, STATE_SHARE_DECIMALS) },
   };
+  if (evOn) nextState.eventLikelihood = { asOf: ctx.syncedThrough, events: validEvents.map(canonicalEvent) };
 
   return {
     n: e.n, seed: ctx.seed, tEnd: e.tEnd,
     modelVersion: ctx.modelVersion, modelFingerprint: ctx.modelFingerprint, syncedThrough: ctx.syncedThrough, ensembleDigest: digest,
-    previous: prevInfo, comparison, sameModel, prior, old, now, last, shifts, selfCheck, rows, notInLikelihood, triggers, alerts,
-    hardError: alerts.some((a) => a.hard), nextState,
+    previous: prevInfo, comparison, sameModel, prior, old, now, last, shifts, selfCheck, rows, notInLikelihood,
+    events: { now: nowEv, old: prevEv, invalid: invalidEvents }, triggers, alerts, hardError: alerts.some((a) => a.hard), nextState,
   };
 }

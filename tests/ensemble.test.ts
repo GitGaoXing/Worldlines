@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildGrid, crossingTime, CROSS_LEVELS, ensembleBytes, ensembleTransferables, MILESTONE_KEYS, mergeEnsembles, paramsAt,
-  sampleEnsemble, SERIES_KEYS, seriesValue, simulateEnsemble, SNAPSHOT_KEYS,
+  sampleEnsemble, SERIES_KEYS, seriesValue, simulateEnsemble, SNAPSHOT_KEYS, SWITCH_KEYS,
 } from '../src/forecast/ensemble';
 import { BY_YEAR_MILESTONES, BY_YEAR_YEARS, FORECAST_MILESTONES, runForecast, SENSITIVITY_SETS, spearman } from '../src/forecast/montecarlo';
 import { effectiveSampleSize, weightedQuantile, weightedQuantiles, weightedSpearman } from '../src/forecast/stats';
@@ -117,7 +117,7 @@ describe('ensemble', () => {
     expect(cloned).toEqual(whole);
     expect(cloned.series.G).toBeInstanceOf(Float32Array);
     const bufs = ensembleTransferables(whole);
-    expect(bufs.length).toBe(4 + MILESTONE_KEYS.length + SNAPSHOT_KEYS.length + SERIES_KEYS.length + Object.keys(whole.params).length);
+    expect(bufs.length).toBe(4 + MILESTONE_KEYS.length + SWITCH_KEYS.length + SNAPSHOT_KEYS.length + SERIES_KEYS.length + Object.keys(whole.params).length);
     expect(ensembleBytes(whole)).toBe(bufs.reduce((s, b) => s + b.byteLength, 0));
     expect(() => mergeEnsembles([whole, simulateEnsemble(small.slice(0, 2), { tEnd: 2040 })])).toThrow();
   });

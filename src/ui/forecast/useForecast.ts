@@ -1,13 +1,16 @@
 // useForecast.ts — 推演报告页的状态：设置（存 localStorage）→ 抽参数 → Worker 池推进 → 汇总 → 观测加权 → 个人面板。
+// 观测加权 = 读数（现实、假设、自己输入的）× 现实事件（REAL_EVENTS 截至 REALITY_SYNCED_THROUGH，forecast/events.ts）。现实事件和现实读数
+// 一样总是生效；截止日早于推演起点、又没有现实事件时没有任何事件项，结果与只用读数逐位相同。
 // 重计算全在 Worker 里；主线程只做抽参数（毫秒级）、观测加权（毫秒级）、预览汇总（不算轨迹带，几十毫秒）。
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { sampleEnsemble, type Ensemble } from '../../forecast/ensemble';
 import { summarize, type EnsembleSummary } from '../../forecast/summary';
 import { calibrate, type CalibrationResult, type Observation } from '../../forecast/calibrate';
+import { eventLikelihood, type EventLikelihood } from '../../forecast/events';
 import type { PersonalView } from '../../forecast/personal';
 import { PRIORS, CATS } from '../../data/priors';
-import { HYPOTHETICAL_READINGS, READINGS, validateReading } from '../../data/observations';
+import { HYPOTHETICAL_READINGS, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH, validateReading } from '../../data/observations';
 import { applyBeliefs, beliefsKey, chooseBeliefs, cleanBeliefs, type BeliefSpec, type Beliefs } from './beliefs';
 import { PREVIEW_FRACTIONS, REPORT_RUNS, REPORT_SEED, modelFingerprint } from './config';
 import { headlineQuantiles, sensitivityRanking } from './liveAdapter';
@@ -41,6 +44,17 @@ export interface RunMeta {
 
 export interface ActiveReading { obs: Observation; kind: 'real' | 'hypothetical' | 'custom'; uid?: string }
 
+/** 观测加权的结果：calibrate 的结果（used 只数读数），加上一起生效的事件似然（算不了时为 null，只用读数）。 */
+export type ForecastCalibration = CalibrationResult & { events: EventLikelihood | null };
+
+/** 进了似然的事件项有几项。 */
+export const eventTermCount = (c: ForecastCalibration | null): number => c?.events?.terms.length ?? 0;
+
+/** 观测加权有没有生效：用上了读数或事件项，且没有退化。 */
+export function calibrationApplies(c: ForecastCalibration | null): c is ForecastCalibration {
+  return !!c && (c.used.length > 0 || eventTermCount(c) > 0) && !c.degenerate;
+}
+
 export interface ForecastState {
   settings: ReportSettings;
   update: (patch: Partial<ReportSettings>) => void;
@@ -59,8 +73,8 @@ export interface ForecastState {
   updatedPending: boolean;
   /** 报告各节用的汇总：有观测时是加权后的，否则是先验的，再没有就是预览。 */
   current: EnsembleSummary | null;
-  /** 观测加权的结果（没有生效的观测时为 null）。 */
-  calibration: CalibrationResult | null;
+  /** 观测加权的结果（没有生效的读数，也没有事件项时为 null）。 */
+  calibration: ForecastCalibration | null;
   /** 观测给出的权重（null = 没有生效的观测）。个人面板用它。 */
   weights: Float64Array | null;
   /** 报告各节用的权重：与 current 一致（加权汇总还没回来时仍是 null）。 */
@@ -213,12 +227,16 @@ export function useForecast(): ForecastState {
   // ---- 观测加权
   const { active } = useMemo(() => readingsFrom(settings, settings.horizon), [settings.hypotheticals, settings.readings, settings.horizon]);
   const activeKey = active.map((a) => a.obs.id).join('|');
-  const calibration = useMemo<CalibrationResult | null>(() => {
-    if (!run || active.length === 0) return null;
-    try { return calibrate(run.ensemble, active.map((a) => a.obs)); } catch { return null; }
+  const events = useMemo<EventLikelihood | null>(() => {
+    if (!run) return null;
+    try { return eventLikelihood(run.ensemble, REAL_EVENTS, REALITY_SYNCED_THROUGH); } catch { return null; }
+  }, [run]);
+  const calibration = useMemo<ForecastCalibration | null>(() => {
+    if (!run || (active.length === 0 && !(events && events.terms.length > 0))) return null;
+    try { return { ...calibrate(run.ensemble, active.map((a) => a.obs), events?.lik ?? null), events }; } catch { return null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run, activeKey]);
-  const weights = calibration && calibration.used.length > 0 && !calibration.degenerate ? calibration.weights : null;
+  }, [run, activeKey, events]);
+  const weights = calibrationApplies(calibration) ? calibration.weights : null;
 
   const [updated, setUpdated] = useState<{ key: string; summary: EnsembleSummary } | null>(null);
   const updKey = run && weights ? `${run.job}|${activeKey}` : '';

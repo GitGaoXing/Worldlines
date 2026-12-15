@@ -17,7 +17,8 @@
     "simulate": "tsx tools/simulate.ts",
     "endings": "tsx tools/endings.ts",
     "playtime": "tsx tools/playtime.ts",
-    "sync:report": "tsx tools/sync-report.ts"
+    "sync:report": "tsx tools/sync-report.ts",
+    "sync:drill": "tsx tools/sync-drill.ts"
   },
   "dependencies": {
     "preact": "^11.3.0"

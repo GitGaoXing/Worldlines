@@ -11,6 +11,8 @@
 //   2027–2045 年每季度一个点（13 周），2045–2100 年每年一个点，2100 年之后每 5 年一个点；只取严格早于 tEnd 的点。
 //   tEnd = 2200 时共 147 个点，tEnd = 2060 时 87 个点。
 // 提前结束（到 K2）的世界线：剩下的网格点填最后一步的推导量（“冻结在终点状态”）。
+// 开关的生效时刻（2026-12，SWITCH_KEYS）：寒冬、监管减速实际起作用的那一步，推演模式的事件似然（forecast/events.ts）用。
+//   只记录，不改推进：step 的结果逐位不变（check:forecast 不变）。
 
 import { CATS, LN10, N_CATS, P0_GW, PRIORS, sampleParams, STEPS_PER_YEAR, T0, T_END, type PriorSpec, type WorldParams } from '../data/priors';
 import { createRng } from '../sim/rng';
@@ -34,6 +36,18 @@ type _MsComplete = Exclude<MilestoneKey, (typeof MILESTONE_KEYS)[number]> extend
 type _SnComplete = Exclude<SnapshotKey, (typeof SNAPSHOT_KEYS)[number]> extends never ? true : never;
 const _checks: [_MsComplete, _SnComplete] = [true, true];
 void _checks;
+
+/**
+ * 开关的生效时刻（小数年，step 的时刻 d.t；NaN = 到终点没有发生）。口径与游戏的公开事件相同（sim/events.ts、forecast/signalPanel.ts 的
+ * PUBLIC_EVENT_KINDS）：
+ * - winterOn：第一次 inWinter 为真的那一步（寒冬只在 AR 之前生效：开始时刻晚于 AR 的寒冬不算发生）；
+ * - winterOff：winterOn 之后第一次 inWinter 为假的那一步（到期，或到了 AR：AR 那一步本身仍在寒冬里，下一步结束）；
+ * - govOn：govUntil 第一次被设上的那一步（这一步起研究、算力和能效的增速减半）。监管减速的结束不记（游戏的信号面板也不用）。
+ * 游戏的公开事件按周序号记（signalPanel.publicEventsOfWorld）：寒冬两项的第 w 周就是第 w 步（时刻 T0 + w/52），监管减速和里程碑在
+ * 第 w 周公开的是前 w 步的结果，时刻是 T0 + (w − 1)/52（publicMilestoneDate）。
+ */
+export const SWITCH_KEYS = ['winterOn', 'winterOff', 'govOn'] as const;
+export type SwitchKey = (typeof SWITCH_KEYS)[number];
 
 /** 六类工作的里程碑键 C0–C5（第 j 类已实现份额首次 ≥ 50% 的时刻）。 */
 export const CAT_MILESTONES = ['C0', 'C1', 'C2', 'C3', 'C4', 'C5'] as const satisfies readonly MilestoneKey[];
@@ -148,6 +162,8 @@ export interface Ensemble {
   grid: TimeGrid;
   /** 里程碑日期（小数年），每键一列；NaN = 到 tEnd 未发生。 */
   milestones: Record<MilestoneKey, Float64Array>;
+  /** 寒冬、监管减速的生效时刻（小数年，见 SWITCH_KEYS），每键一列；NaN = 没有发生。 */
+  switches: Record<SwitchKey, Float64Array>;
   /** 原型的快照读数；NaN = 没有记录（例如 mAR 在没到 AR 的世界线上）。 */
   snapshots: Record<SnapshotKey, Float64Array>;
   /** 轨迹，Float32Array，按 [run × grid] 排：第 i 条第 g 点在下标 i·nGrid + g。存储空间见 SERIES。 */
@@ -211,6 +227,7 @@ export function simulateEnsemble(
   const gw = grid.weeks;
 
   const milestones = allocRecord(MILESTONE_KEYS, () => new Float64Array(n));
+  const switches = allocRecord(SWITCH_KEYS, () => new Float64Array(n));
   const snapshots = allocRecord(SNAPSHOT_KEYS, () => new Float64Array(n));
   const series = allocRecord(SERIES_KEYS, () => new Float32Array(n * nG));
   const cols: Float32Array[] = SERIES_KEYS.map((k) => series[k]);
@@ -229,9 +246,13 @@ export function simulateEnsemble(
     lvl.fill(0);
     let gi = 0, nextK = nG > 0 ? gw[0] : -1;
     let d: WorldDerived | null = null;
+    let winterOn = NaN, winterOff = NaN, govOn = NaN;
     while (s.t < tEnd) {
       const k = s.k;   // 本步的周数（step 之后 s.k 加一）
       d = stepWorldInPlace(s, p, undefined, stepOpts);
+      // 开关的生效时刻（只读本步的推导量，不改状态）
+      if (d.inWinter) { if (winterOn !== winterOn) winterOn = d.t; } else if (winterOn === winterOn && winterOff !== winterOff) winterOff = d.t;
+      if (govOn !== govOn && d.govUntil !== null) govOn = d.t;
       const ah = d.aHat;
       for (let j = 0; j < N_CATS; j++) {
         let l = lvl[j];
@@ -251,13 +272,14 @@ export function simulateEnsemble(
       else for (; gi < nG; gi++) for (let c = 0; c < N_SERIES; c++) cols[c][rowBase + gi] = NaN;
     }
     endT[i] = d ? d.t : NaN;
+    switches.winterOn[i] = winterOn; switches.winterOff[i] = winterOff; switches.govOn[i] = govOn;
     const ms = s.ms;
     for (const key of MILESTONE_KEYS) { const v = ms[key]; milestones[key][i] = v === undefined ? NaN : v; }
     for (const key of SNAPSHOT_KEYS) { const v = ms[key]; snapshots[key][i] = v === undefined ? NaN : v; }
     if (onProgress && ((i + 1) % 50 === 0 || i + 1 === n)) onProgress(i + 1, n);
   }
 
-  return { n, tEnd, noPowerCap, grid, milestones, snapshots, series, crossings, params: paramCols, endT };
+  return { n, tEnd, noPowerCap, grid, milestones, switches, snapshots, series, crossings, params: paramCols, endT };
 }
 
 function writeRow(cols: Float32Array[], at: number, d: WorldDerived, p: WorldParams, log10H0: number): void {
@@ -311,6 +333,7 @@ export function mergeEnsembles(parts: readonly Ensemble[]): Ensemble {
     noPowerCap: a.noPowerCap,
     grid: { weeks: a.grid.weeks.slice(), t: a.grid.t.slice() },
     milestones: Object.fromEntries(MILESTONE_KEYS.map((k) => [k, concatF64(pick((e) => e.milestones[k]))])) as Record<MilestoneKey, Float64Array>,
+    switches: Object.fromEntries(SWITCH_KEYS.map((k) => [k, concatF64(pick((e) => e.switches[k]))])) as Record<SwitchKey, Float64Array>,
     snapshots: Object.fromEntries(SNAPSHOT_KEYS.map((k) => [k, concatF64(pick((e) => e.snapshots[k]))])) as Record<SnapshotKey, Float64Array>,
     series: Object.fromEntries(SERIES_KEYS.map((k) => [k, concatF32(pick((e) => e.series[k]))])) as Record<SeriesKey, Float32Array>,
     crossings: concatF64(pick((e) => e.crossings)),
@@ -325,6 +348,7 @@ export function ensembleTransferables(e: Ensemble): ArrayBuffer[] {
   const add = (a: { buffer: ArrayBufferLike }): void => { set.add(a.buffer as ArrayBuffer); };
   add(e.grid.weeks); add(e.grid.t); add(e.crossings); add(e.endT);
   for (const k of MILESTONE_KEYS) add(e.milestones[k]);
+  for (const k of SWITCH_KEYS) add(e.switches[k]);
   for (const k of SNAPSHOT_KEYS) add(e.snapshots[k]);
   for (const k of SERIES_KEYS) add(e.series[k]);
   for (const k of PARAM_COLUMNS) add(e.params[k]);

@@ -20,11 +20,18 @@ import {
   byYearTable, capShareMedian, exactCdf, groupTable, milestoneRows, sensitivitySets, seriesBand, signpostData, spanDomain, yearDomain,
 } from './liveAdapter';
 import { HORIZONS, MODEL_LABEL, REPORT_RUNS } from './config';
-import { SHIFT_KEYS, useForecast } from './useForecast';
+import { eventTermCount, SHIFT_KEYS, useForecast } from './useForecast';
 import { CATS, T0, T_END } from '../../data/priors';
 import { formatCount, formatIsoDate, formatPct, formatYearCompact, formatYearMonth } from '../format';
 import { REALITY_SYNCED_THROUGH } from '../../data/observations';
 import type { Tier } from '../charts/types';
+
+/** 加权徽标：读数和现实事件各几项（事件为 0 时不提）。 */
+function weightedLabel(readings: number, events: number): string {
+  if (events === 0) return `已按 ${readings} 条读数加权`;
+  if (readings === 0) return `已按 ${events} 项现实事件加权`;
+  return `已按 ${readings} 条读数和 ${events} 项现实事件加权`;
+}
 
 export const LIMITS: string[] = [
   '这是情景分布，不是预测：它回答“如果这些规律成立，各种结果大概各占多少”。结果对研究自动化斜率 v（AI 能接手的研究工作份额随有效算力涨得多快）的先验很敏感，而 v 现在只能从实验室在固定任务上的少数几组跨代重测和 2023 年以来的读数粗估。',
@@ -122,7 +129,7 @@ export function ReportPage() {
         <div class="row-wrap" aria-live="polite">
           {isPreview && f.preview && <Chip tone="warn">预览：已完成 {formatCount(f.preview.lines)} 条，完整的 {nText} 条还在算</Chip>}
           {Object.keys(f.beliefs).length > 0 && <Chip tone="accent">用的是你改过的先验</Chip>}
-          {weighted && f.calibration && <Chip tone="accent">已按 {f.calibration.used.length} 条读数加权</Chip>}
+          {weighted && f.calibration && <Chip tone="accent">{weightedLabel(f.calibration.used.length, eventTermCount(f.calibration))}</Chip>}
         </div>
 
         <div class="stat-grid">

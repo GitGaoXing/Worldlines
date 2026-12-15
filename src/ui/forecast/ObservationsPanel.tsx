@@ -1,18 +1,23 @@
-// ObservationsPanel.tsx — 观测更新：按读数给已有的世界线加权（不重跑），并排看先验和更新后的分布。
+// ObservationsPanel.tsx — 观测更新：按读数和现实事件给已有的世界线加权（不重跑），并排看先验和更新后的分布。
+// 现实事件那一节只在有现实事件、或事件项进了似然（现实同步到推演起点之后）时出现；现在两样都没有，所以看不到。
 
 import { useState } from 'preact/hooks';
 import type { Ensemble } from '../../forecast/ensemble';
 import type { EnsembleSummary } from '../../forecast/summary';
-import { QUANTITY_LABELS, type CalibrationResult, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
-import { HYPOTHETICAL_READINGS, LAB_REVENUE_LIKELIHOOD_ANCHOR, OBSERVATION_QUANTITIES, READINGS, decimalYear, validateReading, type ReadingInput } from '../../data/observations';
+import { QUANTITY_LABELS, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
+import { EVENT_KIND_LABELS } from '../../forecast/events';
+import {
+  HYPOTHETICAL_READINGS, LAB_REVENUE_LIKELIHOOD_ANCHOR, OBSERVATION_QUANTITIES, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH, decimalYear, validateReading,
+  type RealEventKind, type ReadingInput,
+} from '../../data/observations';
 import { T0 } from '../../data/priors';
 import { CdfChart } from '../charts/CdfChart';
 import { BandChart } from '../charts/BandChart';
 import { SegmentedControl } from '../components/Segmented';
-import { formatBig, formatCount, formatNumber, formatPct, formatYearCompact } from '../format';
+import { formatBig, formatCount, formatIsoDate, formatNumber, formatPct, formatYearCompact } from '../format';
 import { exactCdf, seriesBand } from './liveAdapter';
 import { milestoneInfo } from './labels';
-import type { ActiveReading } from './useForecast';
+import { calibrationApplies, eventTermCount, type ActiveReading, type ForecastCalibration } from './useForecast';
 import type { StoredReading } from './storage';
 
 /** 输入框里的单位换算（只是显示单位，不是模型参数）：份额按百分数输入，收入按亿美元输入。 */
@@ -46,7 +51,7 @@ function ifPhrase(label: string): string {
 
 interface Props {
   active: ActiveReading[];
-  calibration: CalibrationResult | null;
+  calibration: ForecastCalibration | null;
   hypotheticals: string[];
   readings: StoredReading[];
   onToggleHypothetical: (id: string) => void;
@@ -64,8 +69,12 @@ export function ObservationsPanel(p: Props) {
   const { calibration: cal, ensemble } = p;
   const [cdfKey, setCdfKey] = useState(p.headlineKeys[0]);
   const reasonFor = (id: string) => cal?.skipped.find((s) => s.id === id)?.reason;
-  const weights = cal && cal.used.length > 0 && !cal.degenerate ? cal.weights : null;
+  const weights = calibrationApplies(cal) ? cal.weights : null;
   const n = ensemble?.n ?? 0;
+  const nEv = eventTermCount(cal);
+  const ev = cal?.events ?? null;
+  const eventSkip = (kind: string, date: string) => ev?.skipped.find((s) => s.kind === kind && s.date === date)?.reason;
+  const notHappened: RealEventKind[] = ev ? ev.terms.filter((t) => t.type === 'notHappened').map((t) => t.kind) : [];
 
   return (
     <div class="obs">
@@ -85,6 +94,29 @@ export function ObservationsPanel(p: Props) {
           </ul>
         )}
       </section>
+
+      {(REAL_EVENTS.length > 0 || nEv > 0) && (
+        <section class="obs__group" aria-labelledby="obs-events">
+          <h3 class="subhead" id="obs-events">现实事件</h3>
+          <p class="fineprint">
+            截至 {formatIsoDate(REALITY_SYNCED_THROUGH)}。{'发生了的事件按日期给世界线加权，现实判定的日期有几个月到一年的误差；还没发生的当作“截至这天未发生”。'}
+          </p>
+          {REAL_EVENTS.length > 0 && (
+            <ul class="obs__list">
+              {REAL_EVENTS.map((e) => (
+                <li class="obs__item" key={`${e.kind}-${e.date}`}>
+                  <span class="obs__label">{e.label}</span>
+                  <span class="obs__detail num">{EVENT_KIND_LABELS[e.kind] ?? e.kind} · {formatIsoDate(e.date)}</span>
+                  {eventSkip(e.kind, e.date) && <span class="obs__warn">没有使用：{eventSkip(e.kind, e.date)}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {notHappened.length > 0 && (
+            <p class="fineprint">截至这天还没发生：{notHappened.map((k) => EVENT_KIND_LABELS[k]).join('、')}。</p>
+          )}
+        </section>
+      )}
 
       <section class="obs__group" aria-labelledby="obs-hyp">
         <h3 class="subhead" id="obs-hyp">假设读数</h3>
@@ -140,14 +172,14 @@ export function ObservationsPanel(p: Props) {
 
       <section class="obs__group" aria-labelledby="obs-result" aria-live="polite">
         <h3 class="subhead" id="obs-result">先验与更新后</h3>
-        {!cal || cal.used.length === 0 ? (
+        {!cal || (cal.used.length === 0 && nEv === 0) ? (
           <p class="fineprint">还没有生效的读数，下面的报告都是先验。打开一个假设读数或输入一条读数试试。</p>
         ) : cal.degenerate ? (
           <p class="notice notice--warn">所有世界线都和这些读数对不上（每条的似然都是 0），没法加权。报告仍显示先验。检查一下读数和区间，或者去掉其中一条。</p>
         ) : (
           <>
             <p class="body-text num">
-              用了 {cal.used.length} 条读数。有效样本量 {formatCount(Math.round(cal.ess))} 条，占 {formatCount(n)} 条的 {formatPct(cal.essFraction)}：
+              用了 {cal.used.length} 条读数{nEv > 0 ? `、${nEv} 项事件` : ''}。有效样本量 {formatCount(Math.round(cal.ess))} 条，占 {formatCount(n)} 条的 {formatPct(cal.essFraction)}：
               加权之后，结果大约相当于这么多条等权世界线的分量。
             </p>
             {cal.lowEss && (

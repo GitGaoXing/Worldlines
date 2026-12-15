@@ -1,6 +1,7 @@
 // sync-report.ts — 每周现实同步的报告（PLAN.md「现实同步」，「上线前的验收」第 2 项）。
-// 给定 READINGS（src/data/observations.ts）和上次的状态文件，输出加权前后的里程碑、有效样本量、每条读数的预测分位，
-// 并把新读数带来的移动和模型修订带来的移动分开。计算全在 src/forecast/sync.ts（纯函数），这里只读写文件、排版。
+// 给定 READINGS、REAL_EVENTS（src/data/observations.ts）和上次的状态文件，输出加权前后的里程碑、有效样本量、每条读数的预测分位、
+// 用了哪些事件，并把新读数和事件带来的移动和模型修订带来的移动分开。计算全在 src/forecast/sync.ts（纯函数），这里只读写文件、排版。
+// 事件似然总是打开：截止日是 REALITY_SYNCED_THROUGH（早于推演起点时“截至该日未发生”不进似然，见 src/forecast/events.ts）。
 // 默认与推演报告页同一组：5,000 条世界线、种子 20270101、推到 2200 年（config.ts 的 REPORT_RUNS、REPORT_SEED，priors.ts 的 T_END）。
 //
 // 用法：npm run sync:report -- [--n 条数] [--seed 种子] [--state 文件] [--write-state] [--out 文件]
@@ -17,7 +18,9 @@ import {
   PIT_REVIEW_HI, PIT_REVIEW_LO, SELF_CHECK_TOL_YEARS, SYNC_MILESTONES, parseSyncState, readingCi95, runSync, serializeSyncState,
   type MilestoneStats, type Shift, type SyncResult, type SyncState,
 } from '../src/forecast/sync';
-import { READINGS, REALITY_SYNCED_THROUGH } from '../src/data/observations';
+import { EVENT_EPS, EVENT_TIMING, READINGS, REAL_EVENTS, REALITY_SYNCED_THROUGH } from '../src/data/observations';
+import { EVENT_KIND_LABELS, type EventLikelihood } from '../src/forecast/events';
+import { T0 } from '../src/data/priors';
 import { MODEL_VERSION, T_END } from '../src/data/priors';
 import { REPORT_RUNS, REPORT_SEED, modelFingerprint } from '../src/ui/forecast/config';
 import { milestoneInfo } from '../src/ui/forecast/labels';
@@ -135,7 +138,8 @@ export function render(r: SyncResult): string {
   const p = r.previous;
   if (!p) L.push('没有上次的状态文件，这是第一次。');
   else {
-    let s = `上次：模型 ${p.modelVersion}（指纹 ${fpShort(p.modelVersion, p.modelFingerprint)}），现实同步到 ${formatIsoDate(p.syncedThrough)}，读数 ${p.readingCount} 条`;
+    let s = `上次：模型 ${p.modelVersion}（指纹 ${fpShort(p.modelVersion, p.modelFingerprint)}），现实同步到 ${formatIsoDate(p.syncedThrough)}，读数 ${p.readingCount} 条，`
+      + (p.events ? `现实事件 ${p.events.count} 件（事件截至 ${formatIsoDate(p.events.asOf)}）` : '没有事件似然（那时还没接上）');
     if (r.comparison === 'incomparable') s += `；那次是 ${formatCount(p.n)} 条世界线，种子 ${p.seed}，推到 ${Math.round(p.tEnd)} 年`;
     L.push(`${s}。`);
   }
@@ -150,24 +154,26 @@ export function render(r: SyncResult): string {
 
   // ---- 里程碑
   L.push('## 里程碑', '');
-  L.push(...table(['里程碑', '先验', '上次', '本周模型、上次读数', '本周'], SYNC_MILESTONES.map((k) => [
+  L.push(...table(['里程碑', '先验', '上次', '本周模型、上次读数和事件', '本周'], SYNC_MILESTONES.map((k) => [
     name(k), msCell(r.prior.milestones[k]), msCell(r.last?.[k]), msCell(r.old?.milestones[k]), msCell(r.now.milestones[k]),
   ])));
-  L.push('', '格子里是中位（p10–p90）。“上次”是上次存档的本周后验（旧模型、旧读数）；“本周模型、上次读数”是用上次的读数在本周的模型上重算的。', '');
+  L.push('', '格子里是中位（p10–p90）。“上次”是上次存档的本周后验（旧模型、旧读数和事件）；“本周模型、上次读数和事件”是用上次的读数、'
+    + '上次的事件和截止日在本周的模型上重算的。', '');
 
   // ---- 移动拆分
   L.push('## 移动拆分', '');
   if (!r.shifts) L.push(p ? '无（上次的读数在本周的模型上算不了，见警报）' : '无（没有上次的状态文件，这是第一次）');
   else {
     const why = '不可比';
-    L.push(...table(['里程碑', '读数带来', '修订带来', '合计'], SYNC_MILESTONES.map((k) => {
+    L.push(...table(['里程碑', '读数和事件带来', '修订带来', '合计'], SYNC_MILESTONES.map((k) => {
       const s = r.shifts![k];
       return [name(k), shiftCell(s.readings, why), shiftCell(s.revision, why), shiftCell(s.total, why)];
     })));
-    L.push('', '中位的移动，括号里是 p10 / p90 的移动；正数是推迟。读数带来 = 本周 − 本周模型、上次读数；修订带来 = 本周模型、上次读数 − 上次；合计是两者之和。');
+    L.push('', '中位的移动，括号里是 p10 / p90 的移动；正数是推迟。读数和事件带来 = 本周 − 本周模型、上次读数和事件（含新读数、新事件，'
+      + '以及截止日往后挪带来的“又一段时间没发生”）；修订带来 = 本周模型、上次读数和事件 − 上次；合计是两者之和。');
     if (r.comparison === 'incomparable') L.push('', '修订带来的移动不可比（条数、种子或终点与上次不同）。');
     if (r.sameModel === false && p) L.push('', `模型版本 ${p.modelVersion} → ${r.modelVersion}：修订带来的移动就是这次修订的影响。`);
-    if (r.selfCheck.ran && r.selfCheck.mismatches.length === 0) L.push('', `自检通过：模型版本没变，用上次的读数重算的里程碑与上次存的一致（容差 ${SELF_CHECK_TOL_YEARS.toExponential(0)} 年）。`);
+    if (r.selfCheck.ran && r.selfCheck.mismatches.length === 0) L.push('', `自检通过：模型版本没变，用上次的读数和事件重算的里程碑与上次存的一致（容差 ${SELF_CHECK_TOL_YEARS.toExponential(0)} 年）。`);
   }
   L.push('');
 
@@ -176,7 +182,7 @@ export function render(r: SyncResult): string {
   const essRow = (label: string, ess: number, frac: number): string[] => [label, formatCount(Math.round(ess)), formatPct(frac, { decimals: 1 })];
   const essRows: string[][] = [essRow('先验（等权）', r.prior.ess, r.prior.essFraction)];
   if (p) essRows.push(essRow('上次（存档）', p.ess, p.essFraction));
-  if (r.old) essRows.push(essRow('本周模型、上次读数', r.old.ess, r.old.essFraction));
+  if (r.old) essRows.push(essRow('本周模型、上次读数和事件', r.old.ess, r.old.essFraction));
   essRows.push(essRow('本周', r.now.ess, r.now.essFraction));
   L.push(...table(['后验', '有效样本量', '占世界线'], essRows), '');
 
@@ -193,9 +199,14 @@ export function render(r: SyncResult): string {
         : `${fmtPit(x.recorded.pit)}（${x.isNew ? '本次' : `${x.recorded.modelVersion}，${x.recorded.syncedThrough}`}）`;
       return [x.obs.id, QUANTITY_LABELS[q].label, when, val, model, x.pit === null ? '—' : fmtPit(x.pit), rec];
     })));
-    L.push('', `分位是读数在模型预测分布里的位置，只用时刻更早的读数加权；低于 ${PIT_REVIEW_LO} 或高于 ${PIT_REVIEW_HI} 就落在 80% 区间之外。`
+    L.push('', `分位是读数在模型预测分布里的位置，只用读数时刻之前知道的信息加权：时刻更早的读数，日期更早的事件，以及其余事件“截至读数时刻`
+      + `（不晚于现实同步到的日期）未发生”；低于 ${PIT_REVIEW_LO} 或高于 ${PIT_REVIEW_HI} 就落在 80% 区间之外。`
+      + '同一误差链（同一观测量、同一口径版本）上第二条起，分位以链上更早的读数为条件。'
       + '模型中位是模型读数本身（不含读数误差；收入含每份额收入漂移的中心）。“记录时的分位”是读数第一次出现时算的，审核触发看它。');
     const notes = r.rows.flatMap((x) => [
+      ...(x.chain
+        ? [`- ${x.obs.id}：与更早的 ${x.chain.earlier} 条读数在同一条误差链上（最近一条 ${x.chain.prevId}，误差相关系数 ${x.chain.r.toFixed(2)}），分位以它们为条件。`]
+        : []),
       ...(x.droppedWeight > 0 ? [`- ${x.obs.id}：模型读数不合法的世界线占权重 ${formatPct(x.droppedWeight)}，已剔除，其余重新归一。`] : []),
       ...(!x.skipped && x.pit === null && x.pitNote ? [`- ${x.obs.id}：分位算不了，${x.pitNote}。`] : []),
     ]);
@@ -209,8 +220,56 @@ export function render(r: SyncResult): string {
   for (const s of r.notInLikelihood) L.push(`- ${s.id}：${s.reason}`);
   L.push('');
 
-  L.push('事件：事件似然还没接进推演模式（PLAN.md「上线前的验收」第 3 项），本报告不含事件。', '');
+  // ---- 事件
+  L.push('## 事件', '');
+  L.push(...renderEvents(r));
+  L.push('');
   return L.join('\n');
+}
+
+/** 「事件」一节：本周用的现实事件、截止日和进了似然的各项；没进似然的事件及原因。 */
+function renderEvents(r: SyncResult): string[] {
+  const L: string[] = [];
+  const ev = r.events.now;
+  if (!ev) {
+    L.push('没有打开事件似然（只有测试会这样）。');
+    return L;
+  }
+  L.push(`现实事件截至 ${formatIsoDate(ev.asOf)}（现实同步到的日期）。现实事件 ${r.nextState.eventLikelihood?.events.length ?? 0} 件`
+    + `${r.events.invalid.length ? `，另有 ${r.events.invalid.length} 件校验没过` : ''}。`);
+  if (ev.censorBeforeStart) {
+    L.push('', `这一天早于推演起点（${formatIsoDate(isoOfYear(T0))}）：“截至该日未发生”对所有世界线都一样，不进似然。`);
+  }
+  if (ev.terms.length === 0) L.push('', '没有进似然的事件项：权重与只用读数逐位相同。');
+  else {
+    L.push('', ...table(['事件', '现实', '滞后 / 标准差（年）'], ev.terms.map((t) => {
+      const tm = EVENT_TIMING[t.kind];
+      return [
+        EVENT_KIND_LABELS[t.kind],
+        t.type === 'happened' ? `${formatIsoDate(t.date)}发生` : `截至 ${formatIsoDate(t.date)} 未发生`,
+        `${formatNumber(tm.lagYears)} / ${formatNumber(tm.sigmaYears)}`,
+      ];
+    })));
+    L.push('', `现实记下的日期 = 模型里的日期 + 滞后 + 正态误差；ε = ${EVENT_EPS}（与模型对不上的世界线，权重最多压到 ε 倍）。`
+      + '寒冬结束只在寒冬开始也发生了时才算。');
+  }
+  const skipped = [...r.events.invalid, ...ev.skipped];
+  if (skipped.length) {
+    L.push('', '没进似然的事件：');
+    for (const s of skipped) L.push(`- ${s.kind}（${s.date}）：${s.reason}`);
+  }
+  const old: EventLikelihood | null = r.events.old;
+  if (r.previous) {
+    L.push('', r.previous.events
+      ? `“本周模型、上次读数和事件”用的是上次存的 ${r.previous.events.count} 件事件，截至 ${formatIsoDate(r.previous.events.asOf)}（进似然 ${old ? old.terms.length : 0} 项）。`
+      : '上次的状态文件没有事件似然（那时还没接上）：“本周模型、上次读数和事件”里没有事件项，与上次的算法相同。');
+  }
+  return L;
+}
+
+/** 小数年的年初 → 'YYYY-MM-DD'（只用于整年，例如推演起点）。 */
+function isoOfYear(t: number): string {
+  return `${Math.round(t)}-01-01`;
 }
 
 // ============================================================================
@@ -233,7 +292,7 @@ function main(): void {
   const ens = runEnsemble(args.n, args.seed, { tEnd: T_END });
   const t1 = performance.now();
   const result = runSync(ens, READINGS, previous, {
-    modelVersion: MODEL_VERSION, modelFingerprint: modelFingerprint(), syncedThrough: REALITY_SYNCED_THROUGH, seed: args.seed,
+    modelVersion: MODEL_VERSION, modelFingerprint: modelFingerprint(), syncedThrough: REALITY_SYNCED_THROUGH, seed: args.seed, events: REAL_EVENTS,
   });
   const t2 = performance.now();
   process.stderr.write(`推演 ${formatCount(args.n)} 条世界线用时 ${((t1 - t0) / 1000).toFixed(1)} 秒，同步计算 ${((t2 - t1) / 1000).toFixed(1)} 秒\n`);

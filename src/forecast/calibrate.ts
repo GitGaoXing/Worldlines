@@ -8,12 +8,26 @@
 //   两段式的归一化常数对所有世界线相同，所以 logLikelihood 省略它。
 //   v1.4 多一种 logitnormal（误差在 logit 空间，给 Anthropic AL4+ 份额这类 0–1 之间、会贴近两端的份额读数）。
 //   模型读数不合法（≤ 0 却要取对数、logit 却不在 (0, 1) 里、NaN、+∞）时似然为 0（对数似然 −∞）。
+//
+// 多条读数（2026-12）：同一观测量、同一口径版本（Observation.version）的现实读数是一条误差链，误差按时间相关，不当成互相独立
+//   （PLAN.md「读数的规矩」）。每条读数在每条世界线上的标准化残差 z（kernelZ；−z²/2 正是 kernelLogLik）当成标准正态，链上各条的
+//   z = √(1 − f)·a + √f·b：a 是共用的部分，按 t 是 AR(1)（相隔 Δt 相关 r = exp(−Δt/τ)），b 是每条自己的、互相独立的部分；
+//   τ、f 按观测量取（observations.ts 的 READING_ERROR_CORRELATION，那里写了为什么要有 b）。两条不同读数的相关系数是 (1 − f)·r。
+//   似然按到达顺序分解：链首（和只有一条的链）的项就是原来的 −z²/2；第 k ≥ 2 条换成 −(z_k − μ_k)²/(2·S_k)，μ_k、S_k 是给定链上更早
+//   各条时 z_k 的条件均值与方差，由潜变量 a 上的卡尔曼滤波精确算出（chainPredictions；S_k 对所有世界线相同，省掉的 ½·ln S_k 是常数）。
+//   所以单条读数、不同链的读数，对数似然与各条独立相加逐位相同。联合分布是多元两段式正态（误差空间的密度 ∝ z 的多元正态密度），
+//   归一化常数只依赖 τ、f 和各条两侧的标准差，对所有世界线相同，省略常数仍是精确的似然。
+//   为什么不用高斯 copula（把 z 换成 Φ⁻¹(两段式分布函数)）：区间对称时两者完全相同；区间不对称时（METR 13–2,645 小时那种），
+//   copula 让链上每多一条读数都把权重往两段式窄的那一侧推，几天内近乎重复的读数推到 sdHi/sdLo 倍（METR 那种区间约 3.7 倍），
+//   一串落在先验中位上的季度读数也会把后验推到中位以下。用 z 没有这个偏差。代价：区间不对称时，链上第 2 条起各条的边际分布不再正好是
+//   两段式（链首仍是），同步报告的条件分位（forecast/sync.ts）是近似的。
+//   同一链上同一时刻的读数是同一信息：只用数组里靠前的一条，其余跳过。收入读数（只用最新一条）、起点锚、假设读数不进链。
 
 import { LOGIT_AR_SHARE, startCogShare, T0 } from '../data/priors';
 import { START } from '../data/start2027';
 import {
   AL4_ANCHOR, DISTRIBUTION_BY_QUANTITY, ECI_FRONTIER_START, ECI_POINTS_PER_DOUBLING, LAB_REVENUE_DRIFT, LAB_REVENUE_LIKELIHOOD_ANCHOR, LAB_REVENUE_START_USD,
-  OBSERVATION_QUANTITIES,
+  OBSERVATION_QUANTITIES, READING_ERROR_CORRELATION,
 } from '../data/observations';
 import { createRng } from '../sim/rng';
 import type { Ensemble, SeriesKey } from './ensemble';
@@ -305,6 +319,30 @@ export function kernelLogLik(k: ObservationKernel, x: number): number {
   return -0.5 * z * z;
 }
 
+/**
+ * 与 kernelLogLik 同一式子的标准化残差 z = (g(x) − 中心)/sd_侧（g 是 ln、logit 或原值；模型读数 x 低于读数用 sd_下，否则用 sd_上），
+ * 满足 −z²/2 = kernelLogLik(k, x)（tests/sync-report.test.ts 逐位核对）。x 不合法（NaN、±∞、取对数却 ≤ 0、logit 却不在 (0, 1) 里）
+ * 时返回 NaN。误差链的似然（chainPredictions、chainLogLik）和同步报告的分位（forecast/sync.ts）都用它。
+ */
+export function kernelZ(k: ObservationKernel, x: number): number {
+  if (!Number.isFinite(x) || (k.log && !(x > 0))) return NaN;
+  if (k.logit) {
+    if (!(x > 0 && x < 1)) return NaN;
+    return (logitOf(x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
+  }
+  return ((k.log ? Math.log(x) : x) - k.center) / (x < k.value ? k.sdLo : k.sdHi);
+}
+
+/**
+ * 误差链上第 k ≥ 2 条读数在一条世界线上的对数似然项（省略常数）：−(z − μ)²/(2·S)，z 是这一条的标准化残差（kernelZ），μ、S 是给定链上
+ * 更早各条时它的条件均值与方差（chainPredictions）。z 或 μ 不是有限数（这一条或更早一条的模型读数不合法）时为 −∞，与 kernelLogLik 一致。
+ */
+export function chainLogLik(z: number, mu: number, s2: number): number {
+  if (!Number.isFinite(z) || !Number.isFinite(mu)) return -Infinity;
+  const d = z - mu;
+  return (-0.5 * d * d) / s2;
+}
+
 /** 单个观测在每条世界线上的对数似然（省略常数）。 */
 export function observationLogLik(pred: ArrayLike<number>, obs: Observation): Float64Array {
   const k = observationKernel(obs);
@@ -374,40 +412,164 @@ export function labRevenueDriftKernel(e: Ensemble, obs: Observation): RevenueDri
 /** 收入读数没被选中时的跳过原因。 */
 const REVENUE_ONLY_LATEST_REASON = '收入读数只用最新一条（每份额收入的漂移在各条之间共用，旧读数不再独立计入）';
 
+/** 同一误差链、同一时刻的第二条读数的跳过原因。 */
+const sameInfoReason = (kept: Observation): string =>
+  `与 ${kept.id} 是同一信息（同一观测量、同一口径版本、同一时刻）：只用数组里靠前的那一条`;
+
+/** 一条误差链：同一观测量、同一口径版本、进似然的现实读数，按 t 排好（同一信息已剔除）。 */
+export interface ErrorChain {
+  members: Observation[];
+  /** 第 k 条与第 k − 1 条共用部分的相关系数 r_k = exp(−Δt/τ)，与 1 − r_k²（用 −expm1(−2Δt/τ) 算，Δt 很小时也准）。下标 0 不用（为 0 和 1）。 */
+  r: number[];
+  oneMinusR2: number[];
+  /** 独立的那一份的方差比例（READING_ERROR_CORRELATION）。 */
+  f: number;
+}
+
+/** 一条观测怎么进似然（logLikelihoods 与同步报告的分位共用，保证两处对“跳过谁、链上有谁”的判断相同）。 */
+export interface PlannedObservation {
+  obs: Observation;
+  /** skip：不进似然，原因见 reason；revenue：带漂移的收入核；kernel：两段式核。 */
+  use: 'skip' | 'revenue' | 'kernel';
+  reason?: string;
+  /** kernel 读数所在的误差链与它在链上的位置（0 = 链首）；只有一条的链和不进链的读数（假设读数等）为 null。 */
+  chain: { chain: ErrorChain; k: number } | null;
+}
+
+/** 误差链的键：观测量 + 口径版本（不写版本 = 这个量的默认链）。 */
+const chainKey = (o: Observation): string => (o.version === undefined ? o.quantity : `${o.quantity}\u0000${o.version}`);
+
 /**
- * 一组观测的对数似然之和。anchor 永远跳过；超出记录范围的观测跳过并说明原因。
- * 收入读数（labRevenueUSDPerYear，非 anchor）只取 t 最新的一条进似然，走带漂移的核（labRevenueDriftLogLik）；其余记进 skipped。
- * 同一时刻有多条时取数组里靠后的一条。
+ * 逐条决定观测怎么进似然（顺序同输入）。anchor 永远跳过；超出记录范围的跳过并说明原因；收入读数（非 anchor）只取 t 最新的一条
+ * （同一时刻有多条时取数组里靠后的一条），其余跳过；AL4+ 版本与锚点不同的跳过。
+ * 余下的现实读数（role = reading，READING_ERROR_CORRELATION 不为 null）按“观测量 + 版本”分链，链内按 t 稳定排序：同一时刻的第二条起
+ * 是同一信息，跳过（只留数组里靠前的一条）；链上剩两条以上的，每条记下所在的链和位置（文件头“多条读数”）。
+ * tMin：世界线记录的起点，早于它的读数跳过。默认是推演起点 T0（2027-01-01）；回测演练（forecast/drill.ts）的世界线从 2019 年起跑，传 2019.0。
  */
-export function logLikelihoods(e: Ensemble, observations: readonly Observation[]): LogLikResult {
-  const logLik = new Float64Array(e.n);
-  const used: string[] = [], skipped: { id: string; reason: string }[] = [];
-  const gridEnd = e.grid.t[e.grid.t.length - 1];
+export function planObservations(observations: readonly Observation[], gridEnd: number, tMin: number = T0): PlannedObservation[] {
   // 能进似然的收入读数里最新的一条（先过和别的读数一样的范围检查，这样被范围检查跳过的不会占掉“最新”的位置）。
   let latestRevenue: Observation | null = null;
   for (const obs of observations) {
     if (obs.quantity !== 'labRevenueUSDPerYear' || obs.role === 'anchor') continue;
-    if ((obs.tStart ?? obs.t) < T0 || obs.t > gridEnd) continue;
+    if ((obs.tStart ?? obs.t) < tMin || obs.t > gridEnd) continue;
     if (latestRevenue === null || obs.t >= latestRevenue.t) latestRevenue = obs;
   }
-  for (const obs of observations) {
-    if (obs.role === 'anchor') { skipped.push({ id: obs.id, reason: '起点锚：模型起点已经用过，不进入似然' }); continue; }
-    const tFirst = obs.tStart ?? obs.t;
-    if (tFirst < T0) { skipped.push({ id: obs.id, reason: '早于推演起点 2027-01-01' }); continue; }
-    if (obs.t > gridEnd) { skipped.push({ id: obs.id, reason: '晚于世界线记录的终点' }); continue; }
-    if (obs.quantity === 'labRevenueUSDPerYear') {
-      if (obs !== latestRevenue) { skipped.push({ id: obs.id, reason: REVENUE_ONLY_LATEST_REASON }); continue; }
-      const ll = labRevenueDriftLogLik(e, obs);
-      for (let i = 0; i < e.n; i++) logLik[i] += ll[i];
-      used.push(obs.id);
-      continue;
-    }
+  const plan = observations.map((obs): PlannedObservation => {
+    const skip = (reason: string): PlannedObservation => ({ obs, use: 'skip', reason, chain: null });
+    if (obs.role === 'anchor') return skip('起点锚：模型起点已经用过，不进入似然');
+    if ((obs.tStart ?? obs.t) < tMin) return skip(tMin === T0 ? '早于推演起点 2027-01-01' : `早于世界线记录的起点 ${tMin}`);
+    if (obs.t > gridEnd) return skip('晚于世界线记录的终点');
+    if (obs.quantity === 'labRevenueUSDPerYear') return obs === latestRevenue ? { obs, use: 'revenue', chain: null } : skip(REVENUE_ONLY_LATEST_REASON);
     if (obs.quantity === 'anthropicAL4Share' && obs.version !== AL4_ANCHOR.version) {
-      skipped.push({ id: obs.id, reason: `AL4+ 读数的指数版本（${obs.version ?? '未写'}）与锚点（${AL4_ANCHOR.version}）不同：要先登记新版本的锚点` });
-      continue;
+      return skip(`AL4+ 读数的指数版本（${obs.version ?? '未写'}）与锚点（${AL4_ANCHOR.version}）不同：要先登记新版本的锚点`);
     }
-    const ll = observationLogLik(predict(e, obs), obs);
-    for (let i = 0; i < e.n; i++) logLik[i] += ll[i];
+    return { obs, use: 'kernel', chain: null };
+  });
+  const groups = new Map<string, number[]>();
+  plan.forEach((p, j) => {
+    if (p.use !== 'kernel' || p.obs.role !== 'reading' || READING_ERROR_CORRELATION[p.obs.quantity] === null) return;
+    const key = chainKey(p.obs), members = groups.get(key);
+    if (members) members.push(j); else groups.set(key, [j]);
+  });
+  for (const idx of groups.values()) {
+    if (idx.length < 2) continue;
+    const spec = READING_ERROR_CORRELATION[plan[idx[0]].obs.quantity] as { tauYears: number; f: number };
+    idx.sort((a, b) => plan[a].obs.t - plan[b].obs.t || a - b);
+    const kept: number[] = [];
+    for (const j of idx) {
+      const prev = kept.length ? plan[kept[kept.length - 1]].obs : null;
+      if (prev !== null && plan[j].obs.t === prev.t) { plan[j] = { obs: plan[j].obs, use: 'skip', reason: sameInfoReason(prev), chain: null }; continue; }
+      kept.push(j);
+    }
+    if (kept.length < 2) continue;
+    const chain: ErrorChain = { members: kept.map((j) => plan[j].obs), r: [0], oneMinusR2: [1], f: spec.f };
+    for (let k = 1; k < kept.length; k++) {
+      const dt = chain.members[k].t - chain.members[k - 1].t;
+      chain.r.push(Math.exp(-dt / spec.tauYears));
+      chain.oneMinusR2.push(-Math.expm1((-2 * dt) / spec.tauYears));
+    }
+    kept.forEach((j, k) => { plan[j].chain = { chain, k }; });
+  }
+  return plan;
+}
+
+/**
+ * 误差链上的一步预测（潜变量 a 上的卡尔曼滤波，精确）：对 k = 0 … upTo，给定 z_0 … z_{k−1} 时 z_k 的条件均值 mu[k]（每条世界线一个）
+ * 与条件方差 s2[k]（对所有世界线相同）。z[j] 是链上第 j 条在每条世界线上的标准化残差（kernelZ），只用到 j < upTo 的。
+ * 记共用部分 u = √(1 − f)·a（方差 1 − f），z = u + √f·b：
+ *   预测 u_k ~ N(r_k·m_{k−1}, r_k²·P_{k−1} + (1 − f)(1 − r_k²))，S_k = P⁻_k + f；更新 m_k = m⁻_k + (P⁻_k/S_k)(z_k − m⁻_k)，P_k = P⁻_k·f/S_k。
+ * 链首 mu = 0、s2 = 1（数学上；这里按同一递推算出，链首的似然项不用它，用原来的 kernelLogLik）。
+ * 残差不合法（NaN）的世界线，之后的 mu 都是 NaN（这样的世界线在那一条的似然里已经是 0）。f = 0 时就是纯 AR(1)：mu_k = r_k·z_{k−1}，S_k = 1 − r_k²。
+ */
+export function chainPredictions(chain: ErrorChain, z: readonly ArrayLike<number>[], upTo: number, n: number): { mu: Float64Array[]; s2: number[] } {
+  const f = chain.f, shared = 1 - f;
+  const mu: Float64Array[] = [], s2: number[] = [];
+  let m = new Float64Array(n);   // m⁻：这一条的预测均值
+  let pMinus = shared;
+  for (let k = 0; k <= upTo; k++) {
+    const S = pMinus + f;
+    mu.push(m); s2.push(S);
+    if (k === upTo) break;
+    const gain = pMinus / S, zk = z[k], r = chain.r[k + 1], next = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const zi = zk[i];
+      next[i] = Number.isFinite(zi) ? r * (m[i] + gain * (zi - m[i])) : NaN;
+    }
+    const p = (pMinus * f) / S;
+    pMinus = r * r * p + shared * chain.oneMinusR2[k + 1];
+    m = next;
+  }
+  return { mu, s2 };
+}
+
+/**
+ * 一组观测的对数似然之和（跳过与分链的规则见 planObservations）。收入读数走带漂移的核（labRevenueDriftLogLik）；
+ * 其余读数走两段式核，误差链上第 2 条起换成链上的条件项（chainLogLik，文件头“多条读数”）。没有链的时候与各条独立相加逐位相同。
+ */
+export function logLikelihoods(e: Ensemble, observations: readonly Observation[]): LogLikResult {
+  const plan = planObservations(observations, e.grid.t[e.grid.t.length - 1]);
+  return logLikelihoodsFromPlan(e.n, plan, (o) => predict(e, o), (o) => labRevenueDriftLogLik(e, o));
+}
+
+/**
+ * logLikelihoods 的核心：给定计划（planObservations）和模型读数，算每条世界线的对数似然之和。logLikelihoods 就是
+ * logLikelihoodsFromPlan(e.n, planObservations(…), o => predict(e, o), o => labRevenueDriftLogLik(e, o))，运算顺序不变、结果逐位相同。
+ * 单独导出给回测演练（forecast/drill.ts）：那里的世界线从 2019 年起跑，模型读数不在 Ensemble 的 2027 网格上，由调用方给。
+ * n：世界线条数。predictOf(obs)：每条世界线的模型读数（同一条观测可能要好几次，调用方可以缓存）。
+ * revenueLogLik：收入读数的似然；计划里有收入读数却没给时抛错。
+ */
+export function logLikelihoodsFromPlan(
+  n: number, plan: readonly PlannedObservation[], predictOf: (obs: Observation) => ArrayLike<number>,
+  revenueLogLik?: (obs: Observation) => Float64Array,
+): LogLikResult {
+  const logLik = new Float64Array(n);
+  const used: string[] = [], skipped: { id: string; reason: string }[] = [];
+  // 每条链先整条算好：链上第 k ≥ 1 条的对数似然项
+  const chainTerm = new Map<Observation, Float64Array>();
+  for (const p of plan) {
+    if (!p.chain || p.chain.k !== 0) continue;
+    const chain = p.chain.chain, K = chain.members.length;
+    const z = chain.members.map((o) => {
+      const k = observationKernel(o), x = predictOf(o), out = new Float64Array(n);
+      for (let i = 0; i < n; i++) out[i] = kernelZ(k, x[i]);
+      return out;
+    });
+    const { mu, s2 } = chainPredictions(chain, z, K - 1, n);
+    for (let k = 1; k < K; k++) {
+      const term = new Float64Array(n);
+      for (let i = 0; i < n; i++) term[i] = chainLogLik(z[k][i], mu[k][i], s2[k]);
+      chainTerm.set(chain.members[k], term);
+    }
+  }
+  for (const p of plan) {
+    const obs = p.obs;
+    if (p.use === 'skip') { skipped.push({ id: obs.id, reason: p.reason as string }); continue; }
+    let ll: ArrayLike<number>;
+    if (p.use === 'revenue') {
+      if (!revenueLogLik) throw new Error(`观测 ${obs.id}：收入读数要给 revenueLogLik`);
+      ll = revenueLogLik(obs);
+    } else ll = chainTerm.get(obs) ?? observationLogLik(predictOf(obs), obs);
+    for (let i = 0; i < n; i++) logLik[i] += ll[i];
     used.push(obs.id);
   }
   return { logLik, used, skipped };

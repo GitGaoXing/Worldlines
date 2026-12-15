@@ -6,6 +6,9 @@
 // - READINGS：起点之后的现实读数，按季度追加（目前还没有）。
 // - HYPOTHETICAL_READINGS：报告里“如果…”按钮用的假设读数，不是现实。
 // 另有 SIGNAL_NOISE（M3）：游戏信号面板各读数的噪声大小。它是现实参数（按现实读数的置信区间），所以放这里、不放 balance.ts。
+// READING_ERROR_CORRELATION（2026-12）：同一观测量的读数之间误差怎么相关（共用部分的时间常数、各条独立的那一份），推演的似然与同步报告的分位用。
+// REAL_EVENTS（2026-12）：起点之后现实里发生的事件（寒冬开始与结束、监管减速开始、AR、AGI、认知工作过半），连同事件似然的
+// 观测模型参数（EVENT_EPS、EVENT_TIMING）。推断逻辑在 forecast/events.ts。
 //
 // v1.1（2026-12）：前沿不只看一家。起点锚里补了 OpenAI、Anthropic、Google 三家的读数（METR 时间跨度、Epoch 能力指数 ECI），
 // 研发提速改用 METR 评估的原数，并加了一个可观测量 eciFrontier（用 ECI 读数校准，覆盖 Google 和 xAI，更新也比 METR 勤）。
@@ -17,6 +20,7 @@
 
 // 只从 calibrate.ts 引类型（编译后抹去），避免运行时的循环依赖；calibrate.ts 从这里引值。
 import type { Observation, ObservationQuantity } from '../forecast/calibrate';
+import type { PublicEventKind } from '../forecast/signalPanel';
 import type { SignalKind } from '../sim/signals';
 import { T0, T_END } from './priors';
 
@@ -317,6 +321,215 @@ export const READINGS: readonly Observation[] = [];
  * 2026-12-12：按 Anthropic、OpenAI 近期动作复核了一遍，方程和先验都没改（见 PROGRESS.md）。
  */
 export const REALITY_SYNCED_THROUGH = '2026-12-12';
+
+// ============================================================================
+// 现实事件（事件似然；推断逻辑在 forecast/events.ts）
+// ============================================================================
+
+/**
+ * 事件的种类：与游戏信号面板的公开事件完全相同（forecast/signalPanel.ts 的 PUBLIC_EVENT_KINDS，顺序也相同；下面的类型检查和
+ * tests/forecast-events.test.ts 核对）。监管减速的结束不用，理由同信号面板。
+ */
+export const REAL_EVENT_KINDS = ['winterStart', 'winterEnd', 'govStart', 'AR', 'AGI', 'COG50'] as const;
+export type RealEventKind = (typeof REAL_EVENT_KINDS)[number];
+// 编译期检查：种类与信号面板的公开事件一一对应。
+type _EventKindsSame = [Exclude<RealEventKind, PublicEventKind>, Exclude<PublicEventKind, RealEventKind>] extends [never, never] ? true : never;
+const _eventKindsSame: _EventKindsSame = true;
+void _eventKindsSame;
+
+/** 一件现实事件。date 是现实判定定下的日期（判定见 SYNC.md 第 4 节；各种事件的日期取法见 EVENT_TIMING）。 */
+export interface RealEvent {
+  kind: RealEventKind;
+  /** 'YYYY-MM-DD'。不早于推演起点 2027-01-01，不晚于 REALITY_SYNCED_THROUGH。 */
+  date: string;
+  /** 中文说明。 */
+  label: string;
+  /** 原文链接。 */
+  source: string;
+  /** 判定依据与口径，写明“已读原文（YYYY-MM-DD）”。 */
+  note: string;
+}
+
+/**
+ * 现实同步往这里追加（每种至多一件，按日期排）。目前没有。
+ * 不在这里的种类，按“截至 REALITY_SYNCED_THROUGH 未发生”进似然（PLAN.md「开局跟着现实走」）；这一天早于推演起点时不进（对所有
+ * 世界线都一样，而且起点之前的现实已经由起点数据用过，与 ANCHORS 不进似然同一个道理）。
+ * 寒冬结束只在寒冬开始也在这里时才算（没开始的寒冬谈不上结束）。
+ * 一件长这样：
+ *   { kind: 'govStart', date: '2028-03-01', label: '…', source: 'https://…', note: '…已读原文（2028-03-02）' }
+ */
+export const REAL_EVENTS: readonly RealEvent[] = [];
+
+/**
+ * 事件似然的 ε：现实的判定与模型的开关或里程碑对不上（时间差之外）的概率。判断值，证据等级 C，事先定下、不看结果。
+ * 含义：模型里没有这件事的世界线（或者模型里早就发生了、现实却说还没发生的），权重是日期正好对上的世界线的 ε 倍。
+ * 游戏的信号面板取 0.001（SIGNAL_PANEL_EVENT_EPS，游戏性常数）：那里的事件就是同一套方程产生的，对不上只来自玩家的外部输入。
+ * 现实的判定是事先写死的代理（SYNC.md 第 4 节），有模型之外的原因让两边对不上：云厂商的资本开支转成租用别家的算力、与 AI 无关的
+ * 衰退压低资本开支、远离 AR 时出于别的原因立的约束性监管、判定本身判错。每件事这类情况估计在百分之一到几之间，取 0.01（游戏的
+ * 10 倍）。取得更小，一件模型表示不了的现实事件会把权重全压到碰巧对上的几条世界线上；那种情况该走模型修订（PLAN.md「现实同步」），
+ * 不该靠似然硬拉。
+ */
+export const EVENT_EPS = 0.01;
+
+/**
+ * 一种事件的时间误差：现实记下的日期 = 模型里的日期 + lagYears + 均值 0、标准差 sigmaYears 的正态误差。
+ * lag 是判定的公开天然晚于模型开关的那一段（例如要等两个季度的财报），σ 是判定本身定日期的精度（季度统计、渐变与一步到位之差、
+ * 定义之争）。都是判断值，证据等级 C，按 SYNC.md 第 4 节判定草案能把日期定得多准来定，不看结果。判定定稿时（等用户）一起复核。
+ */
+export interface EventTiming {
+  lagYears: number;
+  sigmaYears: number;
+  note: string;
+}
+
+export const EVENT_TIMING: Readonly<Record<RealEventKind, EventTiming>> = {
+  winterStart: {
+    lagYears: 0.5, sigmaYears: 0.3,
+    note: '判定草案：四家最大云厂商的 AI 资本开支合计连续两个季度同比下降，或三家前沿实验室里至少两家公开缩减已宣布的算力建设，日期取第一次公开的那天。'
+      + '资本开支那条要等两个季度的数据，第二个季度结束后约一个月财报才出来，从模型的开关到第一次公开约 0.4–0.7 年；实验室缩减那条可以早得多。'
+      + '模型的开关一步到位，现实的转冷是渐变的，起点本身就差一个季度左右。取滞后 0.5 年、标准差 0.3 年（95% 落在开关之后 −0.1 到 1.1 年）',
+  },
+  winterEnd: {
+    lagYears: 0.5, sigmaYears: 0.3,
+    note: '判定草案：合计资本开支恢复同比增长，连续两个季度。与开始一样要等两个季度加一个月的财报，取同样的滞后和标准差。'
+      + '模型里寒冬到期或到了 AR 就结束；后一种情况现实的资本开支会很快回升，滞后仍由“两个季度”的规则决定',
+  },
+  govStart: {
+    lagYears: 0, sigmaYears: 0.25,
+    note: '判定草案：有约束力的法律、法规或国际协议，使三家前沿实验室里至少两家暂停或明显放慢前沿训练。日期按生效那天，或两家宣布暂停的那天，'
+      + '取早的（草案没写日期取法，定稿时补上）。生效日本身很准，但实验室可能在谈判和预期中提前放慢，也可能分阶段执行后才放慢，前后约一个季度；'
+      + '模型的触发是 G 的一个门槛，同样是一步到位。不设滞后，标准差 0.25 年',
+  },
+  AR: {
+    lagYears: 0, sigmaYears: 0.5,
+    note: '现实判定待定（SYNC.md 第 4 节：主要靠 AL4+ 份额、研发提速这些读数）。模型的 AR 是“AI 研究的全部任务可由 AI 完成”，现实里只能从三家实验室自己的'
+      + '披露判断：披露按季度出、口径会有争论。模型里 AR 前后有效算力每年涨约 0.6 个量级（世界线之间 0.3–1.4），对能力水平差 0.3 个量级上下的判断，'
+      + '折成时间约半年。判定定稿之前不录 AR 事件，只用“截至该日未发生”。不设滞后，标准差 0.5 年',
+  },
+  AGI: {
+    lagYears: 0, sigmaYears: 1,
+    note: '现实判定待定。“可远程完成的认知工作全部可由 AI 完成”是六件事里定义最模糊的：同一时刻有人说已经到了、有人说还远，判断差一年左右。'
+      + '不设滞后，标准差 1 年',
+  },
+  COG50: {
+    lagYears: 0, sigmaYears: 1,
+    note: '现实判定待定。认知工作已替代份额没有直接统计（SYNC.md：在用份额暂不录），只能由调查换算，份额本身差 5–10 个百分点；'
+      + '模型里这个份额在 50% 附近每年涨约 7 个百分点（世界线之间 3–12），折成时间约一年。不设滞后，标准差 1 年',
+  },
+};
+
+/** 'YYYY-MM-DD' 是不是真实存在的日历日期。 */
+export function isIsoDay(s: unknown): s is string {
+  if (typeof s !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  return d <= MONTH_DAYS[mo - 1] + (mo === 2 && leap ? 1 : 0);
+}
+
+const nonEmptyText = (s: unknown): boolean => typeof s === 'string' && s.trim().length > 0;
+
+/**
+ * 校验一件现实事件（asOf：现实同步到的日期 'YYYY-MM-DD'）。返回错误列表（空 = 通过）。
+ * 早于推演起点的事件属于起点数据（改起点或写修订草案），晚于 asOf 的是还没发生的事，都不进似然。
+ */
+export function validateRealEvent(ev: RealEvent, asOf: string): string[] {
+  const errors: string[] = [];
+  if (!(REAL_EVENT_KINDS as readonly string[]).includes(ev.kind)) errors.push(`不认识的事件种类“${String(ev.kind)}”；可选：${REAL_EVENT_KINDS.join('、')}`);
+  if (!isIsoDay(ev.date)) errors.push(`日期要写成真实的 YYYY-MM-DD（现在是 ${String(ev.date)}）`);
+  else {
+    if (decimalYear(ev.date) < T0) errors.push('早于推演起点（2027-01-01）：这是起点数据，要改起点或写修订草案，不进事件似然');
+    if (ev.date > asOf) errors.push(`晚于现实同步到的日期（${asOf}）`);
+  }
+  if (!nonEmptyText(ev.label)) errors.push('缺说明（label）');
+  if (!nonEmptyText(ev.source)) errors.push('缺来源（source）');
+  if (!nonEmptyText(ev.note)) errors.push('缺口径说明（note）');
+  return errors;
+}
+
+// ============================================================================
+// 读数误差的相关（多条读数怎么合起来；calibrate.ts 的 logLikelihoods 与 forecast/sync.ts 的分位读）
+// ============================================================================
+
+/** 一个观测量的读数误差链：共用部分的 AR(1) 时间常数 τ（年）、各条独立的那一份的方差比例 f，以及各自的理由。 */
+export interface ReadingErrorCorrelation {
+  tauYears: number;
+  tauNote: string;
+  /** 独立的那一份占标准化残差方差的比例（0 ≤ f ≤ 1）。 */
+  f: number;
+  fNote: string;
+}
+
+/**
+ * 读数误差的相关（现实参数，放这里、不放 balance.ts）。都是判断值，证据等级 C：按误差的来源推出来，不是拟合的，也没有读数可拟合。
+ * 用法见 calibrate.ts 文件头“多条读数”：同一观测量、同一口径版本（Observation.version；不写 = 这个量的默认链）的现实读数是一条误差链，
+ * 标准化残差 z = √(1 − f)·a + √f·b：a 是各条共用、按时间 AR(1) 的部分（相隔 Δt 相关 exp(−Δt/τ)），b 是每条自己的、互相独立的部分。
+ * 两条不同读数的相关系数是 (1 − f)·exp(−Δt/τ)；版本不同就是另一条链（与前面的读数独立）。
+ * 为什么要有独立的那一份（f）：现实的前沿在模型发布时一级一级地跳，每款模型又有自己的特点（引导方式、多次运行之间的随机差、恰好擅长
+ * 哪些任务），而世界模型的 H(t) 是一条平滑的趋势线。读数相对趋势的这份“每次发布的偏差”在不同发布之间互相独立。没有它，纯 AR(1) 会把
+ * 相隔很近的两条读数之差当成很准的增长测量：同一个值隔几天再录一次，就会压低快速增长的世界线。
+ * τ：METR 的两个量是“固定任务集、前沿在往上走”，取 1 年；其余是持续的口径或换算误差，取 3 年。加上 f 以后 τ 只描述共用的那部分，
+ * 原来的理由说的正是这部分，所以不变。
+ * 收入为 null：只用最新一条，读数之间共用的误差由每份额收入漂移的积分处理（LAB_REVENUE_DRIFT）。
+ */
+export const READING_ERROR_CORRELATION: Readonly<Record<ObservationQuantity, ReadingErrorCorrelation | null>> = {
+  horizonHours: {
+    tauYears: 1,
+    tauNote: 'METR 的区间主要来自固定任务集上的任务抽样（对任务做 bootstrap），加上人类基线用时的估计：同一套任务集上相隔几个月测的几款模型，'
+      + '这部分误差大都共用（相隔 3 个月 exp(−Δt/τ) ≈ 0.78）。前沿每年涨约 8 倍，50% 点移到更长的另一批任务上，共用的部分约一年衰减掉。'
+      + '任务集换版本（TH1.1 → TH2）时写新的 version，链重新开始',
+    f: 0.3,
+    fNote: '每款模型自己的引导与脚手架、每项任务只跑几次的随机差、恰好擅长哪些任务，加上发布之间前沿不动而趋势在涨（约 0.1 个自然对数）；'
+      + '相对以任务抽样为主的区间（下侧对数标准差约 0.57），约占三成',
+  },
+  horizonDoublingDays: {
+    tauYears: 1,
+    tauNote: '同一来源（METR 的趋势拟合），窗口互相重叠，误差与时间跨度同源，取同一个 τ。SYNC.md 规定不录这个量（由时间跨度推出），只会出现在报告页的自定义读数里',
+    f: 0.3,
+    fNote: '与时间跨度同源：最新几款模型自己的偏差从窗口的末端进入拟合，取与时间跨度相同的 0.3',
+  },
+  eciFrontier: {
+    tauYears: 3,
+    tauNote: 'Epoch 的 ECI 用一套共用的基准和 IRT 难度标定，各款模型的分数共用这部分误差；模型一侧的换算（每 5 分一次时间跨度翻倍，ECI_POINTS_PER_DOUBLING）'
+      + '是固定的经验换算，误差不随时间消退，直到 Epoch 换基准或换算重估（那时写新的 version）。持续的误差，取 3 年（相隔一年 exp(−Δt/τ) ≈ 0.72）',
+    f: 0.5,
+    fNote: '一款模型的 ECI 取决于给它跑了哪些基准、怎么引导；Epoch 给单款模型的区间（约 ±3.5 分）多半是这款模型自己的基准抽样，前沿纪录又是一级一级跳的。约一半',
+  },
+  aiPowerGW: {
+    tauYears: 3,
+    tauNote: '读数 = Epoch 跟踪的站点合计 ÷ 覆盖率（46%，90% 区间 30–79%）。误差主要来自覆盖率，推算方法不变时各次读数共用，跟踪的站点多了才慢慢变。持续的误差，取 3 年',
+    f: 0.1,
+    fNote: '建设分散在很多站点上，是连续的；每次读数自己的偏差只有成批新发现的站点和个别站点功率的改估（一个 1–2 GW 的站点约占 35 GW 的几个百分点），远小于共用的覆盖率误差',
+  },
+  cogShareInUse: {
+    tauYears: 3,
+    tauNote: '这类读数由同一种调查（例如 RPS 的省时份额）换算成“已替代份额”：换算口径的偏差各期共用、持续存在，抽样误差相对小。取 3 年',
+    f: 0.2,
+    fNote: '每一期调查有自己的抽样误差（几千名受访者），比共用的换算偏差小',
+  },
+  researchSpeedup: {
+    tauYears: 3,
+    tauNote: '实验室内部提速的评估（例如 METR 对 Anthropic 的评估）重做时沿用同一套方法（断点与基期、归因给 AI 的比例），方法带来的偏差各次共用。取 3 年',
+    f: 0.5,
+    fNote: '每次评估是一项单独的研究：自己的数据窗口、自己评估的模型、自己的估计误差；共用的只有方法。约一半',
+  },
+  robotShipmentsPerYear: {
+    tauYears: 3,
+    tauNote: '市场机构的出货统计，口径（人形与通用机器人的范围、计数规则）各期共用，是持续的误差。取 3 年',
+    f: 0.3,
+    fNote: '每期数字的起伏（几笔大订单、交付时点、按季度报数）各期独立；口径共用',
+  },
+  anthropicAL4Share: {
+    tauYears: 3,
+    tauNote: '同一版本的指数用冻结的任务篮和同一个 Claude 评审（与人工评审完全一致 59%）：任务篮的代表性和评审的偏差在版本内各期共用。'
+      + '指数换版本时 version 变，链重新开始（现在只有与锚点同一版本的读数才进似然）。取 3 年',
+    f: 0.3,
+    fNote: '每次发布量的是那一段时间的项目构成，评审在各项任务上的随机差也是那一次自己的；任务篮和评审的系统偏差共用',
+  },
+  labRevenueUSDPerYear: null,
+};
 
 // ============================================================================
 // 假设读数（“如果…”按钮）
