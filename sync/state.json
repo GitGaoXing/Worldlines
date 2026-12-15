@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "modelVersion": "v1.5",
   "modelFingerprint": "v1.5-6c1b75e4",
-  "syncedThrough": "2026-12-12",
+  "syncedThrough": "2026-12-14",
   "n": 5000,
   "seed": 20270101,
   "tEnd": 2200,
-  "ensembleDigest": "fbb9d489",
+  "ensembleDigest": "9268d139",
   "readings": [],
   "recordedPits": [],
   "milestones": {
@@ -44,5 +44,9 @@
   "ess": {
     "ess": 5000,
     "essFraction": 1
+  },
+  "eventLikelihood": {
+    "asOf": "2026-12-14",
+    "events": []
   }
 }
