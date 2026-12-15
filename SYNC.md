@@ -26,7 +26,7 @@
 
 | 可观测量 | 去哪找 | 注意 |
 | --- | --- | --- |
-| `horizonHours` 前沿 50% 时间跨度 | [METR 时间跨度](https://metr.org/time-horizons/)和 METR 博客 | 只录前沿那一款，区间用 METR 给的。METR 说 16 小时以上不可靠，照录，在 note 里写上 |
+| `horizonHours` 前沿 50% 时间跨度 | [METR 时间跨度](https://metr.org/time-horizons/)和 METR 博客；METR 单篇的评估报告；三家实验室系统卡里引用的 METR 测量 | 只录前沿那一款，区间用 METR 给的。METR 说 16 小时以上不可靠，照录，在 note 里写上。时间跨度页 2026-09-08 起不再主动更新（2026-12-14 同步时核实），所以另两处也要看。只录 METR 自己测的、任务集与口径和已录的相同的数（`version` 照写）；第三方复现和实验室自测的不录。三处都没有新数时只靠 ECI |
 | `eciFrontier` Epoch 能力指数前沿纪录 | [Epoch ECI](https://epoch.ai/eci) | 只录新纪录。见第 3 节“不重复” |
 | `horizonDoublingDays` 翻倍时间 | — | 不录：由时间跨度推出，是同一信息 |
 | `aiPowerGW` 全球 AI 数据中心 IT 功率 | [Epoch 数据中心](https://epoch.ai/data/data-centers) | 按 Epoch 跟踪的合计 ÷ 覆盖率推算，区间来自覆盖率的区间，与起点锚 `ai-power-2026-12` 同一做法。Epoch 更新覆盖率或季度汇总时才录 |
@@ -139,6 +139,9 @@ npm run sync:report -- --write-state
   - 每条读数在模型预测分布里的分位。
 - `--write-state` 更新 `sync/state.json`，下周拿它当“上次”。
 - 退出码 1 表示硬错误，例如方程或先验改了却没提升 `MODEL_VERSION`，或者加权退化。这时停下，在周报里写明，不继续提交读数。
+- 状态文件记下运行环境（Node 版本）。逐位摘要只在同一运行环境里可比，以云端定时任务的环境为准；作者本机的 Node 版本不同，在本机跑会提醒摘要变了，这不是错。
+  - 摘要变了、运行环境也变了：报告说是环境的差别。在周报里写一句即可。
+  - 摘要变了、运行环境没变：多半是方程有没升版本的小改动。查清楚是哪次提交带来的；改了结果的，按第 5 节补升 `MODEL_VERSION`，再开 PR。
 - 报告的「警报」照原样写进周报。有效样本量低于 5% 时，`PLAN.md` 要求推演模式改用回火加 MCMC，在「要用户决定的事」里提出来。
 
 ## 7. 收尾

@@ -134,12 +134,13 @@ export function render(r: SyncResult): string {
   // ---- 抬头
   L.push('# 现实同步报告', '');
   L.push(`模型 ${r.modelVersion}（指纹 ${fpShort(r.modelVersion, r.modelFingerprint)}）· 现实同步到 ${formatIsoDate(r.syncedThrough)} · `
-    + `${formatCount(r.n)} 条世界线，种子 ${r.seed}，推到 ${horizon}`, '');
+    + `${formatCount(r.n)} 条世界线，种子 ${r.seed}，推到 ${horizon}${r.nextState.runtime ? `，运行环境 ${r.nextState.runtime}` : ''}`, '');
   const p = r.previous;
   if (!p) L.push('没有上次的状态文件，这是第一次。');
   else {
     let s = `上次：模型 ${p.modelVersion}（指纹 ${fpShort(p.modelVersion, p.modelFingerprint)}），现实同步到 ${formatIsoDate(p.syncedThrough)}，读数 ${p.readingCount} 条，`
       + (p.events ? `现实事件 ${p.events.count} 件（事件截至 ${formatIsoDate(p.events.asOf)}）` : '没有事件似然（那时还没接上）');
+    if (p.runtime) s += `，运行环境 ${p.runtime}`;
     if (r.comparison === 'incomparable') s += `；那次是 ${formatCount(p.n)} 条世界线，种子 ${p.seed}，推到 ${Math.round(p.tEnd)} 年`;
     L.push(`${s}。`);
   }
@@ -293,6 +294,7 @@ function main(): void {
   const t1 = performance.now();
   const result = runSync(ens, READINGS, previous, {
     modelVersion: MODEL_VERSION, modelFingerprint: modelFingerprint(), syncedThrough: REALITY_SYNCED_THROUGH, seed: args.seed, events: REAL_EVENTS,
+    runtime: `node ${process.version}`,
   });
   const t2 = performance.now();
   process.stderr.write(`推演 ${formatCount(args.n)} 条世界线用时 ${((t1 - t0) / 1000).toFixed(1)} 秒，同步计算 ${((t2 - t1) / 1000).toFixed(1)} 秒\n`);

@@ -5,7 +5,7 @@ import {
 } from '../src/forecast/calibrate';
 import { runEnsemble } from '../src/forecast/ensemble';
 import {
-  kernelZ, normCdf, parseSyncState, predictiveQuantile, reviewTriggers, runSync, serializeSyncState, SYNC_MILESTONES, twoPieceCdf,
+  digestAlert, kernelZ, normCdf, parseSyncState, predictiveQuantile, reviewTriggers, runSync, serializeSyncState, SYNC_MILESTONES, twoPieceCdf,
   type SyncState,
 } from '../src/forecast/sync';
 import { AL4_ANCHOR } from '../src/data/observations';
@@ -375,5 +375,46 @@ describe('状态文件', () => {
     // 重算出的对数似然逐位相同
     expect(calibrate(ens, back.readings).logLik).toEqual(calibrate(ens, [REV, H1, E1]).logLik);
     expect(() => parseSyncState({ ...JSON.parse(text), schemaVersion: 99 })).toThrow();
+  });
+
+  it('运行环境：给了就存在逐位摘要后面，往返不变；不给就没有这一项；不是字符串时报错', () => {
+    const s = runSync(ens, [H1], null, { ...CTX, runtime: 'node v24.0.1' }).nextState;
+    const text = serializeSyncState(s);
+    const keys = Object.keys(JSON.parse(text));
+    expect(keys.slice(keys.indexOf('ensembleDigest'), keys.indexOf('ensembleDigest') + 2)).toEqual(['ensembleDigest', 'runtime']);
+    expect(parseSyncState(JSON.parse(text)).runtime).toBe('node v24.0.1');
+    expect(serializeSyncState(parseSyncState(JSON.parse(text)))).toBe(text);
+    expect('runtime' in runSync(ens, [H1], null, CTX).nextState).toBe(false);
+    expect(() => parseSyncState({ ...JSON.parse(text), runtime: 24 })).toThrow();
+  });
+});
+
+describe('逐位摘要变了的提醒', () => {
+  const ctx2 = { ...CTX, syncedThrough: '2027-01-12' };
+  const prevWith = (runtime: string | undefined): SyncState => {
+    const s = roundTrip(runSync(ens, [H1, E1], null, CTX).nextState);
+    s.ensembleDigest = '00000000';
+    if (runtime) s.runtime = runtime; else delete s.runtime;
+    return s;
+  };
+  const digestText = (prev: SyncState, runtime?: string): string[] =>
+    runSync(ens, [H1, E1], prev, { ...ctx2, runtime }).alerts.filter((a) => a.kind === 'digest').map((a) => { expect(a.hard).toBe(false); return a.text; });
+
+  it('运行环境变了：说是环境的差别；没变：说多半是没升版本的改动；有一边不知道：两种都提', () => {
+    const changed = digestText(prevWith('node v22.23.5'), 'node v24.0.1');
+    expect(changed.length).toBe(1);
+    expect(changed[0]).toContain('node v22.23.5 → node v24.0.1');
+    expect(changed[0]).toContain('不是模型改动');
+    const same = digestText(prevWith('node v24.0.1'), 'node v24.0.1');
+    expect(same[0]).toContain('运行环境没变');
+    expect(same[0]).toContain('要查清楚');
+    for (const msg of [digestText(prevWith(undefined), 'node v24.0.1'), digestText(prevWith('node v24.0.1'))]) {
+      expect(msg[0]).toBe(digestAlert('00000000', runSync(ens, [], null, CTX).ensembleDigest, null, null));
+    }
+  });
+
+  it('摘要没变就不提醒，不管运行环境变没变', () => {
+    const s = roundTrip(runSync(ens, [H1, E1], null, { ...CTX, runtime: 'node v22.23.5' }).nextState);
+    expect(digestText(s, 'node v24.0.1')).toEqual([]);
   });
 });

@@ -325,8 +325,13 @@ export interface SyncState {
   n: number;
   seed: number;
   tEnd: number;
-  /** 世界线的逐位摘要（ensembleDigest）：同一份代码、同一组条数和种子，摘要相同。 */
+  /** 世界线的逐位摘要（ensembleDigest）：同一份代码、同一组条数和种子、同一个运行环境，摘要相同。 */
   ensembleDigest: string;
+  /**
+   * 算这份状态的运行环境（例如 'node v22.23.5'）。逐位摘要只在同一运行环境里可比：Node 版本不同，数学函数的末几位可能不同。
+   * 2026-12-14 加，之前的文件没有这一项（读作“不知道”）。
+   */
+  runtime?: string;
   /** 本次的读数，原样、原顺序（下次的“上次读数”后验要逐位重算出本次的“本周”）。 */
   readings: Observation[];
   /** 按 t 排序。 */
@@ -411,6 +416,7 @@ export function parseSyncState(raw: unknown): SyncState {
       fail('recordedPits 里有一项不对');
     }
   }
+  if (o.runtime !== undefined && typeof o.runtime !== 'string') fail('runtime 不是字符串');
   if (!o.milestones || typeof o.milestones !== 'object') fail('milestones 不是对象');
   const ess = o.ess as Record<string, unknown> | undefined;
   if (!ess || typeof ess.ess !== 'number' || typeof ess.essFraction !== 'number') fail('ess 不对');
@@ -479,6 +485,22 @@ export function reviewTriggers(rows: readonly { obs: Observation; recordedPit: n
 // 一次同步
 // ============================================================================
 
+/**
+ * 里程碑分位对得上、逐位摘要却变了时的提醒。按上次与本次的运行环境分三种：
+ * 环境不同：多半是 Node 版本带来的末几位差别，不是模型改动；环境相同：多半是方程有没升版本的小改动，要查清楚；
+ * 有一边不知道：两种都可能。
+ */
+export function digestAlert(prevDigest: string, digest: string, prevRuntime: string | null, runtime: string | null): string {
+  const head = `自检的里程碑分位都对得上，但世界线的逐位摘要变了（${prevDigest} → ${digest}）：`;
+  if (prevRuntime && runtime && prevRuntime !== runtime) {
+    return `${head}运行环境也变了（${prevRuntime} → ${runtime}），多半是数学函数末几位的差别，不是模型改动`;
+  }
+  if (prevRuntime && runtime) {
+    return `${head}运行环境没变（${runtime}），多半是方程有没升版本的小改动，要查清楚再开 PR`;
+  }
+  return `${head}方程可能有没升版本的小改动，也可能是运行环境（Node 版本、数学库）不同（上次的状态文件没记运行环境）`;
+}
+
 export interface SyncContext {
   modelVersion: string;
   modelFingerprint: string;
@@ -490,6 +512,8 @@ export interface SyncContext {
    * （与接上事件之前逐位相同，测试用）。
    */
   events?: readonly RealEvent[];
+  /** 运行环境（命令行给 'node ' + process.version）。不给就不知道，摘要变了时按“原因不明”提醒。 */
+  runtime?: string;
 }
 
 export interface SyncReadingRow {
@@ -522,6 +546,8 @@ export interface SyncAlert { kind: SyncAlertKind; hard: boolean; text: string }
 export interface PreviousInfo {
   modelVersion: string; modelFingerprint: string; syncedThrough: string; n: number; seed: number; tEnd: number;
   readingCount: number; ess: number; essFraction: number;
+  /** 上次的运行环境；旧文件没有时为 null。 */
+  runtime: string | null;
   /** 上次的事件似然：截止日与事件件数；上次没打开（含 schema 1 的旧文件）为 null。 */
   events: { asOf: string; count: number } | null;
 }
@@ -684,6 +710,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
       modelVersion: previous.modelVersion, modelFingerprint: previous.modelFingerprint, syncedThrough: previous.syncedThrough,
       n: previous.n, seed: previous.seed, tEnd: previous.tEnd, readingCount: previous.readings.length,
       ess: previous.ess.ess, essFraction: previous.ess.essFraction,
+      runtime: previous.runtime ?? null,
       events: pe ? { asOf: pe.asOf, count: pe.events.length } : null,
     };
     for (const p of previous.recordedPits) prevPits.set(p.id, p);
@@ -728,8 +755,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
         hard('selfCheck', `自检没过：模型版本（${ctx.modelVersion}）、条数、种子、终点都和上次相同，用上次的读数重算的里程碑却和上次存的不一样，`
           + `方程或先验改了却没升 MODEL_VERSION。${selfCheck.mismatches.join('；')}`);
       } else if (previous.ensembleDigest !== digest) {
-        soft('digest', `自检的里程碑分位都对得上，但世界线的逐位摘要变了（${previous.ensembleDigest} → ${digest}）：`
-          + '方程可能有没升版本的小改动，也可能是运行环境（Node 版本、数学库）不同');
+        soft('digest', digestAlert(previous.ensembleDigest, digest, previous.runtime ?? null, ctx.runtime ?? null));
       }
     }
     // 读数应只追加、不改
@@ -812,6 +838,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     seed: ctx.seed,
     tEnd: e.tEnd,
     ensembleDigest: digest,
+    ...(ctx.runtime ? { runtime: ctx.runtime } : {}),
     readings: valid.map(canonicalObservation),
     recordedPits: rows.map((r) => ({ id: r.recorded.id, pit: r.recorded.pit, modelVersion: r.recorded.modelVersion, syncedThrough: r.recorded.syncedThrough })),
     milestones: Object.fromEntries(SYNC_MILESTONES.map((k) => [k, storeMilestone(now.milestones[k])])),
