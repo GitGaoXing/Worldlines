@@ -19,7 +19,7 @@ import { decimalYear, RD_SPEEDUP_2026, RD_SPEEDUP_CI95 } from '../src/data/obser
 import { G_X_HIST, sampleParams, STEPS_PER_YEAR, type WorldParams } from '../src/data/priors';
 import { createRng } from '../src/sim/rng';
 import { initWorld, observeWorld, researchSpeedup, stepWorldInPlace, type StepOptions } from '../src/sim/world';
-import { backtestModel, START_2019_WORLD } from '../src/forecast/backtest';
+import { backtestModel, backtestParadigm, START_2019_WORLD } from '../src/forecast/backtest';
 import { logLikelihoodsFromPlan, planObservations, weightsFromLogLik, type Observation } from '../src/forecast/calibrate';
 import { drillPit, drillPredictor, prepareDrillSeries, simulateDrillLines, type DrillLines } from '../src/forecast/drill';
 import { effectiveSampleSize } from '../src/forecast/stats';
@@ -74,13 +74,14 @@ const pct = (x: number): string => `${(100 * x).toFixed(1)}%`;
 // ---- 2019 起跑的世界线（与 simulateDrillLines 同一个循环，外加 2026 年底的研究自动化份额和研究提速）
 interface Run2019 { lines: DrillLines; aR: Float64Array; speedup: Float64Array; arBefore2027: Uint8Array }
 function run2019(n: number, over: Partial<WorldParams>): Run2019 {
-  const priors = priors2019For(backtestModel({}));
+  const model = backtestModel({});
+  const priors = priors2019For(model), par = backtestParadigm(model);   // v1.6：范式轴（2019 起点没有进行中的追赶）
   const start = START_2019_WORLD, t0 = start.t0, opts: StepOptions = { start };
   const nG = Math.round((BACKTEST_END - t0) * STEPS_PER_YEAR) + 1;
   const log10H = new Float64Array(n * nG), aR = new Float64Array(n), speedup = new Float64Array(n), arBefore2027 = new Uint8Array(n);
   const rng = createRng(DRILL_SEED);
   for (let i = 0; i < n; i++) {
-    const p = sampleParams(rng, over, priors, undefined, undefined, 'share');
+    const p = sampleParams(rng, over, priors, undefined, undefined, 'share', undefined, par);
     const l0 = Math.log10(p.H0), s = initWorld(p, start);
     while (s.t < BACKTEST_END) {
       const k = s.k, d = stepWorldInPlace(s, p, undefined, opts);
@@ -259,7 +260,10 @@ function main(): void {
     const L = new Float64Array(n * nW), arT = new Float64Array(n);
     const rng = createRng(REPORT_SEED);
     for (let i = 0; i < n; i++) {
-      const p = sampleParams(rng, over as Partial<WorldParams>), s = initWorld(p), l0 = Math.log10(p.H0);
+      // v1.6：2027 起点（默认起点带进行中的范式追赶）。范式轴跟 backtestModel({}) 的默认走，
+      // 即与本文件 2019 回测侧同一个模型版本：backtest.ts 换默认时这里自动跟着换。
+      const p = sampleParams(rng, over as Partial<WorldParams>, undefined, undefined, undefined, 'share', undefined, backtestParadigm(backtestModel({})));
+      const s = initWorld(p), l0 = Math.log10(p.H0);
       while (s.k < nW) { const k = s.k, d = stepWorldInPlace(s, p); L[i * nW + k] = l0 + p.kappa * d.G; }
       arT[i] = s.ms.AR ?? Infinity;
     }

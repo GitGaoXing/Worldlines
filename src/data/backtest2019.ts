@@ -120,7 +120,7 @@ const DONE0_2027 = [0.06, 0.02, 0.01, 0.01, 0.02, 0.005] as const;
 
 /** 生成 WorldStart 的数据（sim/world.ts 的 makeWorldStart 接受它）。share = 六类份额相对 2027 的倍数。 */
 export function worldStart2019Spec(over: { p0GW?: number; share?: number; lhGrowth0?: number } = {}): {
-  label: string; t0: number; p0GW: number; can0: number[]; done0: number[]; lhGrowth0: number; psi0: number;
+  label: string; t0: number; p0GW: number; can0: number[]; done0: number[]; lhGrowth0: number; psi0: number; paradigmInit: boolean;
 } {
   const share = over.share ?? START_2019.cognitiveShares.value;
   const p0GW = over.p0GW ?? START_2019.aiPowerGW.value;
@@ -134,6 +134,9 @@ export function worldStart2019Spec(over: { p0GW?: number; share?: number; lhGrow
     // ψ0 = P0·c_W / Y2019 = 0.22e9 × 38 / 88.8e12 ≈ 9.4e-5。每瓦造价用 2026 年的 38 美元是有意的简化：2019 年的 AI 装机每瓦更便宜还是更贵都说得通，
     // 而 ψ0 无论取哪个都只有 ψ_max 中位（0.08）的约 0.1%（造价差一倍也不到 1%），饱和项在起跑时几乎不起作用。起点功率换了（敏感度），ψ0 跟着换。
     psi0: p0GW * W_PER_GW * AI_CAPEX_USD_PER_W / START_2019.worldOutput.value,
+    // v1.6 范式轴（草案 sync/drafts/pre-ar-acceleration.md 第 3 节）：2019.0 没有进行中的追赶（预训练扩展就是基线），到达从 2019.0 起算。
+    // 世界线照样抽起点追赶的 R、T_init（保持子流对齐），只是这个起点不用。
+    paradigmInit: false,
   };
 }
 

@@ -21,8 +21,9 @@
 //     演练改锚在序列的第一条纪录上：ECI(t) = ECI(t_a) + ECI_POINTS_PER_DOUBLING·log2(H(t)/H(t_a))（eciFromLog10H）。
 //     每 5 分一次翻倍的斜率本身是用后来的数据定的（observations.ts：GPT-5 到 GPT-6 Astra 核对），是较轻的泄漏；锚点自己的误差不计（同推演）。
 //
-// 世界线：PRIORS_2019（backtestModel 的默认，v1.5），AR 门槛 'share'，START_2019_WORLD，种子与抽法同 runBacktest
-//   （createRng(种子)，逐条 sampleParams(rng, {}, 先验, undefined, undefined, 'share')），所以前 m 条与 runBacktest(m 条, 同一种子) 的参数相同。
+// 世界线：PRIORS_2019（backtestModel 的默认，v1.6：表同 v1.5，另开范式轴），AR 门槛 'share'，START_2019_WORLD（没有进行中的范式追赶），
+//   种子与抽法同 runBacktest（createRng(种子)，逐条 sampleParams(rng, {}, 先验, undefined, undefined, 'share', undefined, 'derive')），
+//   所以前 m 条与 runBacktest(m 条, 同一种子) 的参数相同。
 
 import { DRILL_CRITERIA, type DrillReading, type DrillSeriesSpec } from '../data/drill2019';
 import { ECI_POINTS_PER_DOUBLING, RELEASE_LAG, type ReleaseLagSpec } from '../data/observations';
@@ -30,7 +31,7 @@ import { sampleParams, STEPS_PER_YEAR } from '../data/priors';
 import { BACKTEST_END, priors2019For } from '../data/backtest2019';
 import { createRng } from '../sim/rng';
 import { initWorld, observeWorld, stepWorldInPlace, type StepOptions } from '../sim/world';
-import { backtestModel, START_2019_WORLD } from './backtest';
+import { backtestModel, backtestParadigm, START_2019_WORLD } from './backtest';
 import {
   ESS_WARN_FRACTION, frontierReader, logLikelihoodsFromPlan, logLikelihoodsLagged, planObservations, releaseLagIsZero, releaseLagPosterior,
   weightsFromLogLik, type ErrorChain, type FrontierReader, type HorizonTrack, type Observation,
@@ -59,14 +60,15 @@ export interface DrillLines {
  * 推进循环同 backtest.ts 的 runBacktestLine（到终点才停，不因 K2 提前结束）。
  */
 export function simulateDrillLines(n: number, seed: number): DrillLines {
-  const priors = priors2019For(backtestModel({}));
+  const model = backtestModel({});
+  const priors = priors2019For(model), par = backtestParadigm(model);
   const start = START_2019_WORLD, t0 = start.t0;
   const opts: StepOptions = { start };
   const nG = Math.round((BACKTEST_END - t0) * STEPS_PER_YEAR) + 1;
   const log10H = new Float64Array(n * nG);
   const rng = createRng(seed);
   for (let i = 0; i < n; i++) {
-    const p = sampleParams(rng, {}, priors, undefined, undefined, 'share');
+    const p = sampleParams(rng, {}, priors, undefined, undefined, 'share', undefined, par);
     const log10H0 = Math.log10(p.H0), base = i * nG;
     const s = initWorld(p, start);
     while (s.t < BACKTEST_END) {

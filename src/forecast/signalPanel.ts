@@ -1981,11 +1981,13 @@ function weightedPit(values: ArrayLike<number>, w: ArrayLike<number>, x: number)
 /**
  * 验收的原始数据：在 worlds 条按先验抽的“真”世界线上，各模拟 years 年的季度读数（和公开事件），每年末记下面板的区间、
  * 真值的 PIT、真参数似然与后验密度的秩、开关的后验概率。
- * 真世界线的参数：sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'))（推演的同一套抽样）；
+ * 真世界线的参数：sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'), { model: 'v1.5' })
+ * （与推演同一套标量先验，但照游戏的抽法不开范式轴，见函数体注释）；
  * 第 i 条的读数噪声种子 deriveStreamSeed(seed, 'signalCheck:noise:i')，面板的种子 deriveStreamSeed(seed, 'signalCheck:panel:i')。
  */
 export function coverageCheck(worlds: number, seed: number, years: number, opts: CoverageOptions = {}): CoverageWorld[] {
-  const all = sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'));
+  // v1.6：“真”世界线照游戏的抽法，不开范式轴（sampleEnsemble 默认开；游戏与信号面板不开，世界线逐位同 v1.5.1）
+  const all = sampleEnsemble(worlds, deriveStreamSeed(seed, 'signalCheck'), { model: 'v1.5' });
   const from = opts.from ?? 0, to = Math.min(worlds, opts.to ?? worlds);
   const quartersPerYear = Math.round(1 / SIGNAL_INTERVAL_YEARS);
   const useEvents = opts.events ?? true;

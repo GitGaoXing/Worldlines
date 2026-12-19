@@ -14,7 +14,9 @@
 // 开关的生效时刻（2026-12，SWITCH_KEYS）：寒冬、监管减速实际起作用的那一步，推演模式的事件似然（forecast/events.ts）用。
 //   只记录，不改推进：step 的结果逐位不变（check:forecast 不变）。
 
-import { CATS, LN10, N_CATS, P0_GW, PRIORS, sampleParams, STEPS_PER_YEAR, T0, T_END, type PriorSpec, type WorldParams } from '../data/priors';
+import {
+  CATS, LN10, N_CATS, P0_GW, paradigmFor, PRIORS, sampleParams, STEPS_PER_YEAR, T0, T_END, type PriorModel, type PriorSpec, type ScalarParamKey, type WorldParams,
+} from '../data/priors';
 import { createRng } from '../sim/rng';
 import { initWorld, researchSpeedup, stepWorldInPlace, type MilestoneKey, type SnapshotKey, type StepOptions, type WorldDerived } from '../sim/world';
 
@@ -98,7 +100,8 @@ const COL_AHAT = 0, COL_TARGET = 6, COL_ACOG = 12, COL_APHYS = 13, COL_G = 14, C
 
 /** 参数列：先验表的全部键 + 派生量。布尔参数（伯努利开关）存为 0/1。 */
 const DERIVED_KEYS = ['G_AR', 'G_AGI', 'G_ROB', 'G_ASI', 'rhoHist', 'r', 'explosive'] as const satisfies readonly (keyof WorldParams)[];
-export type ParamColumn = keyof WorldParams;
+/** 参数列的键：标量参数（v1.6 的范式轴不进列；parSched 是数组）。 */
+export type ParamColumn = ScalarParamKey;
 export const PARAM_COLUMNS: readonly ParamColumn[] = [...PRIORS.map((s) => s.key), ...DERIVED_KEYS];
 /** 存为 0/1 的布尔参数。 */
 export const BOOL_PARAMS: readonly ParamColumn[] = PRIORS.filter((s) => s.kind === 'bernoulli').map((s) => s.key);
@@ -184,6 +187,11 @@ export interface SampleEnsembleOptions {
   overrides?: Partial<WorldParams>;
   /** 换一张先验表（键和顺序须与 PRIORS 相同）。 */
   priors?: readonly PriorSpec[];
+  /**
+   * 模型版本（v1.6）：默认 'v1.6'，开范式轴（sampleParams 的 par 传 'derive'），与 runForecast 的默认一致；'v1.5' 不开（游戏一侧的世界线，
+   * 如信号面板验收的“真”世界线，用它）。先验表仍由 priors 定，这里只管开不开范式轴。
+   */
+  model?: PriorModel;
 }
 
 /** 抽 n 组参数。随机数消耗与 runForecast 的主抽样完全相同：默认参数下两者逐条一致。 */
@@ -191,8 +199,9 @@ export function sampleEnsemble(n: number, seed: number, opts: SampleEnsembleOpti
   const rng = createRng(seed);
   const over = opts.overrides ?? {};
   const priors = opts.priors ?? PRIORS;
+  const par = paradigmFor(opts.model ?? 'v1.6') ? 'derive' : undefined;
   const out: WorldParams[] = [];
-  for (let i = 0; i < n; i++) out.push(sampleParams(rng, over, priors));
+  for (let i = 0; i < n; i++) out.push(sampleParams(rng, over, priors, undefined, undefined, 'share', undefined, par));
   return out;
 }
 
@@ -381,7 +390,11 @@ export function crossingTime(e: Ensemble, run: number, cat: number, level: numbe
   return e.crossings[(run * N_CATS + cat) * N_LEVELS + level];
 }
 
-/** 由参数列还原第 i 条的参数对象（布尔参数还原成 true/false）。 */
+/**
+ * 由参数列还原第 i 条的参数对象（布尔参数还原成 true/false）。
+ * 注意（v1.6）：参数列只存标量，范式轴（parC、parInitA/T、parSched 数组）不在其中，还原出的参数不带范式轴，
+ * 拿去重新推进会得到没有范式项的轨迹。目前只有测试用它；要还原整套参数得带着原种子重抽。
+ */
 export function paramsAt(e: Ensemble, i: number): WorldParams {
   const o: Record<string, number | boolean> = {};
   for (const k of PARAM_COLUMNS) o[k] = e.params[k][i];

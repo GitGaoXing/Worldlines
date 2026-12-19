@@ -443,8 +443,9 @@ export const READINGS: readonly Observation[] = [];
  * 每周现实同步都改这一项，没有新读数也改。推演报告顶部显示它。
  * 2026-12-12：按 Anthropic、OpenAI 近期动作复核了一遍，方程和先验都没改（见 PROGRESS.md）。
  * 2026-12-14：每周同步 2026-W51（窗口 12-13 → 12-14），没有新读数，见 sync/2026-W51.md。
+ * 2026-12-19：v1.6 修订（范式轴，sync/drafts/pre-ar-acceleration.md）：查到这天的公开读数与披露，用于机制与先验，没有录新读数进似然。
  */
-export const REALITY_SYNCED_THROUGH = '2026-12-14';
+export const REALITY_SYNCED_THROUGH = '2026-12-19';
 
 // ============================================================================
 // 现实事件（事件似然；推断逻辑在 forecast/events.ts）

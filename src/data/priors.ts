@@ -26,8 +26,13 @@ import { START } from './start2027';
  * 改版本即作废前两者；存档不带它（v1.4 给旧存档补 v、λ_AL 的办法见 patchWorldParamsV14，v1.5 补 θ = 1 见 patchWorldParamsV15）。
  * v1.5.1（用户 2026-12-14 定）：只改观测模型——公开能力读数的发布滞后（observations.ts 的 RELEASE_LAG，calibrate.ts「发布滞后」）。
  * 方程、先验（PRIORS）、随机数流都不变，没有读数时推演逐位不变；先例是 v1.3.1 的小版本号。
+ * v1.6（修订草案 sync/drafts/pre-ar-acceleration.md，用户 2026-12-18 采纳方案一）：AR 之前加第三个进步来源——范式跃迁 Π(t)
+ * （泊松到达，每次在 [tᵢ, tᵢ+Tᵢ] 上线性加 Aᵢ 个 OOM），同时修正 κ 的标定口径：G ← c·(G_CS + Π)（world.deriveWorld）。
+ * κ、v、各门槛、各间距的数值都不动。到达调度与起点进行中的追赶从第四条派生子流 'priorPar' 抽（sampleParams 的 par），
+ * 只在推演、回测、演练里开（PriorModel 'v1.6'）；游戏、信号面板不传 par，世界线参数不带这些键，逐位保持 v1.5.1。
+ * 先验表 PRIORS 与 v1.5 相同；'v1.5' 留作旧式开关（不开范式轴），推演输出与 v1.5.1 逐位相同。
  */
-export const MODEL_VERSION = 'v1.5.1';
+export const MODEL_VERSION = 'v1.6';
 /** 这一版方程的参照原型（TypeScript 移植版与它逐位一致）。 */
 export const MODEL_PROTOTYPE = 'prototype/world_v1.mjs';
 
@@ -126,10 +131,29 @@ export interface DerivedParams {
   explosive: number;
 }
 
+/**
+ * v1.6 范式轴的参数（sampleParams 传 par 时写入；全部缺省 = 没有范式轴 = v1.5.1 的行为，旧存档、游戏、信号面板都不带）。
+ * world.deriveWorld：G ← parC·(G_CS + Π)，Π = 起点追赶 + 调度里各次到达的线性兑现。
+ */
+export interface ParadigmParams {
+  /** κ 的口径修正 c（= PARADIGM_C，无量纲）。 */
+  parC?: number;
+  /** 起点进行中的追赶还剩的总增益，OOM（= R·T_init）。只在起点的 paradigmInit 为真时用。 */
+  parInitA?: number;
+  /** 起点进行中的追赶还剩的时长，年（= T_init）。 */
+  parInitT?: number;
+  /**
+   * 泊松到达的调度，平铺三元组 [相对起点 t0 的偏移（年）, Aᵢ（OOM）, Tᵢ（年）, …]，偏移升序。只含泊松到达，不含起点追赶。
+   */
+  parSched?: number[];
+}
+
 /** 一条世界线的全部参数。 */
-export type WorldParams = SampledParams & DerivedParams;
+export type WorldParams = SampledParams & DerivedParams & ParadigmParams;
 
 export type ParamKey = keyof SampledParams;
+/** 取值是标量（数或布尔）的参数键：抽样参数加派生量，不含范式轴（v1.6；parSched 是数组，范式轴的键也可缺）。 */
+export type ScalarParamKey = keyof SampledParams | keyof DerivedParams;
 
 interface PriorBase {
   key: ParamKey;
@@ -171,12 +195,15 @@ export interface PriorFixed extends PriorBase { kind: 'fixed'; value: number }
 export type PriorSpec =
   | PriorAsymLog10 | PriorNormal | PriorLogNormal | PriorUniform | PriorSwitchUniform | PriorBernoulli | PriorFixed;
 
+/** κ 先验的中位。单独提出来，因为 v1.6 口径修正的 PARADIGM_BASE_G 要用同一个数（κ 的标定窗）。 */
+export const KAPPA_PRIOR_MEAN = 0.75;
+
 /** 先验表。顺序就是抽样顺序，与原型 sampleParams 的对象字面量顺序相同，不要调换。 */
 export const PRIORS: readonly PriorSpec[] = [
   // ---- 能力与研发反馈
   // v1.1：上侧的对数标准差从 0.5 收到 0.4，90% 区间 23–273 h；上沿与 v1 的 265 h 基本不变（那是按趋势定的），中位和下沿随日期上移。
   { key: 'H0', kind: 'asymLog10', median: H0_MEDIAN, scaleLo: 0.25, scaleHi: 0.4, unit: 'h', label: '起点时间跨度', tier: 'B' },
-  { key: 'kappa', kind: 'normal', mean: 0.75, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
+  { key: 'kappa', kind: 'normal', mean: KAPPA_PRIOR_MEAN, p5: 0.55, p95: 0.95, clampLo: 0.4, clampHi: 1.2, unit: 'OOM/OOM', label: '每量级有效算力带来的时间跨度量级', tier: 'B' },
   // v1.4 起不用，只为随机流对齐：照旧在主发生器里抽（位置、种类不变），不再参与任何计算（arMode = 'horizon' 的 v1.3.1 旧式除外）。
   // 时间跨度只当速度计用（H = H0·10^(κG)，κ、H0 照旧）。
   { key: 'H_AR', kind: 'lognormal', median: 20000, p5: 800, p95: 500000, unit: 'h', label: 'AI 研究自动化所需时间跨度（v1.4 起不用）', tier: 'C' },
@@ -294,9 +321,16 @@ export const PRIORS: readonly PriorSpec[] = [
 /**
  * 先验的版本（v1.5）。'v1.5'：PRIORS。'v1.4'：PRIORS_V14（v 用 v1.4 的先验，θ 固定 1），推演输出与 v1.4 逐位相同（旧式开关）；
  * AR 门槛的 'horizon'（v1.3.1 旧式）也用这张表，输出与 v1.3.1 逐位相同。原型 sampleParams 的第四个参数、命令行 --model v1.4 同义。
+ * v1.6（默认）：先验表同 'v1.5'（PRIORS），另开范式轴（paradigmFor；sampleParams 的 par 传 'derive'）。'v1.5' 退成旧式开关：
+ * 不开范式轴，推演输出与 v1.5.1 逐位相同。
  */
-export type PriorModel = 'v1.5' | 'v1.4';
-export const PRIOR_MODELS: readonly PriorModel[] = ['v1.5', 'v1.4'];
+export type PriorModel = 'v1.6' | 'v1.5' | 'v1.4';
+export const PRIOR_MODELS: readonly PriorModel[] = ['v1.6', 'v1.5', 'v1.4'];
+
+/** 这个先验版本开不开范式轴（v1.6）：只有 'v1.6' 开。 */
+export function paradigmFor(model: PriorModel): boolean {
+  return model === 'v1.6';
+}
 
 /** 旧存档与旧式开关的 θ：1，即 v1.4 的一阶追赶（定义值，不是先验）。 */
 export const DEP_THETA_LEGACY = 1;
@@ -384,6 +418,97 @@ export function depPriorRng(rng: Rng): Rng {
   return createRng(deriveStreamSeed(rng.state, DEP_PRIOR_STREAM_ID));
 }
 
+// ============================================================================
+// v1.6 范式轴（sync/drafts/pre-ar-acceleration.md，用户 2026-12-18 采纳方案一）
+// ============================================================================
+
+// AR 之前的第三个进步来源：范式跃迁 Π(t)。泊松到达（速率 λ/年），每次到达 i 在 [tᵢ, tᵢ+Tᵢ] 上线性加 Aᵢ 个 OOM（恒速，结束即停）。
+// 同时修正 κ 的标定口径：G ← c·(G_CS + Π)，G_CS = (lnC + lnS)/ln10（world.deriveWorld）。κ、v、各门槛、各间距的数值都不动。
+// 2027 起点带一个进行中的追赶（剩余速率 R、剩余时长 T_init；起点数据）；2019 回测起点没有（WorldStart.paradigmInit）。
+// AR 之后到达照旧（日历 λ，用户定），不截断。Π 是独立的轴，不占 Smax 的额度。
+export const PARADIGM_LAMBDA = 0.3;             // 到达率 /年，等级 D（2019–26 的 8 年里 2–3 次轴级跃迁）
+// A：每次总增益，对数正态 中位 1.0 OOM，90% 0.3–2.0，等级 C（推理范式等效算力增益约 10 倍，范围 1–100 倍）
+// T：追赶时长，对数正态 中位 1.5 年，90% 0.7–3.0，等级 C（RL 算力约 1.5–2 年与前沿汇合）
+// R：起点进行中追赶的剩余速率，对数正态 中位 0.7 OOM/年，90% 0.25–1.6（起点数据：2026 年底读数 105–116 天对无跃迁中位的差额）
+// T_init：剩余时长，对数正态 中位 1.0 年，90% 0.4–2.5，等级 D
+// E[A]：两段对数正态的均值 = med·(e^{σlo²/2}Φ(−σlo) + e^{σhi²/2}Φ(σhi))，σlo = ln(med/p5)/z95，σhi = ln(p95/med)/z95，
+// z95 = 1.6448536269514722。写成字面量保证 src 与原型逐位相同；单测对照解析式。
+export const PARADIGM_E_A = 1.0282499751308722;
+// base：κ 标定所隐含的 G_CS 年增速 = （METR 2019 年以来翻倍 196 天折成的视界增速）÷ κ 先验中位 0.75。
+// 196 天是起点数据（start2027.ts 的 metrDoublingSince2019），κ 中位与先验表同一个数。
+export const PARADIGM_BASE_G = (365.25 / START.world.metrDoublingSince2019.value) * Math.log10(2) / KAPPA_PRIOR_MEAN;  // ≈ 0.748 OOM/年
+// 口径修正：κ 的先验按"视界增速 ÷ (算力+渐进算法)增速"标定，分母漏了范式项，不乘 c 会重复计数。
+export const PARADIGM_C = PARADIGM_BASE_G / (PARADIGM_BASE_G + PARADIGM_LAMBDA * PARADIGM_E_A);  // ≈ 0.708
+export const PAR_SPAN = 200;                    // 抽到达的时间跨度（年），盖过 2019/2027 起点到 T_END
+/**
+ * 范式轴四个对数正态先验的分位映射用的 z95（标准正态 95% 分位的精确值）。与 PARADIGM_E_A 的解析式同一个数，
+ * 所以抽样分布的均值就是 PARADIGM_E_A（表里其他先验沿用 rng.ts 的 Z95 = 1.645，不动）。
+ */
+export const PARADIGM_Z95 = 1.6448536269514722;
+
+/**
+ * 范式轴的对数正态先验：与 PriorLogNormal 同形（中位、p5、p95），但按两段对数正态抽（drawParadigm）：下半段 σ = ln(中位/p5)/z95，
+ * 上半段 σ = ln(p95/中位)/z95，所以 p5、p95 恰好是写下的 90% 区间，均值就是 PARADIGM_E_A 那个解析式。
+ * 表里的 PriorLogNormal（drawPrior 的 logn）按 p95/p5 之比取一个 σ、两边对称，A 的 0.3–2.0 那样抽出来是 0.39–2.58、均值约 1.18，
+ * 与 E[A] 的解析式对不上，所以范式轴单用两段式。
+ */
+export interface ParadigmPrior {
+  key: 'parA' | 'parT' | 'parR' | 'parTinit';
+  kind: 'lognormal';
+  median: number; p5: number; p95: number;
+  unit: string; label: string; tier: EvidenceTier;
+}
+export const PARADIGM_A_PRIOR: ParadigmPrior = { key: 'parA', kind: 'lognormal', median: 1.0, p5: 0.3, p95: 2.0, unit: 'OOM', label: '每次范式跃迁的总增益 A', tier: 'C' };
+export const PARADIGM_T_PRIOR: ParadigmPrior = { key: 'parT', kind: 'lognormal', median: 1.5, p5: 0.7, p95: 3.0, unit: '年', label: '范式跃迁的追赶时长 T', tier: 'C' };
+// R、T_init 是起点数据（硬规则 1），数值与来源在 start2027.ts 的 paradigmCatchupRate / paradigmCatchupYears，这里只引用。
+export const PARADIGM_R_PRIOR: ParadigmPrior = {
+  key: 'parR', kind: 'lognormal', median: START.world.paradigmCatchupRate.value,
+  p5: START.world.paradigmCatchupRate.range[0], p95: START.world.paradigmCatchupRate.range[1],
+  unit: 'OOM/年', label: '起点进行中追赶的剩余速率 R', tier: 'B',
+};
+export const PARADIGM_TINIT_PRIOR: ParadigmPrior = {
+  key: 'parTinit', kind: 'lognormal', median: START.world.paradigmCatchupYears.value,
+  p5: START.world.paradigmCatchupYears.range[0], p95: START.world.paradigmCatchupYears.range[1],
+  unit: '年', label: '起点进行中追赶的剩余时长 T_init', tier: 'D',
+};
+
+/** 按两段对数正态抽一个范式轴参数（见 ParadigmPrior）。消耗 1 个 gauss（2 个均匀数），与原型 logn2 逐位相同。 */
+export function drawParadigm(rng: Rng, s: ParadigmPrior): number {
+  const z = gauss(rng);
+  return s.median * Math.exp(((z < 0 ? Math.log(s.median / s.p5) : Math.log(s.p95 / s.median)) / PARADIGM_Z95) * z);
+}
+
+/** v1.6：范式轴所用子流的名字（与原型 PAR_PRIOR_STREAM_ID 相同）。 */
+export const PAR_PRIOR_STREAM_ID = 'priorPar';
+
+/** 范式轴所用的子流（v1.6）：种子 = deriveStreamSeed(rng 现在的状态, PAR_PRIOR_STREAM_ID)。同 auxPriorRng，只读不推进。 */
+export function parPriorRng(rng: Rng): Rng {
+  return createRng(deriveStreamSeed(rng.state, PAR_PRIOR_STREAM_ID));
+}
+
+/**
+ * 从范式子流抽这条世界线的范式轴（v1.6），写进 p；over 里已给的键不覆盖（抽样照常发生，随机数流不变）。顺序与原型相同：
+ * R、T_init，然后到达循环（间隔 −ln u/λ，到 PAR_SPAN 为止；每次到达再抽 A、T）。
+ */
+function sampleParadigm(p: WorldParams, over: Partial<WorldParams>, par: Rng): void {
+  const R = drawParadigm(par, PARADIGM_R_PRIOR);
+  const Tinit = drawParadigm(par, PARADIGM_TINIT_PRIOR);
+  const sched: number[] = [];
+  let t = 0;
+  for (;;) {
+    const u = par.next();
+    t += -Math.log(Math.max(u, 1e-12)) / PARADIGM_LAMBDA;
+    if (t >= PAR_SPAN) break;
+    const A = drawParadigm(par, PARADIGM_A_PRIOR);
+    const T = drawParadigm(par, PARADIGM_T_PRIOR);
+    sched.push(t, A, T);
+  }
+  if (over.parC === undefined) p.parC = PARADIGM_C;
+  if (over.parInitA === undefined) p.parInitA = R * Tinit;
+  if (over.parInitT === undefined) p.parInitT = Tinit;
+  if (over.parSched === undefined) p.parSched = sched;
+}
+
 /**
  * 抽一组世界线参数。随机数消耗顺序与原型完全相同；`over` 覆盖抽样值（抽样照常发生，保证随机数流不变），
  * 再计算派生量。`priors` 换一张先验表（“我的信念”、回测的 2019 先验）；表里各项的顺序和种类决定随机数的消耗，
@@ -395,11 +520,15 @@ export function depPriorRng(rng: Rng): Rng {
  * arMode（v1.4）：'horizon' 时 G_AR 用 v1.3.1 的旧式（只作对照），见 ArThresholdMode。
  * dep（v1.5）：stream 为 'dep' 的先验（θ）从它抽，默认 depPriorRng(rng)，同上只读不推进 rng。放在 arMode 之后，已有的调用不用改。
  * 旧式开关：priors 传 PRIORS_V14（priorsFor('v1.4')）时输出与 v1.4 逐位相同。
+ * par（v1.6）：范式轴。缺省（undefined / null）= 不抽范式轴，参数里不出现 parC 等键（v1.5.1 的行为；游戏、信号面板、所有旧调用都这样）。
+ * 'derive'：在入口（表抽样之前）取 parPriorRng(rng)，同上只读不推进 rng；传一个 Rng 则用它（重放用）。范式轴在表循环和派生量之后抽
+ * （sampleParadigm），其余参数与不开时逐条相同。
  */
 export function sampleParams(
   rng: Rng, over: Partial<WorldParams> = {}, priors?: readonly PriorSpec[], aux: Rng = auxPriorRng(rng), ar: Rng = arPriorRng(rng),
-  arMode: ArThresholdMode = 'share', dep: Rng = depPriorRng(rng),
+  arMode: ArThresholdMode = 'share', dep: Rng = depPriorRng(rng), par?: Rng | 'derive' | null,
 ): WorldParams {
+  const parRng = par === 'derive' ? parPriorRng(rng) : (par ?? null);
   // priors 不给时按 arMode 取：'share' 用 PRIORS；'horizon'（v1.3.1 旧式）用 PRIORS_V14（θ = 1），与原型 sampleParams 的默认 model 相同。
   const table = priors ?? (arMode === 'horizon' ? PRIORS_V14 : PRIORS);
   const raw: Record<string, number | boolean> = {};
@@ -410,6 +539,7 @@ export function sampleParams(
   Object.assign(raw, over);
   const p = raw as unknown as WorldParams;
   deriveParams(p, over, arMode);
+  if (parRng !== null) sampleParadigm(p, over, parRng);
   return p;
 }
 
@@ -424,9 +554,16 @@ export const MEDIAN: Readonly<Partial<SampledParams>> = {
 };
 /** 旧式开关 'v1.4'（及 AR 门槛 'horizon'）的参考世界线：v1.4 的中位（v 0.95、θ = 1；原型 MEDIAN_V14）。 */
 export const MEDIAN_V14: Readonly<Partial<SampledParams>> = { ...MEDIAN, v: 0.95, depTheta: DEP_THETA_LEGACY };
-/** 某个先验版本的参考世界线。 */
-export function medianFor(model: PriorModel): Readonly<Partial<SampledParams>> {
-  return model === 'v1.4' ? MEDIAN_V14 : MEDIAN;
+/**
+ * v1.6 的参考世界线：MEDIAN 加范式轴（约定：没有泊松到达，起点追赶取中位 R = 0.7 OOM/年、T_init = 1.0 年）。
+ * MEDIAN 本身不动（游戏侧 policy、markets、research 用它，不开范式轴）。
+ */
+export const MEDIAN_V16: Readonly<Partial<WorldParams>> = {
+  ...MEDIAN, parC: PARADIGM_C, parInitA: PARADIGM_R_PRIOR.median * PARADIGM_TINIT_PRIOR.median, parInitT: PARADIGM_TINIT_PRIOR.median, parSched: [],
+};
+/** 某个先验版本的参考世界线。'v1.6' 带范式轴（MEDIAN_V16）；旧式开关 'v1.5'、'v1.4'（及 'horizon'）不带。 */
+export function medianFor(model: PriorModel): Readonly<Partial<WorldParams>> {
+  return model === 'v1.4' ? MEDIAN_V14 : model === 'v1.6' ? MEDIAN_V16 : MEDIAN;
 }
 
 /**

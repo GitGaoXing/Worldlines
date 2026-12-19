@@ -63,7 +63,8 @@ export async function computePriorRefs(
 ): Promise<Record<string, number | null>> {
   const out: Record<string, number | null> = {};
   if (questions.length === 0) return out;
-  const params = sampleEnsemble(opts.runs ?? PRIOR_ANSWERER_RUNS, opts.seed ?? PRIOR_ANSWERER_SEED);
+  // v1.6：先验参照服务游戏揭晓页，照游戏的抽法不开范式轴（参数与缓存逐位同 v1.5.1）；M6 把游戏接入范式轴时一起换。
+  const params = sampleEnsemble(opts.runs ?? PRIOR_ANSWERER_RUNS, opts.seed ?? PRIOR_ANSWERER_SEED, { model: 'v1.5' });
   const r = await pool.run(params, { simulate: { tEnd: priorTEnd(questions) }, analysis: false, onProgress: opts.onProgress });
   if (r === null) throw new Error('先验世界线的推演被取消了');
   const cols = r.ensemble.milestones as Readonly<Record<string, Float64Array | undefined>>;

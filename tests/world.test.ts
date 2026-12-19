@@ -15,7 +15,7 @@ import {
 type ProtoParams = Record<string, number | boolean>;
 const P = proto as unknown as {
   mulberry32: (seed: number) => () => number;
-  sampleParams: (rng: () => number, over?: object) => ProtoParams;
+  sampleParams: (rng: () => number, over?: object, arMode?: 'share' | 'horizon', model?: string) => ProtoParams;
   run: (p: ProtoParams, opts?: { record?: boolean; noPowerCap?: boolean; noEnergyCap?: boolean }) => { ms: Record<string, number>; rec: Record<string, number>[] | null };
   researchRateLn: (p: ProtoParams, lnL: number, lnX: number) => number;
   researchSpeedup: (p: ProtoParams, lnLh: number, mL: number, lnX: number) => number;
@@ -50,10 +50,12 @@ describe('priors', () => {
     for (const s of PRIORS) if (s.kind !== 'fixed') expect(['A', 'B', 'C', 'D']).toContain(s.tier);
   });
 
+  // v1.6：原型 sampleParams 的默认 model 是 'v1.6'（开范式轴），src 不传 par 时不开；本文件对照的是不开范式轴的路径，原型一律显式传 'v1.5'。
+  // 开范式轴的逐位对照在 tests/v16-paradigm.test.ts。
   it.each(SEEDS)('first 200 sampleParams draws equal the prototype field by field (seed %i)', (seed) => {
     const ra = P.mulberry32(seed), rb = createRng(seed);
     for (let i = 0; i < 200; i++) {
-      const a = P.sampleParams(ra), b = sampleParams(rb) as unknown as ProtoParams;
+      const a = P.sampleParams(ra, {}, 'share', 'v1.5'), b = sampleParams(rb) as unknown as ProtoParams;
       expect(Object.keys(b)).toEqual(Object.keys(a));
       for (const k of Object.keys(a)) expect(b[k], `draw ${i} field ${k}`).toBe(a[k]);
     }
@@ -63,7 +65,7 @@ describe('priors', () => {
 
   it('overrides behave like the prototype (including a G_AR override)', () => {
     for (const over of [MEDIAN, { H_AR: 2000 }, { v: 0.6 }, { v: 1.5, stall: 1 }, { stall: 1 }, { winter: false, gov: false }, { G_AR: 2.5 }]) {
-      const a = P.sampleParams(P.mulberry32(9), over), b = sampleParams(createRng(9), over as Partial<WorldParams>) as unknown as ProtoParams;
+      const a = P.sampleParams(P.mulberry32(9), over, 'share', 'v1.5'), b = sampleParams(createRng(9), over as Partial<WorldParams>) as unknown as ProtoParams;
       expect(b).toEqual(a);
     }
   });
@@ -73,7 +75,7 @@ describe('world line vs prototype run', () => {
   it.each(SEEDS)('runWorldLine(p).ms === run(p).ms for every key (seed %i, 40 lines)', (seed) => {
     const ra = P.mulberry32(seed), rb = createRng(seed);
     for (let i = 0; i < 40; i++) {
-      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      const pa = P.sampleParams(ra, {}, 'share', 'v1.5'), pb = sampleParams(rb);
       const ma = P.run(pa).ms, mb = runWorldLine(pb).ms as Record<string, number>;
       expect(Object.keys(mb)).toEqual(Object.keys(ma));
       for (const k of Object.keys(ma)) expect(mb[k], `line ${i} key ${k}`).toBe(ma[k]);
@@ -83,7 +85,7 @@ describe('world line vs prototype run', () => {
   it('noPowerCap and record options match the prototype', () => {
     const rb = createRng(5), ra = P.mulberry32(5);
     for (let i = 0; i < 5; i++) {
-      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      const pa = P.sampleParams(ra, {}, 'share', 'v1.5'), pb = sampleParams(rb);
       expect(runWorldLine(pb, { noPowerCap: true }).ms).toEqual(P.run(pa, { noPowerCap: true }).ms);
       expect(runWorldLine(pb, { record: true }).rec).toEqual(P.run(pa, { record: true }).rec);
     }
@@ -356,7 +358,7 @@ describe('v1.3：研究投入的 CES 与先验 σ_R', () => {
   it('原型与移植版的 σ_R 和研究速度相同（含 σ_R ≠ 1 的世界线）', () => {
     const ra = P.mulberry32(20270101), rb = createRng(20270101);
     for (let i = 0; i < 50; i++) {
-      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      const pa = P.sampleParams(ra, {}, 'share', 'v1.5'), pb = sampleParams(rb);
       expect(pb.sigR).toBe(pa.sigR);
       for (const [lnL, lnX] of [[1, 0], [8, 2], [30, 5], [-2, 10]]) expect(researchRateLn(pb, lnL, lnX)).toBe(P.researchRateLn(pa, lnL, lnX));
     }
@@ -376,7 +378,7 @@ describe('v1.3.1：研究提速读数的 CES 口径与工业复制的能源封�
     expect(researchSpeedup(p, 0.5, 1e6, 1)).toBeLessThan(Math.pow(1e6, p.aL));
     const ra = P.mulberry32(20270101), rb = createRng(20270101);
     for (let i = 0; i < 50; i++) {
-      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      const pa = P.sampleParams(ra, {}, 'share', 'v1.5'), pb = sampleParams(rb);
       for (const [lnLh, mL, lnX] of [[0, 1 / (1 - pb.aR0), 0], [0.4, 300, 2], [1.2, 1e7, 7]]) {
         expect(researchSpeedup(pb, lnLh, mL, lnX)).toBe(P.researchSpeedup(pa, lnLh, mL, lnX));
       }
@@ -422,7 +424,7 @@ describe('v1.3.1：研究提速读数的 CES 口径与工业复制的能源封�
     expect(closedLines).toBeGreaterThan(20);
     const ra = P.mulberry32(11), rb = createRng(11);
     for (let i = 0; i < 8; i++) {
-      const pa = P.sampleParams(ra), pb = sampleParams(rb);
+      const pa = P.sampleParams(ra, {}, 'share', 'v1.5'), pb = sampleParams(rb);
       expect(runWorldLine(pb, { noEnergyCap: true }).ms).toEqual(P.run(pa, { noEnergyCap: true }).ms);
       expect(runWorldLine(pb, { noEnergyCap: true, noPowerCap: true }).ms).toEqual(P.run(pa, { noEnergyCap: true, noPowerCap: true }).ms);
     }

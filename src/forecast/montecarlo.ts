@@ -2,7 +2,9 @@
 // 统计口径、分组、舍入与 prototype/world_v1.mjs 的命令行部分逐项相同；报告的前九个键与原型写出的 JSON 一致。
 // 纯函数：没有 I/O，没有 console，没有 Node API。
 
-import { priorsFor, sampleParams, T_END, type ArThresholdMode, type PriorModel, type WorldParams } from '../data/priors';
+import {
+  paradigmFor, priorsFor, sampleParams, T_END, type ArThresholdMode, type PriorModel, type ScalarParamKey, type WorldParams,
+} from '../data/priors';
 import { createRng, type Rng } from '../sim/rng';
 import { horizonHours, researchSpeedup, runWorldLine, type MilestoneKey, type MilestoneRecord } from '../sim/world';
 
@@ -117,8 +119,8 @@ export const LEGACY_CONDITIONAL_CASES: readonly [string, Partial<WorldParams>][]
  * v1.5：加 ROUTINE50、COG90 两组（清单同 COG50），认知四类部署的 θ（depTheta）进 ROUTINE50、COG50、COG90 三组。θ 只经部署进来，
  * 对 AR、ASI 只有经认知在用份额抬算力需求的间接作用，对 PHYS50 没有直接作用（体力两类不用 Bass 形），这三组不加。
  */
-const COG_SENSITIVITY: (keyof WorldParams)[] = ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'depTheta', 'gS0', 'gK0', 'aL', 'sigR', 'stall'];
-export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
+const COG_SENSITIVITY: ScalarParamKey[] = ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'depTheta', 'gS0', 'gK0', 'aL', 'sigR', 'stall'];
+export const SENSITIVITY_SETS: readonly [MilestoneKey, ScalarParamKey[]][] = [
   ['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['ROUTINE50', COG_SENSITIVITY],
   ['COG50', COG_SENSITIVITY],
@@ -127,14 +129,14 @@ export const SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] 
   ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
 ];
 /** v1.4 的敏感度清单（model = 'v1.4' 的旧式对照用）。 */
-export const V14_SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
+export const V14_SENSITIVITY_SETS: readonly [MilestoneKey, ScalarParamKey[]][] = [
   ['AR', ['v', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['COG50', ['v', 'aR0', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
   ['ASI', ['v', 'aR0', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
   ['PHYS50', ['v', 'aR0', 'dROB', 'tauDep', 'gRob', 'prod0', 'Tind', 'kappa']],
 ];
 /** v1.3.1 的敏感度清单（arThreshold = 'horizon' 的旧式对照用）。 */
-export const LEGACY_SENSITIVITY_SETS: readonly [MilestoneKey, (keyof WorldParams)[]][] = [
+export const LEGACY_SENSITIVITY_SETS: readonly [MilestoneKey, ScalarParamKey[]][] = [
   ['AR', ['H_AR', 'kappa', 'H0', 'stall', 'gS0', 'gK0', 'gKinf', 'psiMax', 'aL', 'aX', 'sigR', 'aR0', 'nu', 'winter', 'gov', 'b0', 'gB']],
   ['COG50', ['H_AR', 'kappa', 'dAGI', 'tauDep', 'gS0', 'gK0', 'aL', 'sigR', 'stall']],
   ['ASI', ['H_AR', 'kappa', 'gS0', 'aL', 'aX', 'sigR', 'Smax', 'b0', 'gB', 'gEff0', 'effMax', 'stall']],
@@ -262,6 +264,7 @@ export interface ForecastOptions {
   /**
    * 先验的版本（v1.5）：默认 'v1.5'；'v1.4' = 旧式开关（v1.4 的 v 先验、θ = 1，条件推演与敏感度清单也换回 v1.4 的），输出与 v1.4 逐位相同
    * （原型命令行 --model v1.4）。arThreshold = 'horizon' 时忽略它，一律取 'v1.4' 的先验（v1.3.1 没有 θ）。
+   * v1.6：默认改成 'v1.6'（先验表同 'v1.5'，另开范式轴）；'v1.5' = 旧式开关，不开范式轴，输出与 v1.5.1 逐位相同（条件推演与敏感度清单同 v1.5）。
    */
   model?: PriorModel;
 }
@@ -294,12 +297,14 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   const nCond = opts.conditionalRuns ?? CONDITIONAL_RUNS;
   const arMode: ArThresholdMode = opts.arThreshold ?? 'share';
   const legacy = arMode === 'horizon';
-  const model: PriorModel = legacy ? 'v1.4' : (opts.model ?? 'v1.5');
+  const model: PriorModel = legacy ? 'v1.4' : (opts.model ?? 'v1.6');
   const v14 = !legacy && model === 'v1.4';
   const condCases = legacy ? LEGACY_CONDITIONAL_CASES : v14 ? V14_CONDITIONAL_CASES : CONDITIONAL_CASES;
   const sensSets = legacy ? LEGACY_SENSITIVITY_SETS : v14 ? V14_SENSITIVITY_SETS : SENSITIVITY_SETS;
   const priors = priorsFor(model);
-  const sample = (r: Rng, over: Partial<WorldParams> = {}): WorldParams => sampleParams(r, over, priors, undefined, undefined, arMode);
+  // v1.6：范式轴只在 'v1.6' 开（旧式开关 v1.5、v1.4、horizon 不带）
+  const par = paradigmFor(model) ? 'derive' : undefined;
+  const sample = (r: Rng, over: Partial<WorldParams> = {}): WorldParams => sampleParams(r, over, priors, undefined, undefined, arMode, undefined, par);
   const total = N + M + condCases.length * nCond;
   let done = 0;
   const tick = (): void => {
@@ -427,7 +432,7 @@ export function runForecast(opts: ForecastOptions): ForecastReport {
   }
 
   // ---- 敏感度
-  const rankCorr = (target: MilestoneKey, names: readonly (keyof WorldParams)[]): [string, number][] => {
+  const rankCorr = (target: MilestoneKey, names: readonly ScalarParamKey[]): [string, number][] => {
     const y = runs.map((r) => date(r.ms, target));
     return names
       .map((k): [string, number] => [k, spearman(runs.map((r) => { const v = r.p[k]; return typeof v === 'boolean' ? +v : v; }), y)])

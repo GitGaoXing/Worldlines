@@ -1,6 +1,6 @@
 # 修订草案：AR 之前的提速机制（范式轴）
 
-草案，代码没改，等用户定 · 2026-12-18 · 基于模型 v1.5.1
+已采纳：用户 2026-12-18 定方案一，第 7 节各项照建议，AR 后到达取“日历 λ 照旧”；2026-12-19 落地为 v1.6（base 按 κ 标定窗重算为 0.748，范式轴先验按两段对数正态抽样，与试算一致，使写下的 90% 区间和 E\[A\] 精确成立；仓库原有先验的对称抽法不动）。验收、敏感性与最终数字见 `PROGRESS.md`「世界模型审核」和 `WORLD_MODEL.md`。原文如下，未改 · 2026-12-18 · 基于模型 v1.5.1
 
 来源：回测演练审核的候选 A1（`sync/drafts/drill-diagnosis.md` 第 7 节）。动的是方程和先验，所以按规矩原型和 `src/` 要一起改、重新生成 `prototype/forecast_v1.json`、升 `MODEL_VERSION`。顺序照规矩：先机制和证据，再改法，最后才看影响；第 3 节的先验在跑第 4 节的试算之前已按证据写定，试算只用来检查，不用来回调先验。
 
@@ -28,7 +28,7 @@
 
 ## 2. 证据
 
-按仓库规矩：AR 侧只用三家前沿实验室的一手披露加 AI Futures Project；Epoch 的测量用在能力读数和算法进步侧。“打开过”指 2026-12-16/18 由本次审核的子代理读过原文；标“转述”的引文经过摘要工具，没有逐字核对，落地前要核一遍原文。相关读数不重复计数：5、9–12 是同一个“2024 年加速”的不同测量，只共同支撑“有一次范式跃迁”，不叠加。
+按仓库规矩：AR 侧只用三家前沿实验室的一手披露加 AI Futures Project；Epoch 的测量用在能力读数和算法进步侧。“打开过”指 2026-12-16/18 由本次审核的子代理读过原文；标“转述”的引文经过摘要工具，没有逐字核对，落地前要核一遍原文。落地当天（2026-12-19）把直接定先验数值的 5、9、10、12、15 打开原文核对，按原话更正了措辞（见各行；9 的页面已标注被 10、11 取代）；其余转述行只支撑定性判断，保持转述标注。相关读数不重复计数：5、9–12 是同一个“2024 年加速”的不同测量，只共同支撑“有一次范式跃迁”，不叠加。
 
 | # | 来源 | 日期 | 要点 | 原文 |
 | --- | --- | --- | --- | --- |
@@ -36,17 +36,17 @@
 | 2 | [OpenAI，Introducing o3 and o4-mini](https://openai.com/index/introducing-o3-and-o4-mini/) | 2025-04-16 | 原话“By retracing the scaling path—this time in RL—we've pushed an additional order of magnitude in both training compute and inference-time reasoning”：o1 → o3 RL 算力加了约一个量级，收益还在 | 打开过 |
 | 3 | [Amodei，On DeepSeek and Export Controls](https://darioamodei.com/on-deepseek-and-export-controls) | 2025-01 | RL 阶段的花费起步极小（原话大意：从 10 万到 100 万美元就有大收益，各家都在冲到几亿、几十亿），是一个“crossover point”——追赶期的起点形状 | 打开过 |
 | 4 | [Google DeepMind，Gemini 2.5 报告 §2.4](https://arxiv.org/pdf/2507.06261) | 2025-07 | “we have increased the training compute allocated to RL”。没给数字 | 打开过 |
-| 5 | [Epoch，How far can reasoning models scale?](https://epoch.ai/gradient-updates/how-far-can-reasoning-models-scale) | 2025-05-09 | o3 比 o1 多约 10 倍训练算力、只隔 4 个月；RL 算力增速约“10x every 3-5 months”，预计 2026 年前后与整体前沿汇合，此后回到约 4 倍/年——追赶期约 1–2 年 | 打开过（转述） |
+| 5 | [Epoch，How far can reasoning models scale?](https://epoch.ai/gradient-updates/how-far-can-reasoning-models-scale) | 2025-05-09 | o3 比 o1 多约 10 倍训练算力（OpenAI 自己的说法，Epoch 判断指推理训练算力）、只隔 4 个月；RL 算力增速正文说“10× every few months”（脚注的一个估计是 10 倍/3–5 个月），按此条件推算 2026 年前后与整体前沿汇合，此后放缓并与总训练算力的约 4 倍/年合流——追赶期约 1–2 年 | 打开过（原文，2026-12-19 核） |
 | 6 | [Anthropic，Claude Mythos Preview 系统卡 §2.3.6](https://www.anthropic.com/claude-mythos-preview-system-card) | 2026-04-07 | 内部能力指数斜率倍数 1.86–4.3（取决于断点），原话“The gains we can identify are confidently attributable to human research, not AI assistance”——加速不是研究自动化 | 打开过 |
 | 7 | [Anthropic，Risk Report: August 2026 §3.5.2](https://www.anthropic.com/aug-2026-risk-report) | 2026-08 | 2025 年上半年起有“meaningful acceleration”但不到 2 倍（原话“though by less than a factor of 2”），归因于 AI 之外的因素 | 打开过 |
 | 8 | [Anthropic，AI R&D Risk Update §2](https://www.anthropic.com/dec-2026-aird-risk-update) | 2026-12-10 | AECI 斜率 2025-10 前后断点，倍数 2.17（1.74–2.67），约 15 → 33 分/年；归因于“训练算力规模之外”的因素；§2.3 预期这些非 AI 因素消退后会放慢回去。没点名是什么 | 打开过（全文） |
-| 9 | Epoch，AI capabilities progress has sped up（链接待核） | 2025-12-23 | ECI 每年 8 → 15 分，断点 2024-04（90% 区间 2023-03 到 2024-08），与推理模型和 RL 同期 | 打开过（转述） |
-| 10 | Epoch，Have AI capabilities accelerated?（链接待核） | 2026-04-16 | 一次性跳变加 2–3 倍的更快趋势两种拟合都行；推理算力、RL、思考 token 的贡献分不开 | 打开过（转述） |
+| 9 | [Epoch，AI capabilities progress has sped up](https://epoch.ai/data-insights/ai-capabilities-progress-has-sped-up) | 2025-12-23 | ECI 前沿每年约 8 → 15 分，断点 2024-04-08（断点的 90% 区间 2023-03 到 2024-08），与推理模型兴起和各家转向 RL 同期出现（原文用 coincides，不下因果）。页面已标注被 10、11 取代 | 打开过（原文，2026-12-19 核） |
+| 10 | [Epoch，Have AI capabilities accelerated?](https://epoch.ai/publications/have-ai-capabilities-accelerated) | 2026-04-16 | 四个指标里三个显示强加速证据（ECI、METR 时间跨度、数学指数；WeirdML V2 没有）；最优拟合是推理模型“一次性跳变 + 约 2–3 倍更快的趋势”，但多种超线性拟合都不差，钉不死精确增速；推理算力、RL、思考 token 是同期相关的变化，原文没有分开归因 | 打开过（原文，2026-12-19 核） |
 | 11 | [Epoch，前沿 ECI 趋势](https://epoch.ai/data-insights/eci-frontier-trend) | 2026-09-01 | o1 以来前沿每年 14 分，非推理模型只有 6 分——新轴和旧轴的速度差 | 打开过（转述） |
-| 12 | [METR，TH1.1 时间跨度更新](https://metr.org/blog/2026-01-29-time-horizon-1-1/)；[Q4 2026 更新](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) | 2026-01-29；11-20 | 2019 年以来翻倍 196 天，2023 年以来 131 天，2024 年以来（TH1.1）89 天；Q4：近期约 110 天，公开前沿没看到新的斜率变化（斜率倍数 1.10）。趋势变化部分来自老模型估值下移 | 打开过（转述） |
+| 12 | [METR，TH1.1 时间跨度更新](https://metr.org/blog/2026-01-29-time-horizon-1-1/)；[Q4 2026 更新](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) | 2026-01-29；11-20 | 2019 年以来翻倍 196 天（拼接口径：2023 年前沿用 TH1 估值），2023 年以来 131 天，2024 年以来（TH1.1）89 天；趋势变化部分来自老模型估值下移（出自 1 月这篇）。Q4：近期约 110 天（TH1.1+TH2 合并套件），汇总的公开前沿没看到明显加速（2025-10 断点的斜率倍数 1.10，95% 区间 0.59–1.91；按开发商分开拟合时 Anthropic 偏高且更不确定，1.26–1.46） | 打开过（原文，2026-12-19 核） |
 | 13 | [Epoch，趋势页](https://epoch.ai/trends)与[训练算力每年 4–5 倍](https://epoch.ai/blog/training-compute-of-frontier-ai-models-grows-by-4-5x-per-year) | 2026-11-05 | 2020 年以来每年 4–6 倍（中位 5），GPT-4 处没有断点——2024 年的加速不来自算力 | 打开过（转述） |
 | 14 | [Epoch，算力增量翻倍洞察](https://epoch.ai/data-insights/ai-computing-capacity-additions-doubling) | 2026-10-29 | 季度算力增量 2023 年约 6 倍/年，2024 年以来约 2.5 倍/年；累计产能 3.5 倍（24Q2→25Q2）→ 2.6 倍（25Q2→26Q2），在放慢 | 打开过（转述） |
-| 15 | Epoch，Why GPT-5 used less training compute（链接待核）；[推理范式的算法增益](https://epoch.ai/gradient-updates/quantifying-the-algorithmic-improvement-from-reasoning-models)；[post-training 增强](https://epoch.ai/blog/ai-capabilities-can-be-significantly-improved-without-expensive-retraining) | 2025-09-26；2025-08-02；2023-12-12 | 历史上预训练算力约是 post-training 的 100 倍，后者 10 倍/4 个月的扩展“撑不过一年多”；推理范式的等效算力增益约 10 倍（范围 1–100 倍）；post-training 增强合计 5–30 倍 | 打开过（转述） |
+| 15 | [Epoch，Why GPT-5 used less training compute than GPT-4.5 (but GPT-6 probably won't)](https://epoch.ai/gradient-updates/why-gpt5-used-less-training-compute-than-gpt45-but-gpt6-probably-wont)；[推理范式的算法增益](https://epoch.ai/gradient-updates/quantifying-the-algorithmic-improvement-from-reasoning-models)；[post-training 增强](https://epoch.ai/blog/ai-capabilities-can-be-significantly-improved-without-expensive-retraining) | 2025-09-26；2025-08-02；2023-12-12 | “直到最近，多数 LLM 的预训练算力约是 post-training 的 100 倍”；post-training 的快速扩张（10 倍/4 个月，脚注引证据 5 的估计）“likely can't be sustained for much more than a year”；推理范式的等效算力增益约 10 倍（范围 1–100 倍）；post-training 增强合计 5–30 倍 | 第一篇打开过（原文，2026-12-19 核）；后两篇转述 |
 | 16 | [AI Futures，Q3.5 Timelines Update](https://blog.aifutures.org/p/q35-timelines-update-looks-like-the)；[Dec 2025 模型更新](https://blog.aifutures.org/p/ai-futures-model-dec-2025-update) | 2026-11-10；2025-12-31 | 原话：Jones 式模型“has failed (perhaps twice now) to predict accelerations in ECI amid steady training compute growth — once in 2024 …and again in 2026”，他们的补法是 2025-10 一次性调 β；Kokotajlo：RL 扩张撞到“成为训练算力的大头”就会回落到长期均速，“~4 month doubling time that seems to characterize the RL era” | 打开过 |
 | 17 | [Epoch（Ho et al. 2024），Algorithmic progress in language models](https://epoch.ai/blog/algorithmic-progress-in-language-models) | 2024 | 预训练算法效率翻倍约 8 个月（5–14），没有加速的强证据；Transformer 7.2 倍、Chinchilla 1.75–4 倍是单项大跳 | 打开过（转述） |
 

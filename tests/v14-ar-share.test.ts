@@ -25,7 +25,7 @@ import { deserializeState, serializeState } from '../src/save/codec';
 type ProtoParams = Record<string, number | boolean>;
 const P = proto as unknown as {
   mulberry32: (seed: number) => () => number;
-  sampleParams: (rng: () => number, over?: object, arMode?: 'share' | 'horizon') => ProtoParams;
+  sampleParams: (rng: () => number, over?: object, arMode?: 'share' | 'horizon', model?: string) => ProtoParams;
   run: (p: ProtoParams) => { ms: Record<string, number> };
 };
 
@@ -70,11 +70,12 @@ describe('v1.4 先验与门槛', () => {
   });
 
   // v1.5：先验表不显式给 PRIORS，按 arMode 取默认（'share' → PRIORS，'horizon' → PRIORS_V14），与原型 sampleParams 的默认 model 相同。
+  // v1.6：原型 sampleParams 的默认 model 改成 'v1.6'（开范式轴），src 不传 par 时不开，所以原型这边显式传 'v1.5'（旧式 'v1.4'）。
   it('src 与原型抽到的参数逐位相同（新式与旧式各 30 组）', () => {
     for (const mode of ['share', 'horizon'] as const) {
       const ra = P.mulberry32(5), rb = createRng(5);
       for (let i = 0; i < 30; i++) {
-        const a = P.sampleParams(ra, {}, mode), b = sampleParams(rb, {}, undefined, undefined, undefined, mode) as unknown as ProtoParams;
+        const a = P.sampleParams(ra, {}, mode, mode === 'horizon' ? 'v1.4' : 'v1.5'), b = sampleParams(rb, {}, undefined, undefined, undefined, mode) as unknown as ProtoParams;
         expect(Object.keys(b)).toEqual(Object.keys(a));
         for (const k of Object.keys(a)) expect(b[k], `${mode} ${i} ${k}`).toBe(a[k]);
       }

@@ -2,6 +2,7 @@
 // 打印里程碑对照表；任何一处不同都以非零状态退出。用法：npm run check:forecast [-- --ar-threshold horizon --model v1.4 --proto 文件]
 //   --ar-threshold horizon --proto 文件：v1.4 的旧式对照——AR 门槛用 v1.3.1 的式子，与给定的 v1.3.1 原型 JSON 逐键比较。
 //   --model v1.4 --proto 文件：v1.5 的旧式对照——v1.4 的先验（θ = 1）与清单，与给定的 v1.4 原型 JSON 逐键比较。
+//   --model v1.5 --proto 文件：v1.6 的旧式对照——不开范式轴，与给定的 v1.5.1 原型 JSON 逐键比较。默认 v1.6。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,7 @@ const flag = (name: string): string | null => { const i = args.indexOf(name); re
 const arThreshold = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
 const modelFlag = flag('--model');
 if (modelFlag !== null && !PRIOR_MODELS.includes(modelFlag as PriorModel)) throw new Error(`--model 只认 ${PRIOR_MODELS.join(' / ')}`);
-const model = (modelFlag as PriorModel | null) ?? 'v1.5';
+const model = (modelFlag as PriorModel | null) ?? 'v1.6';
 const protoArg = flag('--proto');
 const protoPath = protoArg ?? fileURLToPath(new URL('../prototype/forecast_v1.json', import.meta.url));
 const proto = JSON.parse(readFileSync(protoPath, 'utf8')) as ForecastJson;

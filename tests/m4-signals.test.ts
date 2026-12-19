@@ -163,7 +163,8 @@ describe('回火的增量权重（M4 包 S 修正）', () => {
     // 修正后最多 0.006。
     const NO_MOVES = { movesMin: 0, movesMax: 0, movesTemperMax: 0, freeSweeps: 0 };
     const N = 400, W = 6;
-    const truths = sampleEnsemble(W, deriveStreamSeed(77, 'temperTest'));
+    // 真值照面板粒子的抽法钉 v1.5（不开范式轴），两边同一族参数；注释里的实测数字也是这套
+    const truths = sampleEnsemble(W, deriveStreamSeed(77, 'temperTest'), { model: 'v1.5' });
     for (let w = 0; w < W; w++) {
       const { readings } = syntheticReadings(truths[w], deriveStreamSeed(77, `temperTest:noise:${w}`), 4);
       const seed = 1000 + w;

@@ -59,7 +59,10 @@ describe('ensemble', () => {
 
   it('samples the same parameters as runForecast', () => {
     expect(params).toEqual(rf.runs.params);
-    for (const i of [0, 17, 299]) expect(paramsAt(ens, i)).toEqual(params[i]);
+    // v1.6：范式轴的参数（parC、parInitA、parInitT、parSched）不进参数列，paramsAt 只还原标量参数
+    const scalar = (p: object): object => Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith('par')));
+    for (const i of [0, 17, 299]) expect(paramsAt(ens, i)).toEqual(scalar(params[i]));
+    expect(params[0].parSched).toBeDefined();
   });
 
   it('milestones and snapshots equal runWorldLine', () => {
