@@ -25,7 +25,7 @@ const ASOF_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 describe('WorldStart: the default start is bit-identical', () => {
   // 显式构造一个与默认值相同的起点（新对象，不是同一个引用）
   const explicit = makeWorldStart({
-    label: 'explicit 2027', t0: T0, p0GW: P0_GW, can0: CATS.map((c) => c.can0), done0: CATS.map((c) => c.done0), lhGrowth0: LH_GROWTH0, psi0: PSI0,
+    label: 'explicit 2027', t0: T0, p0GW: P0_GW, can0: CATS.map((c) => c.can0), done0: CATS.map((c) => c.done0), lhGrowth0: LH_GROWTH0, psi0: PSI0, paradigmInit: true,
   });
 
   it.each([1, 42, 20270101])('runWorldLine with/without an explicit default start (seed %i, 3 lines)', (seed) => {

@@ -14,7 +14,7 @@
 - `npm test`：Vitest 全部测试。`npm run typecheck`：`tsc --noEmit`。
 - `npm run forecast -- [条数] [种子] [--json 文件]`：无头推演。
 - `npm run check:forecast`：与 `prototype/forecast_v1.json` 逐键比较。`npm run check:calibrate`：观测加权对照原型的路标分组表。
-- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run sync:report`：每周现实同步的报告（读数分位、读数与修订各自带来的移动），`--write-state` 更新 `sync/state.json`；流程见 `SYNC.md`。`npm run simulate`：无头平衡模拟（自动玩家）。
+- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run sync:drill`：回测演练（逐条读数的预测分位），`npm run sync:drill-diagnose`：演练没过的诊断（只诊断，不判定）。`npm run sync:report`：每周现实同步的报告（读数分位、读数与修订各自带来的移动），`--write-state` 更新 `sync/state.json`；流程见 `SYNC.md`。`npm run simulate`：无头平衡模拟（自动玩家）。
 - `npm run dev`：开发服务器。`npm run build`：构建。
 
 ## 硬规则
@@ -52,7 +52,7 @@
     - 先验不因读数而动。
     - 周报把读数带来的变化和修订带来的变化分开写。
     - 修订要跑全套验收，再加一次独立审查。
-  - 以云端定时任务运行（每周一上午），在 `claude/` 分支上开 PR，用户合并 PR 才算通过。
+  - 以云端定时任务运行（每周一上午），在 `claude/` 分支上开 PR。验收全过、没有警报的同步 PR 由定时任务自己合并（2026-12-28 用户定）；模型修订另开 PR，用户合并才算通过。条件见 `SYNC.md` 第 7 节。
   - 每次同步都更新 `src/data/observations.ts` 的 `REALITY_SYNCED_THROUGH`，也就是推演报告顶部显示的“现实同步到”日期。
 - **回复用中文，短而平实。** 聊天里只给几句能直接用的结论。来源、保留意见和旁支发现放进链接的文件里。研究报告也写短，除非用户要细节。
 - **建造工作由主会话指挥 subagent。**

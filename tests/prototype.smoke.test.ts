@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { mulberry32, sampleParams, MEDIAN, MEDIAN_V14, run } from '../prototype/world_v1.mjs';
+import { mulberry32, sampleParams, MEDIAN, MEDIAN_V14, MEDIAN_V16, run } from '../prototype/world_v1.mjs';
 
 describe('prototype world_v1 smoke test', () => {
   it('reproduces the reference world-line milestones', () => {
-    // v1.5：参考线 v = 1.2（G_AR ≈ 4.13）、θ = 0.07（认知四类部署走 Bass 形）：AR 2031.19、ASI 2036.60
-    const { ms } = run(sampleParams(mulberry32(1), MEDIAN)) as { ms: Record<string, number> };
+    // v1.6：参考线 MEDIAN_V16（范式轴取约定：没有泊松到达，起点追赶取中位 R = 0.7、T_init = 1.0；c ≈ 0.708）：AR 2033.17、ASI 2041.08
+    const v16 = run(sampleParams(mulberry32(1), MEDIAN_V16)) as { ms: Record<string, number> };
+    expect(Math.abs(v16.ms.AR - 2033.17)).toBeLessThanOrEqual(0.05);
+    expect(Math.abs(v16.ms.ASI - 2041.08)).toBeLessThanOrEqual(0.05);
+    // v1.5 旧式开关（--model v1.5，不开范式轴）：参考线 v = 1.2（G_AR ≈ 4.13）、θ = 0.07（认知四类部署走 Bass 形）：AR 2031.19、ASI 2036.60
+    const { ms } = run(sampleParams(mulberry32(1), MEDIAN, 'share', 'v1.5')) as { ms: Record<string, number> };
     expect(Math.abs(ms.AR - 2031.19)).toBeLessThanOrEqual(0.05);
     expect(Math.abs(ms.ASI - 2036.60)).toBeLessThanOrEqual(0.05);
     // v1.4 旧式开关（--model v1.4：v = 0.95，θ = 1，G_AR ≈ 5.22）

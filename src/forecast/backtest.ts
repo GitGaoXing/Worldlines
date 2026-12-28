@@ -15,7 +15,7 @@ import {
   STARLINK_SUBSCRIBERS_TABLE,
   type SourcedPoint, type SourcedRange,
 } from '../data/backtest2019';
-import { sampleParams, W_PER_GW, type ArThresholdMode, type PriorModel, type PriorSpec, type WorldParams } from '../data/priors';
+import { paradigmFor, sampleParams, W_PER_GW, type ArThresholdMode, type PriorModel, type PriorSpec, type WorldParams } from '../data/priors';
 import { createRng, gauss, type Rng } from '../sim/rng';
 import { starshipCostPerKgFrom, type StarshipCostInputs } from '../sim/launch';
 import { fitLogisticFromSeries, fitLogisticWithCapacity, seriesValueAt, starlinkSubscriberStep } from '../sim/companies';
@@ -49,13 +49,21 @@ export interface BacktestOptions {
   start?: WorldStart;
   /** AR 门槛的算法（v1.4）：默认 'share'；'horizon' = v1.3.1 的旧式（只作对照，见 priors.ts 的 ArThresholdMode）。 */
   arThreshold?: ArThresholdMode;
-  /** 先验的版本（v1.5）：默认 'v1.5'；'v1.4' = 旧式对照（v1.4 的 v 先验、θ = 1）。arThreshold = 'horizon' 时一律取 'v1.4'。 */
+  /**
+   * 先验的版本（v1.5）：'v1.4' = 旧式对照（v1.4 的 v 先验、θ = 1）。arThreshold = 'horizon' 时一律取 'v1.4'。
+   * v1.6：默认 'v1.6'（2019 先验表同 'v1.5'，另开范式轴；2019 起点没有进行中的追赶，见 START_2019_WORLD.paradigmInit）；'v1.5' = 旧式对照，不开范式轴。
+   */
   model?: PriorModel;
 }
 
-/** 回测实际用的先验版本：'horizon' 时是 'v1.4'（v1.3.1 没有 θ），否则 opts.model，缺省 'v1.5'。 */
+/** 回测实际用的先验版本：'horizon' 时是 'v1.4'（v1.3.1 没有 θ），否则 opts.model，缺省 'v1.6'。 */
 export function backtestModel(opts: Pick<BacktestOptions, 'arThreshold' | 'model'>): PriorModel {
-  return opts.arThreshold === 'horizon' ? 'v1.4' : (opts.model ?? 'v1.5');
+  return opts.arThreshold === 'horizon' ? 'v1.4' : (opts.model ?? 'v1.6');
+}
+
+/** 回测一侧 sampleParams 的 par 参数（v1.6）：模型开范式轴时 'derive'，否则不抽。 */
+export function backtestParadigm(model: PriorModel): 'derive' | undefined {
+  return paradigmFor(model) ? 'derive' : undefined;
 }
 
 export interface BacktestRun {
@@ -67,8 +75,8 @@ export interface BacktestRun {
 
 export const START_2019_WORLD: WorldStart = makeWorldStart(worldStart2019Spec());
 
-/** 把敏感度选项换算成先验表和起点。model（v1.5）：底表的先验版本，默认 'v1.5'。 */
-export function sensitivitySetup(alt: Sensitivity2019, model: PriorModel = 'v1.5'): { priors: readonly PriorSpec[]; start: WorldStart } {
+/** 把敏感度选项换算成先验表和起点。model（v1.5）：底表的先验版本，默认 'v1.6'（表同 'v1.5'）。起点照 worldStart2019Spec，没有进行中的范式追赶。 */
+export function sensitivitySetup(alt: Sensitivity2019, model: PriorModel = 'v1.6'): { priors: readonly PriorSpec[]; start: WorldStart } {
   const repl = new Map((alt.priors ?? []).map((s) => [s.key, s] as const));
   const priors = priors2019For(model).map((s) => repl.get(s.key) ?? s);
   const start = alt.start ? makeWorldStart(worldStart2019Spec(alt.start)) : START_2019_WORLD;
@@ -95,7 +103,8 @@ export function runBacktest(opts: BacktestOptions): BacktestRun {
   const rng = createRng(opts.seed);
   const lines: BacktestLine[] = [];
   const mode = opts.arThreshold ?? 'share';
-  for (let i = 0; i < opts.n; i++) lines.push(runBacktestLine(sampleParams(rng, {}, priors, undefined, undefined, mode), start));
+  const par = backtestParadigm(backtestModel(opts));   // v1.6：范式轴（旧式开关不带）
+  for (let i = 0; i < opts.n; i++) lines.push(runBacktestLine(sampleParams(rng, {}, priors, undefined, undefined, mode, undefined, par), start));
   return { n: opts.n, seed: opts.seed, start, lines };
 }
 

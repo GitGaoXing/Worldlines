@@ -18,7 +18,8 @@
     "endings": "tsx tools/endings.ts",
     "playtime": "tsx tools/playtime.ts",
     "sync:report": "tsx tools/sync-report.ts",
-    "sync:drill": "tsx tools/sync-drill.ts"
+    "sync:drill": "tsx tools/sync-drill.ts",
+    "sync:drill-diagnose": "tsx tools/drill-diagnose.ts"
   },
   "dependencies": {
     "preact": "^11.3.0"

@@ -691,6 +691,26 @@ const world = {
     value: 110, unit: 'day', label: '时间跨度最近翻倍时间', asOf: '2026-11-20',
     source: 'https://metr.org/blog/2026-11-20-q4-2026-capability-update/',
   },
+  metrDoublingSince2019: {
+    value: 196, unit: 'day', label: '时间跨度 2019 年以来的平均翻倍时间', asOf: '2026-01-29',
+    source: 'https://metr.org/blog/2026-01-29-time-horizon-1-1/',
+    note: 'v1.6 口径修正 base 的标定窗：κ 先验按这条 2019–2026 整段趋势标定（196 天 ≈ 0.75 OOM/年视界增速）。priors.ts 的 PARADIGM_BASE_G 引用这一项。',
+  },
+  paradigmCatchupRate: {
+    value: 0.7, unit: 'OOM/yr', label: '起点进行中范式追赶的剩余速率 R（先验中位）', asOf: '2026-12-19',
+    range: [0.25, 1.6],
+    source: 'https://metr.org/blog/2026-11-20-q4-2026-capability-update/；推导见 sync/drafts/pre-ar-acceleration.md §2',
+    note: '推算值：2026 年底读数 105–116 天翻倍 ≈ 1.0 OOM/年视界增速，超出修正后模型无跃迁中位'
+      + '（c·κ·1.17 ≈ 0.62，1.17 是起点处 G_CS 年增速中位）的差额折回 G 得 R ≈ 0.7；'
+      + '区间宽度来自读数区间与归因不确定。先验在 priors.ts 的 PARADIGM_R_PRIOR，引用这一项。',
+  },
+  paradigmCatchupYears: {
+    value: 1.0, unit: 'yr', label: '起点进行中范式追赶的剩余时长 T_init（先验中位）', asOf: '2026-12-19',
+    range: [0.4, 2.5],
+    source: 'https://epoch.ai/gradient-updates/why-gpt5-used-less-training-compute-than-gpt45-but-gpt6-probably-wont；sync/drafts/pre-ar-acceleration.md §2',
+    note: '推算值：post-training 快速扩展“likely can\'t be sustained for much more than a year”（Epoch，原文 2026-12-19 已核）；'
+      + '上尾留给环境生成等续命。先验在 priors.ts 的 PARADIGM_TINIT_PRIOR，引用这一项。',
+  },
   aiDataCenterPower: {
     value: 35e9, unit: 'W', label: '全球 AI 数据中心 IT 功率', asOf: '2026-12', source: 'https://epoch.ai/data/data-centers',
     real: '约 35 GW', range: [21e9, 54e9],

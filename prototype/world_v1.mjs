@@ -1,5 +1,5 @@
 // world_v1.mjs — 世界模型原型 v1：周步长，对隐藏的「世界线参数」做蒙特卡洛。
-// 用法：node prototype/world_v1.mjs [条数=5000] [种子=20270101] [--json 输出文件] [--trace] [--no-energy-cap] [--ar-threshold horizon] [--model v1.4]
+// 用法：node prototype/world_v1.mjs [条数=5000] [种子=20270101] [--json 输出文件] [--trace] [--no-energy-cap] [--ar-threshold horizon] [--model v1.5|v1.4]
 // 单位：时间为年；算力、软件、电力用相对 2027-01-01 的自然对数；G 是有效算力高出 2026 年底前沿的量级数（OOM）。
 // 方程、先验和来源见 `WORLD_MODEL.md` 与 `START_2027.md`。这里的先验区间一律是 90% 区间（5%–95%）。
 //
@@ -47,6 +47,17 @@
 //    输出与 v1.4 逐位相同；arMode 'horizon'（--ar-threshold horizon）照旧是 v1.3.1，先验自动取 v1.4 那套（θ = 1），输出与 v1.3.1 逐位相同。
 // 4. 条件推演的 v 三行换成 0.8 / 1.2 / 2.0，加一行“θ = 1”；敏感度加 ROUTINE50、COG90 两组，θ 进 ROUTINE50、COG50、COG90。
 // 5. 里程碑多记一个 A2027（第一步，即 2027.0 的认知类在用份额），命令行打印 2027 年内认知在用份额的增量（部署增速检验；JSON 不变）。
+//
+// v1.6（修订草案 sync/drafts/pre-ar-acceleration.md，用户 2026-12-18 采纳方案一）：AR 之前加第三个进步来源——范式跃迁 Π(t)。
+// 1. 泊松到达（速率 λ = 0.3/年），每次到达 i 在 [tᵢ, tᵢ+Tᵢ] 上线性加 Aᵢ 个 OOM（恒速，结束即停）；A、T 是两段对数正态（logn2，
+//    中位 1.0 OOM、90% 0.3–2.0；中位 1.5 年、90% 0.7–3.0）。2027 起点带一个进行中的追赶：剩余速率 R（中位 0.7 OOM/年，0.25–1.6）、
+//    剩余时长 T_init（中位 1.0 年，0.4–2.5），起点数据。AR 之后到达照旧（日历 λ，用户定）。Π 不占 Smax 的额度。
+// 2. κ 的标定口径修正：G ← c·(G_CS + Π)，c = base/(base + λ·E[A]) ≈ 0.708（base 是 κ 标定所隐含的 G_CS 年增速）。κ、v、各门槛、
+//    各间距的数值都不动。
+// 3. R、T_init 与到达调度从第四条派生子流 'priorPar' 抽（种子 = deriveStreamSeed(抽这条世界线之前主发生器的状态, 'priorPar')），
+//    在表抽样和派生量之后：R、T_init，然后到达循环（间隔 −ln u/λ，到 PAR_SPAN 为止；每次到达再抽 A、T）。主发生器和其余子流不动。
+// 4. 旧式开关：sampleParams(rng, over, arMode, 'v1.5')（命令行 --model v1.5）不开范式轴，输出与 v1.5.1 逐位相同；'v1.4'、'horizon' 照旧。
+// 5. 参考线（--trace）的范式轴取约定：没有泊松到达，起点追赶取中位（MEDIAN_V16）。
 
 const LN10 = Math.log(10), LN2 = Math.log(2);
 const T0 = 2027.0, T_END = 2200.0, STEPS_PER_YEAR = 52, DT = 1 / STEPS_PER_YEAR;
@@ -100,6 +111,10 @@ const arRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), AR_PRIOR_STREAM_
 // 同一办法；与实验副本 experiment_code/world_v1.mjs 的 variant.theta 同一条流，所以 θ 逐位相同）。
 const DEP_PRIOR_STREAM_ID = 'priorDep';
 const depRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), DEP_PRIOR_STREAM_ID));
+// v1.6：范式轴（起点追赶 R、T_init 与到达调度）从第四条派生子流抽，种子同样取自抽这条世界线之前主发生器的状态
+// （src/data/priors.ts 的 parPriorRng 同一办法）。
+const PAR_PRIOR_STREAM_ID = 'priorPar';
+const parRng = (rng) => mulberry32(deriveStreamSeed(rng.state(), PAR_PRIOR_STREAM_ID));
 function gauss(rng) {
   let u = 0, v = 0;
   while (u === 0) u = rng();
@@ -109,6 +124,9 @@ function gauss(rng) {
 const logn = (rng, med, lo, hi) => med * Math.exp((Math.log(hi / lo) / (2 * 1.645)) * gauss(rng));
 const norm = (rng, mean, lo, hi) => mean + ((hi - lo) / (2 * 1.645)) * gauss(rng);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+// v1.6：两段对数正态——下半段 σ = ln(med/lo)/z95，上半段 σ = ln(hi/med)/z95，lo、hi 恰好是 90% 区间（src/data/priors.ts 的 drawParadigm）。
+const PARADIGM_Z95 = 1.6448536269514722;
+const logn2 = (rng, med, lo, hi) => { const z = gauss(rng); return med * Math.exp(((z < 0 ? Math.log(med / lo) : Math.log(hi / med)) / PARADIGM_Z95) * z); };
 const sig = (x) => 1 / (1 + Math.exp(-x));
 const logit = (p) => Math.log(p / (1 - p));
 
@@ -129,21 +147,35 @@ export const CATS = [
 const LOGIT95 = Math.log(0.95 / 0.05);
 const LOGIT_AR = logit(0.997);   // v1.4：AR 处的研究自动化份额的 logit（run() 里的 logitA1 同值）
 
+// v1.6 范式轴的常数（与 src/data/priors.ts 逐字面量相同；依据见那里和修订草案 sync/drafts/pre-ar-acceleration.md）
+const PARADIGM_LAMBDA = 0.3;             // 到达率 /年，等级 D
+const PARADIGM_A = [1.0, 0.3, 2.0];      // A：每次总增益，OOM（中位, p5, p95），等级 C
+const PARADIGM_T = [1.5, 0.7, 3.0];      // T：追赶时长，年，等级 C
+const PARADIGM_R = [0.7, 0.25, 1.6];     // R：起点进行中追赶的剩余速率，OOM/年（起点数据）
+const PARADIGM_TINIT = [1.0, 0.4, 2.5];  // T_init：剩余时长，年，等级 D
+// E[A]：两段对数正态的均值 = med·(e^{σlo²/2}Φ(−σlo) + e^{σhi²/2}Φ(σhi))，写成字面量保证与 src 逐位相同
+const PARADIGM_E_A = 1.0282499751308722;
+const PARADIGM_BASE_G = (365.25 / 196) * Math.log10(2) / 0.75;  // κ 标定所隐含的 G_CS 年增速 ≈ 0.748 OOM/年
+const PARADIGM_C = PARADIGM_BASE_G / (PARADIGM_BASE_G + PARADIGM_LAMBDA * PARADIGM_E_A);  // κ 的口径修正 ≈ 0.708
+const PAR_SPAN = 200;                    // 抽到达的时间跨度（年）
+
 // v1.4：AR 门槛，未乘撞墙、未封底。'share'（v1.4）= (logit 0.997 − logit a_R0)/v；'horizon'（v1.3.1 旧式，只作对照）= log10(H_AR/H0)/κ。
 export function arThresholdRaw(p, mode = 'share') {
   return mode === 'horizon' ? Math.log10(p.H_AR / p.H0) / p.kappa : (LOGIT_AR - logit(p.aR0)) / p.v;
 }
 
-// v1.5：先验的版本。'v1.5'（默认）：v ~ 对数正态(1.2; 0.7–2.0)，θ 从 'priorDep' 抽；'v1.4'（旧式开关）：v ~ 对数正态(0.95; 0.58–1.47)，θ = 1。
+// v1.5：先验的版本。'v1.5'：v ~ 对数正态(1.2; 0.7–2.0)，θ 从 'priorDep' 抽；'v1.4'（旧式开关）：v ~ 对数正态(0.95; 0.58–1.47)，θ = 1。
 // arMode 'horizon'（v1.3.1 旧式）时默认取 'v1.4'（v 不进门槛，θ = 1），输出与 v1.3.1 逐位相同。
-export const PRIOR_MODELS = ['v1.5', 'v1.4'];
-const V_PRIOR = { 'v1.5': [1.2, 0.7, 2.0], 'v1.4': [0.95, 0.58, 1.47] };
+// v1.6（默认）：先验同 'v1.5'，另开范式轴；'v1.5' 退成旧式开关（不开范式轴，输出与 v1.5.1 逐位相同）。
+export const PRIOR_MODELS = ['v1.6', 'v1.5', 'v1.4'];
+const V_PRIOR = { 'v1.6': [1.2, 0.7, 2.0], 'v1.5': [1.2, 0.7, 2.0], 'v1.4': [0.95, 0.58, 1.47] };
 
-export function sampleParams(rng, over = {}, arMode = 'share', model = arMode === 'horizon' ? 'v1.4' : 'v1.5') {
+export function sampleParams(rng, over = {}, arMode = 'share', model = arMode === 'horizon' ? 'v1.4' : 'v1.6') {
   if (!V_PRIOR[model]) throw new Error('sampleParams: 未知的先验版本 ' + model);
   const aux = auxRng(rng);   // v1.3：σ_R 的子流，取自抽这条世界线之前的状态
   const arR = arRng(rng);    // v1.4：v、λ_AL 的子流，同上
   const dep = depRng(rng);   // v1.5：θ 的子流，同上
+  const par = model === 'v1.6' ? parRng(rng) : null;   // v1.6：范式轴的子流，同上（入口处、表抽样之前取）
   const [vMed, vLo, vHi] = V_PRIOR[model];
   const z = gauss(rng);
   const p = {
@@ -196,6 +228,25 @@ export function sampleParams(rng, over = {}, arMode = 'share', model = arMode ==
   p.rhoHist = p.aL * G_L_HIST + p.aX * G_X_HIST;   // 研究投入的历史增速，nat/年
   p.r = (p.gS0 * LN10) / p.rhoHist;                 // 研究回报，由历史校准得出，不是自由参数
   p.explosive = p.r * p.aL;                         // 大于 1：研究自动化后只靠软件就能自我加速
+  // v1.6：范式轴（'priorPar' 子流；在表抽样和派生量之后，顺序 R、T_init、到达循环）。over 里已给的键不覆盖（抽样照常发生）
+  if (par !== null) {
+    const R = logn2(par, ...PARADIGM_R);
+    const Tinit = logn2(par, ...PARADIGM_TINIT);
+    const sched = [];
+    let t = 0;
+    for (;;) {
+      const u = par();
+      t += -Math.log(Math.max(u, 1e-12)) / PARADIGM_LAMBDA;
+      if (t >= PAR_SPAN) break;
+      const A = logn2(par, ...PARADIGM_A);
+      const T = logn2(par, ...PARADIGM_T);
+      sched.push(t, A, T);
+    }
+    if (over.parC === undefined) p.parC = PARADIGM_C;
+    if (over.parInitA === undefined) p.parInitA = R * Tinit;
+    if (over.parInitT === undefined) p.parInitT = Tinit;
+    if (over.parSched === undefined) p.parSched = sched;
+  }
   return p;
 }
 
@@ -207,7 +258,9 @@ export const MEDIAN = {
 };
 // 旧式开关 'v1.4'（及 'horizon'）的参考世界线：v1.4 的中位（v 0.95、θ = 1）
 export const MEDIAN_V14 = { ...MEDIAN, v: 0.95, depTheta: 1 };
-export const medianFor = (model) => (model === 'v1.4' ? MEDIAN_V14 : MEDIAN);
+// v1.6 的参考世界线：范式轴取约定（没有泊松到达，起点追赶取中位 R·T_init = 0.7 OOM、T_init = 1.0 年）
+export const MEDIAN_V16 = { ...MEDIAN, parC: PARADIGM_C, parInitA: PARADIGM_R[0] * PARADIGM_TINIT[0], parInitT: PARADIGM_TINIT[0], parSched: [] };
+export const medianFor = (model) => (model === 'v1.4' ? MEDIAN_V14 : model === 'v1.6' ? MEDIAN_V16 : MEDIAN);
 
 // v1.3：|ρ_R| 小于它时按柯布-道格拉斯算（v1.2 的原式，逐位不变）。两式之差约 ρ_R·方差/2，CES 式的舍入误差约 1e-16/ρ_R，
 // 两者在 1e-9 附近相当（都约 1e-7）。与 src/data/priors.ts 的 RESEARCH_CES_RHO_EPS 相同。
@@ -260,7 +313,22 @@ export function run(p, opts = {}) {
 
   while (t < T_END) {
     const lnS = SmaxLn * (1 - Math.exp(-(p.r * lnQ) / SmaxLn));
-    const G = (lnC + lnS) / LN10;
+    let G = (lnC + lnS) / LN10;
+    // v1.6 范式轴：G ← c·(G_CS + Π)。参数缺省时不走（v1.5.1 逐位不变）。原型只有 2027 起点，恒含起点追赶；偏移相对 T0。
+    if (p.parC !== undefined) {
+      let pi = 0;
+      const age = t - T0;
+      if (p.parInitT > 0 && age > 0) pi += p.parInitA * Math.min(1, age / p.parInitT);
+      const sched = p.parSched;
+      if (sched !== undefined) {
+        for (let i = 0; i < sched.length; i += 3) {
+          const x = age - sched[i];
+          if (x <= 0) break;  // 偏移升序
+          pi += sched[i + 1] * Math.min(1, x / sched[i + 2]);
+        }
+      }
+      G = p.parC * (G + pi);
+    }
 
     // ---- 研究自动化与研究投入
     const aR = sig(logitA0 + (logitA1 - logitA0) * (G / p.G_AR));
@@ -430,10 +498,10 @@ if (process.argv[1] && process.argv[1].endsWith('world_v1.mjs')) {
   const arMode = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
   const legacy = arMode === 'horizon';
   // v1.5 对照：--model v1.4 时用 v1.4 的先验（v 0.95，0.58–1.47；θ = 1），条件推演与敏感度清单也换回 v1.4 的（输出与 v1.4 逐位相同）。
-  // --ar-threshold horizon 时先验自动取 v1.4 那套。
+  // --ar-threshold horizon 时先验自动取 v1.4 那套。v1.6 对照：--model v1.5 不开范式轴（输出与 v1.5.1 逐位相同），清单同 v1.6。
   const modelFlag = flag('--model');
   if (modelFlag !== null && !PRIOR_MODELS.includes(modelFlag)) throw new Error('--model 只认 ' + PRIOR_MODELS.join(' / '));
-  const model = legacy ? 'v1.4' : (modelFlag ?? 'v1.5');
+  const model = legacy ? 'v1.4' : (modelFlag ?? 'v1.6');
   const v14 = !legacy && model === 'v1.4';
 
   if (flag('--trace')) {

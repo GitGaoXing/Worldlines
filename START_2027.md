@@ -53,6 +53,7 @@
 | 量 | 2027 年初取值 | 来源 |
 | --- | --- | --- |
 | 前沿模型的时间跨度 | METR 实测到的最高值约 40 小时（50% 成功率口径，量到 2026 年 9 月发布的模型）；11 月发布的三款前沿模型还没有读数，2027 年初的前沿取估计值 60 小时（推算见“世界模型”页的“前沿实验室的读数”）；最近的翻倍时间是 110 天（区间 63–150 天） | [METR，2026-11-20](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)、[Epoch ECI](https://epoch.ai/eci) |
+| 起点进行中的范式追赶（v1.6 的 R、T\_init） | 2026 年底的翻倍时间 105–116 天，合视界增速约每年 1.0 个量级；模型无跃迁、无追赶时起点只有约 0.62（c·κ·1.17）。差额折成剩余速率 R 中位 0.7 个量级/年（90% 区间 0.25–1.6，两段对数正态，宽度来自读数区间与归因不确定）；剩余时长 T\_init 中位 1.0 年（0.4–2.5，D 级）：三家 2026 年还在给 RL 后训练加码，Epoch 测算这类扩张“撑不过一年多”（原文已核）。R 按起点数据对待，随起点冻结一起审；推导和证据在 `sync/drafts/pre-ar-acceleration.md` 第 2、3 节 | [METR，2026-11-20](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)；三家一手披露见草案 |
 | 全球 AI 数据中心 IT 功率 | 约 35 GW。Epoch 跟踪的 101 个站点合计 16.3 GW，按它给出的 46% 覆盖率推算；覆盖率的 90% 区间是 30–79%，对应 21–54 GW | [Epoch](https://epoch.ai/data/data-centers) |
 | AI 芯片存量 | 累计售出约 3,200 万 H100 当量（2026 年 Q2），每年增长 2.6 倍 | [Epoch](https://epoch.ai/data-insights/agentic-inference-capacity-growth) |
 | AI 资本开支 | 四大云厂商 2026 年合计约 7,200–7,400 亿美元，加上 SpaceX 约 8,000–8,300 亿，相当于世界产出的 0.65% | [The Deep Feed](https://www.thedeepfeed.ai/posts/2026-10-29-hyperscaler-capex-hits-supply/) |

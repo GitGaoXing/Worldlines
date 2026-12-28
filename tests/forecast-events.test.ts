@@ -19,7 +19,9 @@ import { weightedQuantiles } from '../src/forecast/stats';
 import { earlyArOverride } from './helpers/earlyAr';
 
 const N = 300, SEED = 20270101, T_END_TEST = 2100;
-const ens = runEnsemble(N, SEED, { tEnd: T_END_TEST });
+// v1.6：用不开范式轴的世界线（model 'v1.5'）。这里测的是事件似然本身；开范式轴后到 2100 年几乎每条线都到 AR，
+// “没有 AR 的世界线只剩 ε 倍”那一项就没有样本了。
+const ens = runEnsemble(N, SEED, { tEnd: T_END_TEST, model: 'v1.5' });
 const EPS = EVENT_EPS;
 
 const ev = (kind: RealEventKind, date: string): RealEvent => ({ kind, date, label: `测试：${kind}`, source: '测试', note: '测试' });

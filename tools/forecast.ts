@@ -3,9 +3,10 @@
 //   --no-energy-cap：所有世界线关掉工业复制的能源封顶（v1.3.1 的对照，同原型命令行），输出与 v1.3 相同（研究提速两行除外）。
 //   --ar-threshold horizon：AR 门槛用 v1.3.1 的旧式 log10(H_AR/H0)/κ（v1.4 的对照，同原型命令行），输出与 v1.3.1 逐位相同。
 //   --model v1.4：v1.4 的先验（v 0.95，0.58–1.47；θ = 1）与条件推演、敏感度清单（v1.5 的对照，同原型命令行），输出与 v1.4 逐位相同。
+//   --model v1.5：不开 v1.6 的范式轴（v1.6 的对照，同原型命令行），输出与 v1.5.1 逐位相同。默认 v1.6。
 
 import { writeFileSync } from 'node:fs';
-import { medianFor, PRIOR_MODELS, priorsFor, sampleParams, type ArThresholdMode, type PriorModel } from '../src/data/priors';
+import { medianFor, paradigmFor, PRIOR_MODELS, priorsFor, sampleParams, type ArThresholdMode, type PriorModel } from '../src/data/priors';
 import { createRng } from '../src/sim/rng';
 import { runWorldLine } from '../src/sim/world';
 import { BY_YEAR_MILESTONES, BY_YEAR_YEARS, FORECAST_MILESTONES, runForecast, toPrototypeJson, type Tri } from '../src/forecast/montecarlo';
@@ -18,10 +19,12 @@ const noEnergyCap = args.includes('--no-energy-cap');
 const arThreshold: ArThresholdMode = flag('--ar-threshold') === 'horizon' ? 'horizon' : 'share';
 const modelFlag = flag('--model');
 if (modelFlag !== null && !PRIOR_MODELS.includes(modelFlag as PriorModel)) throw new Error(`--model 只认 ${PRIOR_MODELS.join(' / ')}`);
-const model: PriorModel = arThreshold === 'horizon' ? 'v1.4' : ((modelFlag as PriorModel | null) ?? 'v1.5');
+const model: PriorModel = arThreshold === 'horizon' ? 'v1.4' : ((modelFlag as PriorModel | null) ?? 'v1.6');
 
 if (flag('--trace')) {
-  const { ms, rec } = runWorldLine(sampleParams(createRng(1), medianFor(model), priorsFor(model), undefined, undefined, arThreshold), { record: true, noEnergyCap });
+  // v1.6：参考线的范式轴取 medianFor 的约定（没有泊松到达，起点追赶取中位）；抽样路径同 runForecast（over 里给了的键不覆盖）
+  const par = paradigmFor(model) ? 'derive' : undefined;
+  const { ms, rec } = runWorldLine(sampleParams(createRng(1), medianFor(model), priorsFor(model), undefined, undefined, arThreshold, undefined, par), { record: true, noEnergyCap });
   console.log('参考世界线（全部先验取中位数）');
   console.table(rec!.filter((r) => r.t <= 2045));
   console.log(Object.fromEntries(Object.entries(ms).filter(([k]) => /^[A-Z]+\d*[A-Z]*$/.test(k) && !/^[GSPA]20/.test(k)).map(([k, v]) => [k, +(v as number).toFixed(1)])));

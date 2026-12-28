@@ -43,6 +43,8 @@ const LN_GOV_SLOW = Math.log(GOV_SLOW);
  * - can0、done0：六类工作起点 AI 能做的份额、已在用的份额（顺序同 CATS）。
  * - lhGrowth0：起点人类研究人力增速，nat/年；之后按 LH_GROWTH_HALFLIFE 减半（2027 起点 = LH_GROWTH0）。
  * - psi0：起点 AI 装机重置价值占世界年产出的比例 ψ0 = P0·c_W / Y0（2027 起点 = PSI0 ≈ 0.0104）。基线算力需求增速的饱和从它算起。
+ * - paradigmInit（v1.6）：起点有没有进行中的范式追赶（世界线参数 parInitA、parInitT）。2027.0 有（2024 范式的尾声或 2025 年底的新一轮），
+ *   2019.0 没有（预训练扩展就是基线）。世界线参数不带范式轴（parC 缺省）时不起作用。
  */
 export interface WorldStartSpec {
   label: string;
@@ -52,6 +54,7 @@ export interface WorldStartSpec {
   done0: readonly number[];
   lhGrowth0: number;
   psi0: number;
+  paradigmInit: boolean;
 }
 
 /** 预先算好派生量的起点（热循环里只读字段）。用 makeWorldStart 构造。 */
@@ -83,6 +86,7 @@ export const DEFAULT_WORLD_START: WorldStart = makeWorldStart({
   done0: CATS.map((c) => c.done0),
   lhGrowth0: LH_GROWTH0,
   psi0: PSI0,
+  paradigmInit: true,
 });
 
 // ============================================================================
@@ -345,6 +349,23 @@ export function deriveWorld(s: WorldState, p: WorldParams, exo: WorldExo | undef
   const extra = exo === undefined ? 0 : (exo.extraComputeRel ?? 0);
   if (extra > 0) G = (Math.log(Math.exp(lnC) + extra) + lnS) / LN10;
   else G = (lnC + lnS) / LN10;
+  // 【v1.6 范式轴】G ← c·(G_CS + Π)：范式跃迁按调度线性兑现；c 是 κ 的标定口径修正（草案 sync/drafts/pre-ar-acceleration.md）。
+  // 参数缺省时不走这条路径，逐位保持 v1.5.1（旧存档、游戏、信号面板都不带这些参数）。AR 之后到达照旧（日历 λ，用户定）。
+  const parC = p.parC;
+  if (parC !== undefined) {
+    let pi = 0;
+    const age = t - st.t0;
+    if (st.paradigmInit && p.parInitT! > 0 && age > 0) pi += p.parInitA! * Math.min(1, age / p.parInitT!);
+    const sched = p.parSched;
+    if (sched !== undefined) {
+      for (let i = 0; i < sched.length; i += 3) {
+        const x = age - sched[i];
+        if (x <= 0) break;  // 偏移升序
+        pi += sched[i + 1] * Math.min(1, x / sched[i + 2]);
+      }
+    }
+    G = parC * (G + pi);
+  }
   // 【扩展】玩家反超前沿。
   const frontierG = exo === undefined ? null : (exo.frontierG ?? null);
   if (frontierG !== null && frontierG > G) G = frontierG;
