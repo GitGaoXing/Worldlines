@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "modelVersion": "v1.6",
   "modelFingerprint": "v1.6-6c1b75e4",
-  "syncedThrough": "2026-12-28",
+  "syncedThrough": "2026-12-29",
   "n": 5000,
   "seed": 20270101,
   "tEnd": 2200,
@@ -47,7 +47,7 @@
     "essFraction": 1
   },
   "eventLikelihood": {
-    "asOf": "2026-12-28",
+    "asOf": "2026-12-29",
     "events": []
   }
 }
