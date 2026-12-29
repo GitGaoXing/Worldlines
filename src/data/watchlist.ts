@@ -1,4 +1,4 @@
-// watchlist.ts — 每周现实同步的“哪里更新了”清单（给 src/forecast/watch.ts 和 tools/sync-watch.ts 用）。
+// watchlist.ts — 每日现实同步的“哪里更新了”清单（给 src/forecast/watch.ts 和 tools/sync-watch.ts 用）。
 // 数据来自 Singularity Index（https://singularity-index.org/）免密钥的开放接口。它是汇总站，只当线索：
 // 读数要去 primary 指的原始来源核实，之后才能按 SYNC.md 录入；工具绝不写 READINGS。
 

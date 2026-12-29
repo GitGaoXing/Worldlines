@@ -233,7 +233,7 @@ describe('ECI 的换算锚', () => {
   });
 });
 
-describe('与每周同步共用的似然和分位（逐位相同）', () => {
+describe('与现实同步共用的似然和分位（逐位相同）', () => {
   // 2027 年以后的读数在真的 Ensemble 上：drillPit / logLikelihoodsFromPlan 与 sync.ts / calibrate.ts 的原函数比
   const ens = runEnsemble(80, 20270101, { tEnd: 2031 });
   const gridEnd = ens.grid.t[ens.grid.t.length - 1];

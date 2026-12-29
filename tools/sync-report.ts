@@ -1,4 +1,4 @@
-// sync-report.ts — 每周现实同步的报告（PLAN.md「现实同步」，「上线前的验收」第 2 项）。
+// sync-report.ts — 每日现实同步的报告（PLAN.md「现实同步」，「上线前的验收」第 2 项）。
 // 给定 READINGS、REAL_EVENTS（src/data/observations.ts）和上次的状态文件，输出加权前后的里程碑、有效样本量、每条读数的预测分位、
 // 用了哪些事件，并把新读数和事件带来的移动和模型修订带来的移动分开。计算全在 src/forecast/sync.ts（纯函数），这里只读写文件、排版。
 // 事件似然总是打开：截止日是 REALITY_SYNCED_THROUGH（早于推演起点时“截至该日未发生”不进似然，见 src/forecast/events.ts）。
@@ -7,7 +7,7 @@
 // 用法：npm run sync:report -- [--n 条数] [--seed 种子] [--state 文件] [--write-state] [--out 文件]
 //   --state：状态文件，默认 sync/state.json。--write-state：把本次结果写回状态文件（下次的“上次”）；有硬错误时不写。
 //   --out：报告写到文件（默认打印到标准输出）。用时等提示打印到标准错误。
-// 退出码：0 正常（只有警报也是 0）；1 硬错误（自检没过、本周后验退化、读数校验没过、状态文件读不了、参数不对）。
+// 退出码：0 正常（只有警报也是 0）；1 硬错误（自检没过、本次后验退化、读数校验没过、状态文件读不了、参数不对）。
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -155,23 +155,23 @@ export function render(r: SyncResult): string {
 
   // ---- 里程碑
   L.push('## 里程碑', '');
-  L.push(...table(['里程碑', '先验', '上次', '本周模型、上次读数和事件', '本周'], SYNC_MILESTONES.map((k) => [
+  L.push(...table(['里程碑', '先验', '上次', '本次模型、上次读数和事件', '本次'], SYNC_MILESTONES.map((k) => [
     name(k), msCell(r.prior.milestones[k]), msCell(r.last?.[k]), msCell(r.old?.milestones[k]), msCell(r.now.milestones[k]),
   ])));
-  L.push('', '格子里是中位（p10–p90）。“上次”是上次存档的本周后验（旧模型、旧读数和事件）；“本周模型、上次读数和事件”是用上次的读数、'
-    + '上次的事件和截止日在本周的模型上重算的。', '');
+  L.push('', '格子里是中位（p10–p90）。“上次”是上次存档的后验（旧模型、旧读数和事件）；“本次模型、上次读数和事件”是用上次的读数、'
+    + '上次的事件和截止日在本次的模型上重算的。', '');
 
   // ---- 移动拆分
   L.push('## 移动拆分', '');
-  if (!r.shifts) L.push(p ? '无（上次的读数在本周的模型上算不了，见警报）' : '无（没有上次的状态文件，这是第一次）');
+  if (!r.shifts) L.push(p ? '无（上次的读数在本次的模型上算不了，见警报）' : '无（没有上次的状态文件，这是第一次）');
   else {
     const why = '不可比';
     L.push(...table(['里程碑', '读数和事件带来', '修订带来', '合计'], SYNC_MILESTONES.map((k) => {
       const s = r.shifts![k];
       return [name(k), shiftCell(s.readings, why), shiftCell(s.revision, why), shiftCell(s.total, why)];
     })));
-    L.push('', '中位的移动，括号里是 p10 / p90 的移动；正数是推迟。读数和事件带来 = 本周 − 本周模型、上次读数和事件（含新读数、新事件，'
-      + '以及截止日往后挪带来的“又一段时间没发生”）；修订带来 = 本周模型、上次读数和事件 − 上次；合计是两者之和。');
+    L.push('', '中位的移动，括号里是 p10 / p90 的移动；正数是推迟。读数和事件带来 = 本次 − 本次模型、上次读数和事件（含新读数、新事件，'
+      + '以及截止日往后挪带来的“又一段时间没发生”）；修订带来 = 本次模型、上次读数和事件 − 上次；合计是两者之和。');
     if (r.comparison === 'incomparable') L.push('', '修订带来的移动不可比（条数、种子或终点与上次不同）。');
     if (r.sameModel === false && p) L.push('', `模型版本 ${p.modelVersion} → ${r.modelVersion}：修订带来的移动就是这次修订的影响。`);
     if (r.selfCheck.ran && r.selfCheck.mismatches.length === 0) L.push('', `自检通过：模型版本没变，用上次的读数和事件重算的里程碑与上次存的一致（容差 ${SELF_CHECK_TOL_YEARS.toExponential(0)} 年）。`);
@@ -183,8 +183,8 @@ export function render(r: SyncResult): string {
   const essRow = (label: string, ess: number, frac: number): string[] => [label, formatCount(Math.round(ess)), formatPct(frac, { decimals: 1 })];
   const essRows: string[][] = [essRow('先验（等权）', r.prior.ess, r.prior.essFraction)];
   if (p) essRows.push(essRow('上次（存档）', p.ess, p.essFraction));
-  if (r.old) essRows.push(essRow('本周模型、上次读数和事件', r.old.ess, r.old.essFraction));
-  essRows.push(essRow('本周', r.now.ess, r.now.essFraction));
+  if (r.old) essRows.push(essRow('本次模型、上次读数和事件', r.old.ess, r.old.essFraction));
+  essRows.push(essRow('本次', r.now.ess, r.now.essFraction));
   L.push(...table(['后验', '有效样本量', '占世界线'], essRows), '');
 
   // ---- 读数
@@ -223,11 +223,11 @@ export function render(r: SyncResult): string {
     + '内部读数（frontier: internal）不加滞后。', '');
   // 情形的文字只对 RELEASE_LAG 自己的节点：传进来的设定节点不同（数或个数对不上）就不写情形，免得配错
   const casesMatch = sp.betas.length === RELEASE_LAG.betas.length && sp.betas.every((b, k) => b === RELEASE_LAG.betas[k]);
-  L.push(...table(['β', '情形', '先验', '本周后验'], sp.betas.map((b, k) => [
+  L.push(...table(['β', '情形', '先验', '本次后验'], sp.betas.map((b, k) => [
     formatNumber(b), casesMatch ? (RELEASE_LAG.cases[k] ?? '') : '', formatPct(sp.weights[k]), formatPct(lg.now[k]),
   ])));
-  L.push('', lg.informative ? '后验是本周全部读数推断的发布滞后（对世界线加权求和）。只看公开读数，分不清“内部真的放慢”和“扣着不发”，两者怎么分主要由 β 的先验定；能分开它们的是内部读数。'
-    : '本周没有随 β 变的读数，后验就是先验。');
+  L.push('', lg.informative ? '后验是本次全部读数推断的发布滞后（对世界线加权求和）。只看公开读数，分不清“内部真的放慢”和“扣着不发”，两者怎么分主要由 β 的先验定；能分开它们的是内部读数。'
+    : '本次没有随 β 变的读数，后验就是先验。');
   L.push('');
 
   // ---- 未进似然的读数
@@ -243,7 +243,7 @@ export function render(r: SyncResult): string {
   return L.join('\n');
 }
 
-/** 「事件」一节：本周用的现实事件、截止日和进了似然的各项；没进似然的事件及原因。 */
+/** 「事件」一节：本次用的现实事件、截止日和进了似然的各项；没进似然的事件及原因。 */
 function renderEvents(r: SyncResult): string[] {
   const L: string[] = [];
   const ev = r.events.now;
@@ -277,8 +277,8 @@ function renderEvents(r: SyncResult): string[] {
   const old: EventLikelihood | null = r.events.old;
   if (r.previous) {
     L.push('', r.previous.events
-      ? `“本周模型、上次读数和事件”用的是上次存的 ${r.previous.events.count} 件事件，截至 ${formatIsoDate(r.previous.events.asOf)}（进似然 ${old ? old.terms.length : 0} 项）。`
-      : '上次的状态文件没有事件似然（那时还没接上）：“本周模型、上次读数和事件”里没有事件项，与上次的算法相同。');
+      ? `“本次模型、上次读数和事件”用的是上次存的 ${r.previous.events.count} 件事件，截至 ${formatIsoDate(r.previous.events.asOf)}（进似然 ${old ? old.terms.length : 0} 项）。`
+      : '上次的状态文件没有事件似然（那时还没接上）：“本次模型、上次读数和事件”里没有事件项，与上次的算法相同。');
   }
   return L;
 }

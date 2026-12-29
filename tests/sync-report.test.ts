@@ -173,7 +173,7 @@ describe('报告的里程碑', () => {
 });
 
 describe('移动拆分', () => {
-  it('读数带来 + 修订带来 正好等于合计；读数带来 = 本周 − 上次读数，合计 = 本周 − 上次', () => {
+  it('读数带来 + 修订带来 正好等于合计；读数带来 = 本次 − 上次读数，合计 = 本次 − 上次', () => {
     const first = runSync(ens, [H1, E1], null, { ...CTX, modelVersion: 'v-old', syncedThrough: '2027-01-05' });
     expect(first.hardError).toBe(false);
     expect(first.shifts).toBeNull();

@@ -14,7 +14,7 @@
 - `npm test`：Vitest 全部测试。`npm run typecheck`：`tsc --noEmit`。
 - `npm run forecast -- [条数] [种子] [--json 文件]`：无头推演。
 - `npm run check:forecast`：与 `prototype/forecast_v1.json` 逐键比较。`npm run check:calibrate`：观测加权对照原型的路标分组表。
-- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run sync:drill`：回测演练（逐条读数的预测分位），`npm run sync:drill-diagnose`：演练没过的诊断（只诊断，不判定）。`npm run sync:report`：每周现实同步的报告（读数分位、读数与修订各自带来的移动），`--write-state` 更新 `sync/state.json`；流程见 `SYNC.md`。`npm run sync:watch`：扫外部公开指标哪里有更新（只当线索，不是读数）。`npm run simulate`：无头平衡模拟（自动玩家）。
+- `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run sync:drill`：回测演练（逐条读数的预测分位），`npm run sync:drill-diagnose`：演练没过的诊断（只诊断，不判定）。`npm run sync:report`：每日现实同步的报告（读数分位、读数与修订各自带来的移动），`--write-state` 更新 `sync/state.json`；流程见 `SYNC.md`。`npm run sync:watch`：扫外部公开指标哪里有更新（只当线索，不是读数）。`npm run simulate`：无头平衡模拟（自动玩家）。
 - `npm run dev`：开发服务器。`npm run build`：构建。
 
 ## 硬规则
@@ -50,14 +50,14 @@
   - 大学研究、经济学家的研究和全社会平均用量会低估前沿，不用于 AR，只用于部署和经济那一侧。
   - 每条读数记下来源、日期，以及是否打开过原文。训练截止日期之后的事实不能凭记忆写，要查到原文。
   - 相关的读数不重复计数，例如同一批模型的两个指标。
-- **每周现实同步。**
+- **每日现实同步。**（2026-12-28 用户从每周改成每天。）
   - 规格见 `PLAN.md` 的「现实同步」。同步不只是按读数重新加权：现实里出现模型表示不了的东西，就起草世界模型修订（方程、先验、观测模型）。
   - 防过拟合：
     - 修订要先有机制和证据。
     - 先验不因读数而动。
-    - 周报把读数带来的变化和修订带来的变化分开写。
+    - 日报把读数带来的变化和修订带来的变化分开写。
     - 修订要跑全套验收，再加一次独立审查。
-  - 以云端定时任务运行（每周一上午），在 `claude/` 分支上开 PR。验收全过、没有警报的同步 PR 由定时任务自己合并（2026-12-28 用户定）；模型修订另开 PR，用户合并才算通过。条件见 `SYNC.md` 第 7 节。
+  - 以云端定时任务运行（每天早上，洛杉矶时间），在 `claude/` 分支上开 PR。验收全过、没有警报的同步 PR 由定时任务自己合并（2026-12-28 用户定）；模型修订另开 PR，用户合并才算通过。条件见 `SYNC.md` 第 7 节。
   - 每次同步都更新 `src/data/observations.ts` 的 `REALITY_SYNCED_THROUGH`，也就是推演报告顶部显示的“现实同步到”日期。
 - **回复用中文，短而平实。** 聊天里只给几句能直接用的结论。来源、保留意见和旁支发现放进链接的文件里。研究报告也写短，除非用户要细节。
 - **建造工作由主会话指挥 subagent。**

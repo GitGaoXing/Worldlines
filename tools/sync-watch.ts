@@ -1,10 +1,10 @@
-// sync-watch.ts — 每周现实同步的“哪里更新了”：取 Singularity Index 的几条序列，和上次比，打印中文 Markdown。
+// sync-watch.ts — 每日现实同步的“哪里更新了”：取 Singularity Index 的几条序列，和上次比，打印中文 Markdown。
 // 只是线索：读数要去原始来源核实，这个工具不写 READINGS。比较在 src/forecast/watch.ts（纯函数），这里只联网、读写文件、排版。
 //
 // 用法：npm run sync:watch -- [--state 文件] [--write-state] [--out 文件] [--input 本地 JSON]
 //   --state：状态文件，默认 sync/watch.json。--write-state：把本次看到的最新点写回去。
 //   --out：报告写到文件（默认打印到标准输出）。--input：用本地的接口返回代替联网。
-// 退出码：0 正常（单条序列有问题也是 0）；1 参数不对、状态文件读不了；2 没取到数据（不写状态，本周手动查）。
+// 退出码：0 正常（单条序列有问题也是 0）；1 参数不对、状态文件读不了；2 没取到数据（不写状态，本次手动查）。
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Agent, get, type AgentOptions } from 'node:https';
@@ -141,7 +141,7 @@ export function render(r: WatchResult, items: readonly WatchItem[] = WATCHLIST):
 
 /** 整批没取到时的报告。 */
 export function renderFailure(why: string, problems: readonly Problem[] = []): string {
-  return ['# 哪里更新了', '', `**没取到，本周改为手动查**（清单和原始来源在 src/data/watchlist.ts）。原因：${why}`,
+  return ['# 哪里更新了', '', `**没取到，本次改为手动查**（清单和原始来源在 src/data/watchlist.ts）。原因：${why}`,
     ...problems.map((p) => `- ${p.id}：${p.text}。`), ''].join('\n');
 }
 

@@ -3,7 +3,7 @@
 //
 // 做什么：世界线从 2019 年初起跑（回测的起点 START_2019_WORLD 与默认的 2019 先验，同一个 stepWorldInPlace，不另写方程），
 //   按时间顺序喂入 2019–2026 年的真实读数。每条读数用 t 严格更早的读数加权，算它在模型预测分布里的分位（PIT），看分位是否大致均匀。
-//   检验的是每周现实同步这套做法本身：观测模型（两段式核）、误差链（AR(1) 加独立的一份，READING_ERROR_CORRELATION）和加权。
+//   检验的是现实同步这套做法本身：观测模型（两段式核）、误差链（AR(1) 加独立的一份，READING_ERROR_CORRELATION）和加权。
 //
 // 与同步共用的部分（逐位同一套代码）：
 //   - 似然：calibrate.ts 的 planObservations（传世界线的起点 2019.0）与 logLikelihoodsFromPlan（logLikelihoods 的核心），

@@ -133,7 +133,7 @@ export function ReportPage() {
       <header class="report__header">
         <div class="report__eyebrow-row">
           <p class="eyebrow">{tr('推演报告', 'Forecast report')}</p>
-          <span class="report__synced" title={tr('每周对照现实一次：这天之前公开的现实读数已经查过', 'Checked against reality once a week: readings published up to this date have been reviewed')}>
+          <span class="report__synced" title={tr('每天对照现实一次：这天之前公开的现实读数已经查过', 'Checked against reality once a day: readings published up to this date have been reviewed')}>
             <Chip tone="accent"><span class="num">{tr('现实同步到 ', 'Synced with reality through ')}{formatIsoDate(REALITY_SYNCED_THROUGH)}</span></Chip>
           </span>
         </div>

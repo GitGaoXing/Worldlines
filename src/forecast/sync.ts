@@ -1,15 +1,15 @@
-// sync.ts — 每周现实同步的计算（npm run sync:report 的核心；规格见 PLAN.md「现实同步」）。
+// sync.ts — 每日现实同步的计算（npm run sync:report 的核心；规格见 PLAN.md「现实同步」）。
 // 纯函数：不读写文件，没有 DOM、Date.now()、Math.random()；同一输入逐位相同的输出。读写状态文件、报告的文字排版在 tools/sync-report.ts。
 //
 // 四个后验。前三个在当前模型的同一组世界线上重算：
 //   先验：等权；上次读数和事件（old）：calibrate(上次存的读数, 上次存的事件与截止日的事件似然)；
-//   本周（now）：calibrate(READINGS, REAL_EVENTS 截至 REALITY_SYNCED_THROUGH 的事件似然)。
-//   第四个“上次”（last）重算不了：上次状态文件里存的本周后验汇总，即旧模型 + 旧读数 + 旧事件。
+//   本次（now）：calibrate(READINGS, REAL_EVENTS 截至 REALITY_SYNCED_THROUGH 的事件似然)。
+//   第四个“上次”（last）重算不了：上次状态文件里存的当次后验汇总，即旧模型 + 旧读数 + 旧事件。
 // 事件似然（2026-12，forecast/events.ts）当 calibrate 的 base 传进去。ctx.events 给出时打开，截止日是 ctx.syncedThrough；不给（测试、
 //   schema 1 的旧状态文件）就没有事件项，与接上事件之前逐位相同。截止日早于推演起点时也没有任何一项（见 events.ts）。
 // 移动拆分（PLAN.md「修订的规矩」）：读数和事件带来 = now − old，修订带来 = old − last，合计 = 两者之和（按定义就是 now − last；
 //   直接取和，保证表里两项加起来正好等于合计）。条数、种子或终点与上次不同时，old − last 里混着抽样差别，不算修订带来的移动。
-//   “读数和事件带来”里也含截止日往后挪带来的移动（又一周没发生，也是信息）。
+//   “读数和事件带来”里也含截止日往后挪带来的移动（又一段时间没发生，也是信息）。
 //
 // 自检：上次与本次的 MODEL_VERSION、条数、种子、终点都相同时，old 必须复现 last（同一份代码、同一组读数，结果逐位相同，
 //   差别只来自状态文件里的舍入）。年份存 6 位小数（舍入误差 ≤ 5e-7 年），容差 1e-6 年；份额存 4 位小数，容差 1e-4。
@@ -400,15 +400,15 @@ export interface SyncState {
    * 2026-12-14 加，之前的文件没有这一项（读作“不知道”）。
    */
   runtime?: string;
-  /** 本次的读数，原样、原顺序（下次的“上次读数”后验要逐位重算出本次的“本周”）。 */
+  /** 本次的读数，原样、原顺序（下次的“上次读数”后验要逐位重算出本次的后验）。 */
   readings: Observation[];
   /** 按 t 排序。 */
   recordedPits: RecordedPit[];
-  /** 本周后验的里程碑汇总（下次的“上次”）。 */
+  /** 本次后验的里程碑汇总（下次的“上次”）。 */
   milestones: Partial<Record<MilestoneKey, StoredMilestone>>;
   ess: { ess: number; essFraction: number };
   /**
-   * 本次事件似然用的现实事件（原样、原顺序）与截止日（下次的“上次读数和事件”后验要逐位重算出本次的“本周”）。
+   * 本次事件似然用的现实事件（原样、原顺序）与截止日（下次的“上次读数和事件”后验要逐位重算出本次的后验）。
    * 没打开事件似然时没有这一项（schema 1 的旧文件也没有），读作“没有事件项”。
    */
   eventLikelihood?: StoredEvents;
@@ -626,18 +626,18 @@ export interface PreviousInfo {
 /** 发布滞后（v1.5.1）：β 的节点、先验与读数推断的后验。 */
 export interface SyncReleaseLag {
   spec: ReleaseLagSpec;
-  /** 本周读数的 β 后验；没有随 β 变的读数时等于先验。 */
+  /** 本次读数的 β 后验；没有随 β 变的读数时等于先验。 */
   now: number[];
-  /** 本周读数里随 β 变的读数有没有（没有时后验就是先验）。 */
+  /** 本次读数里随 β 变的读数有没有（没有时后验就是先验）。 */
   informative: boolean;
 }
 
 export interface SyncEvents {
-  /** 本周用的（ctx.events 没给时为 null）。 */
+  /** 本次用的（ctx.events 没给时为 null）。 */
   now: EventLikelihood | null;
   /** 上次读数和事件后验用的（上次没打开或没有上次时为 null）。 */
   old: EventLikelihood | null;
-  /** 本周的现实事件里校验没过的（硬错误，不进任何计算）。 */
+  /** 本次的现实事件里校验没过的（硬错误，不进任何计算）。 */
   invalid: { kind: string; date: string; reason: string }[];
 }
 
@@ -653,7 +653,7 @@ export interface SyncResult {
   /** 当前模型 + 上次的读数；第一次或算不了时为 null。 */
   old: PosteriorView | null;
   now: PosteriorView;
-  /** 上次存的本周后验（null 换成 NaN）。 */
+  /** 上次存的当次后验（null 换成 NaN）。 */
   last: MilestoneTable | null;
   /** 移动拆分；第一次或 old 算不了时为 null。 */
   shifts: Record<SyncMilestone, MilestoneShift> | null;
@@ -667,7 +667,7 @@ export interface SyncResult {
   releaseLag: SyncReleaseLag;
   triggers: ReviewTrigger[];
   alerts: SyncAlert[];
-  /** 有硬错误（自检没过、本周后验退化、读数校验没过）：命令行非零退出，也不写状态文件。 */
+  /** 有硬错误（自检没过、本次后验退化、读数校验没过）：命令行非零退出，也不写状态文件。 */
   hardError: boolean;
   /** 写回状态文件的内容（下次的“上次”）。 */
   nextState: SyncState;
@@ -717,7 +717,7 @@ function conditioner(
 }
 
 /**
- * 一次同步：当前模型的世界线 e、本周的读数（READINGS，原顺序）、上次的状态（没有为 null）。
+ * 一次同步：当前模型的世界线 e、本次的读数（READINGS，原顺序）、上次的状态（没有为 null）。
  * 报告要的全部数字、警报和下次的状态都在返回值里；不读写文件。
  */
 export function runSync(e: Ensemble, readings: readonly Observation[], previous: SyncState | null, ctx: SyncContext): SyncResult {
@@ -727,7 +727,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
   const soft = (kind: SyncAlertKind, text: string): void => { alerts.push({ kind, hard: false, text }); };
   const notInLikelihood: { id: string; reason: string }[] = [];
 
-  // ---- 校验本周的读数：没过的不进任何计算
+  // ---- 校验本次的读数：没过的不进任何计算
   const seen = new Set<string>();
   const valid: Observation[] = [];
   for (const o of readings) {
@@ -742,7 +742,7 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
     valid.push(o);
   }
 
-  // ---- 校验本周的现实事件（事件似然打开时）：没过的不进任何计算，硬错误（同读数）
+  // ---- 校验本次的现实事件（事件似然打开时）：没过的不进任何计算，硬错误（同读数）
   const evOn = ctx.events !== undefined;
   const validEvents: RealEvent[] = [];
   const invalidEvents: SyncEvents['invalid'] = [];
@@ -763,16 +763,16 @@ export function runSync(e: Ensemble, readings: readonly Observation[], previous:
   const nowEv = evOn ? eventLikelihood(e, validEvents, ctx.syncedThrough) : null;
   for (const sk of nowEv?.skipped ?? []) soft('eventSkipped', `现实事件 ${sk.kind}（${sk.date}）没进似然：${sk.reason}`);
 
-  // ---- 先验与本周
+  // ---- 先验与本次
   const prior: PosteriorView = { milestones: milestoneTable(e, null), ess: e.n, essFraction: 1, lowEss: false, degenerate: false };
   const nowCal = calibrate(e, valid, nowEv?.lik ?? null, lag);
   const now = viewOf(e, nowCal);
-  if (now.degenerate) hard('degenerate', '本周的读数让所有世界线的权重都是 0：读数与模型完全不相容');
+  if (now.degenerate) hard('degenerate', '本次的读数让所有世界线的权重都是 0：读数与模型完全不相容');
   else if (now.essFraction < ESS_MCMC_FRACTION) {
-    soft('essMcmc', `本周后验的有效样本量 ${now.ess.toFixed(0)} 条，只占 ${pct(now.essFraction)}（低于 ${pct(ESS_MCMC_FRACTION)}）：`
+    soft('essMcmc', `本次后验的有效样本量 ${now.ess.toFixed(0)} 条，只占 ${pct(now.essFraction)}（低于 ${pct(ESS_MCMC_FRACTION)}）：`
       + '按 PLAN.md「读数的规矩」，推演模式要改用信号面板那套回火加 MCMC（先试离线算 5 万条）');
   } else if (now.lowEss) {
-    soft('essLow', `本周后验的有效样本量只有 ${now.ess.toFixed(0)} 条（${pct(now.essFraction)}）：结果由少数几条世界线决定`);
+    soft('essLow', `本次后验的有效样本量只有 ${now.ess.toFixed(0)} 条（${pct(now.essFraction)}）：结果由少数几条世界线决定`);
   }
   for (const s of nowCal.skipped) notInLikelihood.push(s);
 
