@@ -1,0 +1,68 @@
+# Checks every pull request, so that nobody has to ask whether the tests were run. The jobs do not depend on each other and run side by side.
+name: Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two slowest files run out of time when others run beside them, so each gets a machine of its own.
+        run:
+          - tests/m4-signals.test.ts
+          - tests/game-core.test.ts
+          - --shard=1/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts
+          - --shard=2/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run ${{ matrix.run }}
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build              # type check and build
+      - run: npm run check:forecast
+
+  # Commit messages, leaks and, for a reality sync, the conditions of SYNC.md section 7. Also says who decides about the merge.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}   # not the trial merge: whether main is contained is one of the conditions
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run --silent check:pr -- $SYNC | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash                     # with pipefail
+        env:
+          SYNC: ${{ startsWith(github.event.pull_request.title, '现实同步') && '--sync' || '' }}
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}      # optional; words that must not appear in a public repository

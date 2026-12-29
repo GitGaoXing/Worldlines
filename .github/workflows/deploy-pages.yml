@@ -19,6 +19,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      sum: ${{ steps.page.outputs.sum }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,6 +29,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - id: page
+        run: echo "sum=$(sha256sum dist/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
@@ -34,9 +38,34 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # "Deployed" does not mean that visitors get the new version: fetch the page and compare it with the one just built.
+  verify:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: The live page is the one just built, and its files load
+        env:
+          URL: ${{ needs.deploy.outputs.page_url }}
+          SUM: ${{ needs.build.outputs.sum }}
+        run: |
+          for i in $(seq 20); do
+            curl -fsSL "$URL?check=$GITHUB_RUN_ID-$i" -o page.html || true
+            if [ "$(sha256sum page.html 2>/dev/null | cut -d' ' -f1)" = "$SUM" ]; then
+              files=$(grep -oE '(src|href)="\./[^"]+"' page.html | sed -E 's/^[a-z]+="\.\/(.*)"$/\1/')
+              [ -n "$files" ] || { echo "The page names no files."; exit 1; }
+              for f in $files; do curl -fsSL -o /dev/null "$URL$f" || { echo "$f does not load."; exit 1; }; done
+              echo "Live: $GITHUB_SHA"; exit 0
+            fi
+            sleep 15
+          done
+          echo "After 5 minutes the site still shows another version."; exit 1
