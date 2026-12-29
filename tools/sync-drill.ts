@@ -1,4 +1,4 @@
-// sync-drill.ts — 回测演练（PLAN.md「现实同步」→「上线前的验收」→ 回测演练）：检验每周现实同步这套做法本身是否校准。
+// sync-drill.ts — 回测演练（PLAN.md「现实同步」→「上线前的验收」→ 回测演练）：检验现实同步这套做法本身是否校准。
 // 世界线从 2019 年初起跑，按时间顺序喂入 2019–2026 年的真实读数（METR 时间跨度、Epoch 能力指数两条前沿纪录序列，分开算），
 // 每条读数用更早的读数加权，算它的预测分位；判定分位是否大致均匀。计算全在 src/forecast/drill.ts（纯函数），数据在 src/data/drill2019.ts，
 // 这里只排版。默认 5,000 条世界线、种子 20190101（DRILL_RUNS、DRILL_SEED；判定只对默认设定有效）。
@@ -79,7 +79,7 @@ function renderSeries(r: DrillSeriesResult<DrillReading>): string[] {
   const L: string[] = [];
   const s = r.spec, fmt = fmtOf(s.quantity), corr = READING_ERROR_CORRELATION[s.quantity];
   L.push(`## ${s.label}`, '');
-  L.push(`口径版本 ${s.version}；误差链 τ = ${corr ? corr.tauYears : '—'} 年、独立的一份 f = ${corr ? corr.f : '—'}（observations.ts 的 READING_ERROR_CORRELATION，与每周同步相同）。`, '');
+  L.push(`口径版本 ${s.version}；误差链 τ = ${corr ? corr.tauYears : '—'} 年、独立的一份 f = ${corr ? corr.f : '—'}（observations.ts 的 READING_ERROR_CORRELATION，与现实同步相同）。`, '');
   for (const a of r.prepared.anchors) {
     L.push(`- 锚（不算读数）：${a.model}，${a.releaseDate}，${fmt(a.value)}。${a.note ?? ''}`);
   }
@@ -105,7 +105,7 @@ function renderSeries(r: DrillSeriesResult<DrillReading>): string[] {
     ];
   })));
   L.push('');
-  L.push('PIT 是读数在模型预测分布里的分位，只用日期更早的读数加权；误差链上第二条起以链上更早的读数为条件（同每周同步）。'
+  L.push('PIT 是读数在模型预测分布里的分位，只用日期更早的读数加权；误差链上第二条起以链上更早的读数为条件（同现实同步）。'
     + `低于 ${PIT_REVIEW_LO} 或高于 ${PIT_REVIEW_HI} 即落在 80% 区间之外。模型 p10 / p50 / p90 是模型读数本身（不加读数误差），有效样本是算这条分位用的权重的。`, '');
   const v = r.verdict;
   L.push(`- 分位个数 n = ${v.n}。`);
@@ -137,11 +137,11 @@ function render(
   L.push('# 回测演练：2019 年起跑，按时间顺序喂入 2019–2026 年的真实读数', '');
   L.push(`世界线 ${formatCount(a.n)} 条，种子 ${a.seed}（与 npm run backtest 的默认种子相同），2019 先验（PRIORS_2019，v1.5），起点 2019-01-01，推到 2027-01-01。`
     + `${isDefault ? '' : `**不是默认设定（${formatCount(DRILL_RUNS)} 条、种子 ${DRILL_SEED}），只作对照，判定以默认设定为准。**`}`);
-  L.push('检验的是每周现实同步这套做法本身（观测模型、误差链、加权）是否校准，不是预测；不构成任何投资建议。', '');
+  L.push('检验的是现实同步这套做法本身（观测模型、误差链、加权）是否校准，不是预测；不构成任何投资建议。', '');
   L.push(`判定标准（${DRILL_CRITERIA.decided} 定，第一次运行之前写死，PLAN.md「现实同步」→「上线前的验收」）：两条序列分开算，每条的分位个数记作 n，`
     + `两条都要满足 KS 距离 < ${DRILL_CRITERIA.ksCoef}/√n，且落在 80% 区间之外的条数 ≤ Binomial(n, ${DRILL_CRITERIA.outsideProb}) 的 ${DRILL_CRITERIA.outsideQuantile * 100}% 分位。`
     + '读数之间相关，两个检验偏宽松，结果照列。没过就触发一次世界模型审核，不调参数、不换种子、不改判定。', '');
-  L.push(`观测模型与每周同步相同，含发布滞后（v1.5.1，observations.ts 的 RELEASE_LAG）：公开纪录对应世界线在 t − D(t) 的状态，`
+  L.push(`观测模型与现实同步相同，含发布滞后（v1.5.1，observations.ts 的 RELEASE_LAG）：公开纪录对应世界线在 t − D(t) 的状态，`
     + `D(t) = ${RELEASE_LAG.d0Years} + clamp(β·(t − ${tStart.toFixed(1)}), −${RELEASE_LAG.maxCatchUpYears}, ${RELEASE_LAG.maxExtraYears}) 年，β 取 ${RELEASE_LAG.betas.join(' / ')}，`
     + `先验权重 ${RELEASE_LAG.weights.map((w) => formatPct(w)).join(' / ')}，在似然里求和。β 的先验是按 2026 年底的证据定的，用到 2019 年起的读数不对题，`
     + '所以下面另列一份只用起点滞后 D₀ 的结果（不判定，只对照）。', '');

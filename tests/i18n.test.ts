@@ -65,7 +65,7 @@ describe('对照表', () => {
     expect(strings({ ...EN }).filter((s) => CJK.test(s))).toEqual([]);
   });
 
-  it('每条读数和现实事件都带 labelEn（每周同步加读数时要写）', () => {
+  it('每条读数和现实事件都带 labelEn（每日同步加读数时要写）', () => {
     const all = [...READINGS, ...REAL_EVENTS, ...HYPOTHETICAL_READINGS];
     expect(all.filter((o) => !o.labelEn || CJK.test(o.labelEn)).map((o) => o.label)).toEqual([]);
   });
