@@ -152,7 +152,7 @@ export function formatUsd(x: number, opts: { unit?: boolean } = {}): string {
   const abs = Math.abs(x);
   if (getLang() === 'en') {
     const u = abs >= 1e16 ? null : enSplit(abs);
-    const body = abs >= 1e16 ? formatBig(abs) : u ? `${u.text} ${u.unit}` : fixedTrim(abs, abs < 100 ? 2 : 0);
+    const body = abs >= 1e16 ? formatSci(abs) : u ? `${u.text} ${u.unit}` : fixedTrim(abs, abs < 100 ? 2 : 0);
     return `${sign(x)}${opts.unit === false ? '' : '$'}${body}`;
   }
   const suffix = opts.unit === false ? '' : '美元';

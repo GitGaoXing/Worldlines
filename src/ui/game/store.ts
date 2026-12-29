@@ -20,6 +20,7 @@ import { stepDayInPlace, DEFAULT_STEP_CONTEXT, type StepContext } from '../../si
 import { createInitialState, type GameState, type NewGameOptions } from '../../sim/state';
 import { SPEED_MULTIPLIER_META, SPEED_MULTIPLIERS } from '../../data/balance';
 import { daysPerMinute } from '../../sim/pacing';
+import { t as tr } from '../i18n/lang';
 
 /** 流速：0 = 暂停，其余是 SPEED_MULTIPLIERS 里的倍速，或第二局起的 ×64（SPEED_MULTIPLIER_META）。 */
 export type Speed = 0 | (typeof SPEED_MULTIPLIERS)[number] | typeof SPEED_MULTIPLIER_META;
@@ -141,7 +142,7 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
         n++;
       }
     } catch (e) {
-      fault = `模拟在第 ${s.day} 天出错，已暂停：${(e as Error).message}`;
+      fault = tr(`模拟在第 ${s.day} 天出错，已暂停：${(e as Error).message}`, `The simulation failed on day ${s.day} and is paused: ${(e as Error).message}`);
       speed = 0;
       emit('speed');
     }
@@ -173,7 +174,7 @@ export function createGameStore(opts: GameStoreOptions = {}): GameStore {
 
     dispatch(action) {
       if (!state) {
-        const r: ActionResult = { ok: false, code: 'blocked', message: '还没有开局' };
+        const r: ActionResult = { ok: false, code: 'blocked', message: tr('还没有开局', 'No run started yet') };
         lastError = { code: r.code, message: r.message, actionType: action.type, day: 0 };
         emit('action');
         return r;

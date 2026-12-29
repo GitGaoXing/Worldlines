@@ -5,7 +5,8 @@
 //
 // 两个概念：
 // - 用户选的语言（userLang）：顶栏用它，也是推演报告的语言。
-// - 当前页面的语言（pageLang）：t() 和 format.ts 用它。只有推演报告翻译了；游戏和组件样例页一律中文，由 App 在渲染时设定。
+// - 当前页面的语言（pageLang）：t() 和 format.ts 用它。组件样例页只有中文，由 App 在渲染时设定。
+// 模拟层写的中文（日志、决策、选择器里的名称）不在这里翻，见 simText.ts。
 // 不在浏览器里（测试、命令行工具）时默认中文，不看运行环境的语言。
 
 import { useEffect, useState } from 'preact/hooks';
@@ -60,6 +61,23 @@ export function setPageLang(l: Lang): void { pageLang = l; }
 export function getLang(): Lang { return pageLang; }
 
 /** 按当前页面的语言取一种写法。 */
-export function t<A, B>(zh: A, en: B): A | B { return pageLang === 'en' ? en : zh; }
+export function t<A, B>(zh: A, en: B): A | B {
+  if (pageLang !== 'en') return zh;
+  return typeof en === 'string' ? singular(en) as B & string : en;
+}
+
+/** 英文单复数：模板里一律写复数，数值正好是 1 时改成单数（1 days → 1 day）。 */
+export function singular(en: string): string {
+  return en.replace(/(^|[^\d.,\u2013-])1 (day|week|month|year|quarter|cycle|slot|time|person-year|refueling|flight|satellite|kit|project|line|layer|node|batch|unit|pad|question|run|reading|round|item|module|driver|prerequisite|failure|order|character)(e?)s\b/g,
+    (_, pre: string, unit: string) => `${pre}1 ${unit}`);
+}
+
+/**
+ * 模块顶层的名称列表：每次读取时按当前语言取，不会在导入时定死。
+ * 顶层的单个字符串同理要写成函数或 getter，不能直接写 const X = t(…)。
+ */
+export function tList(zh: readonly string[], en: readonly string[]): readonly string[] {
+  return new Proxy([...zh], { get: (_, k) => Reflect.get(pageLang === 'en' ? en : zh, k) });
+}
 
 export const HTML_LANG: Record<Lang, string> = { zh: 'zh-CN', en: 'en' };

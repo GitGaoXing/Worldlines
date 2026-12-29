@@ -1,5 +1,5 @@
 // App.tsx — 外壳：顶栏（两个入口：推演 / 游戏，加语言切换）+ 按 hash 路由切换页面。
-// 只有推演报告有英文；游戏和组件样例页一律中文，选了英文时在页面上方说明。
+// 推演报告和游戏有中英两种语言；组件样例页（开发用）只有中文，选了英文时在页面上方说明。
 
 import { useEffect } from 'preact/hooks';
 import { useHashRoute } from './router';
@@ -24,7 +24,7 @@ export function App() {
   const lang = useUserLang();
   const en = lang === 'en';
   // 子页面在这之后渲染，t() 和数字格式按它取语言。
-  const pageLang: Lang = section === 'report' ? lang : 'zh';
+  const pageLang: Lang = section === 'gallery' ? 'zh' : lang;
   setPageLang(pageLang);
 
   useEffect(() => { window.scrollTo(0, 0); }, [section]);
@@ -57,7 +57,7 @@ export function App() {
         </div>
       </header>
       <main id="main" class="app__main" tabIndex={-1} lang={HTML_LANG[pageLang]}>
-        {pageLang !== lang && <p class="lang-note" lang="en">{section === 'game' ? 'The game' : 'This page'} is only available in Chinese for now. The <a class="link" href="#/report">forecast report</a> is in English.</p>}
+        {pageLang !== lang && <p class="lang-note" lang="en">This page is only available in Chinese.</p>}
         {/* key：换到另一个入口时边界重新挂载，出过错的页面不会一直挡着 */}
         <ErrorBoundary key={section}>
           {section === 'report' && <ReportPage />}

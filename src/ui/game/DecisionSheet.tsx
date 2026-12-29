@@ -8,22 +8,23 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { selectPendingDecision, selectPendingQuestion, type PendingQuestionView } from '../../sim/selectors';
 import type { DecisionKind } from '../../sim/events';
-import { formatGameDate } from '../../sim/calendar';
 import { gameStore, useGame, useOfflineReport } from './session';
 import { ForecastAnswer } from './ForecastSheet';
 import { DecisionContext } from './deepspace/DecisionContext';
+import { t as tr } from '../i18n/lang';
+import { formatGameDate, tx } from '../i18n/simText';
 
 export const KIND_LABELS: Readonly<Record<DecisionKind, string>> = {
-  merger: '合并', board: '董事会', leaseExpiry: '租约到期', launchAnomaly: '发射异常', projectMilestone: '项目节点', modelRelease: '模型发布',
-  forecastQuestion: '年终预测题', regulatory: '监管裁决', worldMilestone: '世界里程碑', alignmentIncident: '对齐事故',
-  kesslerCascade: '轨道碰撞', solarStorm: '太阳风暴', terafabYield: 'Terafab 良率', optimusRecall: 'Optimus 召回',
+  get merger() { return tr('合并', 'Merger'); }, get board() { return tr('董事会', 'Board'); }, get leaseExpiry() { return tr('租约到期', 'Lease expiry'); }, get launchAnomaly() { return tr('发射异常', 'Launch anomaly'); }, get projectMilestone() { return tr('项目节点', 'Project milestone'); }, get modelRelease() { return tr('模型发布', 'Model release'); },
+  get forecastQuestion() { return tr('年终预测题', 'Year-end forecast questions'); }, get regulatory() { return tr('监管裁决', 'Regulatory ruling'); }, get worldMilestone() { return tr('世界里程碑', 'World milestone'); }, get alignmentIncident() { return tr('对齐事故', 'Alignment incident'); },
+  get kesslerCascade() { return tr('轨道碰撞', 'Orbital collision'); }, get solarStorm() { return tr('太阳风暴', 'Solar storm'); }, get terafabYield() { return tr('Terafab 良率', 'Terafab yield'); }, get optimusRecall() { return tr('Optimus 召回', 'Optimus recall'); },
   // M5（H5a 定稿）：阶段四至六与结局的决策
-  ending: '结局', vitaminOrder: '地球配套', defectRunaway: '缺陷失控', swarmCollision: '戴森群碰撞', layerPlan: '计算层规划',
-  matterSource: '第二物质来源', frontierWarning: '前沿预警', spaceTreaty: '采矿条约', mercuryOutcry: '拆水星的舆论', alignmentBrink: '对齐临界',
+  get ending() { return tr('结局', 'Ending'); }, get vitaminOrder() { return tr('地球配套', 'Parts from Earth'); }, get defectRunaway() { return tr('缺陷失控', 'Runaway defects'); }, get swarmCollision() { return tr('戴森群碰撞', 'Dyson swarm collisions'); }, get layerPlan() { return tr('计算层规划', 'Compute layer plan'); },
+  get matterSource() { return tr('第二物质来源', 'Second source of matter'); }, get frontierWarning() { return tr('前沿预警', 'Frontier warning'); }, get spaceTreaty() { return tr('采矿条约', 'Mining treaty'); }, get mercuryOutcry() { return tr('拆水星的舆论', 'Outcry over dismantling Mercury'); }, get alignmentBrink() { return tr('对齐临界', 'Alignment on the brink'); },
 };
 
 /** 预测题按题型分标签（年终里程碑题、复制题、参数题）。 */
-const QUESTION_KIND_LABELS: Readonly<Record<PendingQuestionView['kind'], string>> = { milestone: '年终预测题', cycle: '复制题', param: '参数题' };
+const QUESTION_KIND_LABELS: Readonly<Record<PendingQuestionView['kind'], string>> = { get milestone() { return tr('年终预测题', 'Year-end forecast questions'); }, get cycle() { return tr('复制题', 'Replication question'); }, get param() { return tr('参数题', 'Parameter question'); } };
 
 export function DecisionSheet() {
   const d = useGame(selectPendingDecision);
@@ -81,7 +82,7 @@ export function DecisionSheet() {
             <p class="decision__meta">
               <span class="chip chip--accent">{d.kind === 'forecastQuestion' && pq ? QUESTION_KIND_LABELS[pq.kind] : KIND_LABELS[d.kind]}</span>
               <span class="num">{formatGameDate(d.openedDay)}</span>
-              <span>时间已停</span>
+              <span>{tr('时间已停', 'Time is stopped')}</span>
             </p>
             <h2 class="sheet__title decision__title" id="decision-title" ref={headRef} tabIndex={-1}>{d.title}</h2>
           </header>
@@ -89,7 +90,7 @@ export function DecisionSheet() {
             ? <ForecastAnswer key={d.id} decisionId={d.id} />
             : <p class="decision__body" id="decision-body">{d.body}</p>}
           {d.kind !== 'forecastQuestion' && <DecisionContext kind={d.kind} />}
-          <ul class="decision__options" aria-label="选项">
+          <ul class="decision__options" aria-label={tr('选项', 'Options')}>
             {d.options.map((o) => (
               <li>
                 <button type="button" class="decision__option" onClick={() => answer(o.id)}>
@@ -99,19 +100,17 @@ export function DecisionSheet() {
               </li>
             ))}
           </ul>
-          {error && <p class="action-error" role="alert">{error}</p>}
-          <button type="button" class="btn btn--secondary decision__peek" onClick={() => setPeekId(d.id)}>先看看再决定</button>
-          <p class="fineprint decision__peek-note">
-            收起弹层去翻各个页签（比如世界页签的信号面板）：时间仍然停着，这个决策还等着你。
-            {d.kind === 'forecastQuestion' ? '滑杆上填的概率回来还在。' : ''}
+          {error && <p class="action-error" role="alert">{tx(error)}</p>}
+          <button type="button" class="btn btn--secondary decision__peek" onClick={() => setPeekId(d.id)}>{tr('先看看再决定', 'Look around first')}</button>
+          <p class="fineprint decision__peek-note">{tr(<>收起弹层去翻各个页签（比如世界页签的信号面板）：时间仍然停着，这个决策还等着你。{d.kind === 'forecastQuestion' ? tr('滑杆上填的概率回来还在。', 'The probability on the slider will still be there.') : ''}</>, <>Closes this sheet so you can browse the tabs (the signal panel in the World tab, for example). Time stays stopped and the decision keeps waiting for you. {d.kind === 'forecastQuestion' ? tr('滑杆上填的概率回来还在。', 'The probability on the slider will still be there.') : ''}</>)}
           </p>
         </div>
       )}
     </dialog>
     {peeking && (
       <div class="peek-bar">
-        <button type="button" class="btn btn--primary peek-bar__btn" onClick={() => setPeekId(null)}>回去决定</button>
-        <span class="peek-bar__note">时间已停 · 有一个决策等着你</span>
+        <button type="button" class="btn btn--primary peek-bar__btn" onClick={() => setPeekId(null)}>{tr('回去决定', 'Back to the decision')}</button>
+        <span class="peek-bar__note">{tr('时间已停 · 有一个决策等着你', 'Time is stopped · a decision is waiting for you')}</span>
       </div>
     )}
     </>

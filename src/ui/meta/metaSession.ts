@@ -8,6 +8,7 @@ import type { KeyValueStorage } from '../../save/storage';
 import type { CatalogId, MetaLoadResult, MetaSave, RunSummary } from '../../sim/meta';
 import { emptyMetaSave, exportMetaString, importMetaString } from '../../sim/meta';
 import { applyReveal, buyUnlock, withFirstAnswer } from './runMeta';
+import { t as tr } from '../i18n/lang';
 
 export interface MetaSession {
   get(): MetaSave;
@@ -54,7 +55,7 @@ export function createMetaSession(storage: KeyValueStorage): MetaSession {
     loadErr = r.error;
   } catch (e) {
     cur = emptyMetaSave();
-    loadErr = `读不了跨局存档：${(e as Error).message}`;
+    loadErr = tr(`读不了跨局存档：${(e as Error).message}`, `Cannot read the cross-run save: ${(e as Error).message}`);
   }
   let saveErr: string | null = null;
   let version = 0;
@@ -68,7 +69,7 @@ export function createMetaSession(storage: KeyValueStorage): MetaSession {
       saveErr = null;
       loadErr = null;   // 写过一次，坏的原文已经被换掉
     } catch (e) {
-      saveErr = `跨局存档写不进去（${(e as Error).message}）：这次的变化只在本页有效`;
+      saveErr = tr(`跨局存档写不进去（${(e as Error).message}）：这次的变化只在本页有效`, `Cannot write the cross-run save (${(e as Error).message}): this change only lasts on this page`);
     }
     version++;
     for (const f of listeners) f();

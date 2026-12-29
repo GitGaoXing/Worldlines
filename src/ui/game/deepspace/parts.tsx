@@ -9,7 +9,6 @@ import type { Action } from '../../../sim/actions';
 import type { DeepSpaceDelegationView } from '../../../sim/selectors';
 import type { FleetPublicView, VerifyLevel } from '../../../sim/replication';
 import type { FleetId } from '../../../sim/replication';
-import { formatGameDate } from '../../../sim/calendar';
 import { formatNumber, formatPct, formatUsd } from '../../format';
 import { ActionError, useAction } from '../ActionButton';
 import { DraftSlider, Hint, ShareSliders, type ShareItem } from '../controls';
@@ -18,6 +17,8 @@ import { ValueList, ValueRow } from '../ValueRow';
 import {
   AUTONOMY_NAMES, VERIFY_DETAILS, VERIFY_NAMES, cycleProgressNote, cycleSentence, elapsedMarkerPos, formatMass, intervalBarSpan,
 } from './text';
+import { t as tr } from '../../i18n/lang';
+import { formatGameDate } from '../../i18n/simText';
 
 // ---------------------------------------------------------------------------
 // 一轮的后验卡
@@ -35,7 +36,7 @@ export function IntervalBar({ elapsedDays, lo80Days, hi80Days }: { elapsedDays: 
   const span = intervalBarSpan(lo80Days, hi80Days);
   const pos = elapsedMarkerPos(elapsedDays, hi80Days);
   return (
-    <div class="ds-ibar" role="img" aria-label={`已走 ${Math.round(elapsedDays)} 天，后验预测 80% 区间 ${Math.round(lo80Days)} 到 ${Math.round(hi80Days)} 天`}>
+    <div class="ds-ibar" role="img" aria-label={tr(`已走 ${Math.round(elapsedDays)} 天，后验预测 80% 区间 ${Math.round(lo80Days)} 到 ${Math.round(hi80Days)} 天`, `${Math.round(elapsedDays)} days elapsed; 80% posterior predictive interval ${Math.round(lo80Days)} to ${Math.round(hi80Days)} days`)}>
       <div class="ds-ibar__band" style={{ left: `${span.left * 100}%`, width: `${Math.max(0, span.right - span.left) * 100}%` }} />
       <div class="ds-ibar__mark" style={{ left: `${pos * 100}%` }} />
     </div>
@@ -58,15 +59,13 @@ export function CycleCard({ fleet, current, next }: {
         <>
           <p class="ds-cycle__line" aria-live="polite">{cycleSentence(c.n, c.elapsedDays, current.lo80Days, current.hi80Days)}</p>
           <IntervalBar elapsedDays={c.elapsedDays} lo80Days={current.lo80Days} hi80Days={current.hi80Days} />
-          <p class="fineprint">{cycleProgressNote(c.elapsedDays, current.lo80Days, current.hi80Days)}已知修正 ×{formatNumber(c.knownMult, 3)}（开轮时锁定）。</p>
+          <p class="fineprint">{tr(<>{cycleProgressNote(c.elapsedDays, current.lo80Days, current.hi80Days)}已知修正 ×{formatNumber(c.knownMult, 3)}（开轮时锁定）。</>, <>{cycleProgressNote(c.elapsedDays, current.lo80Days, current.hi80Days)}Known multiplier ×{formatNumber(c.knownMult, 3)} (locked in when the cycle started).</>)}</p>
         </>
       ) : (
-        <p class="ds-cycle__line">现在没有一轮在跑。</p>
+        <p class="ds-cycle__line">{tr('现在没有一轮在跑。', 'No cycle is running now.')}</p>
       )}
       {next !== null && (
-        <p class="fineprint">
-          下一轮（按现在的设置）：已知修正 ×{formatNumber(next.knownMult, 3)}，后验预测 80% 在 {Math.round(next.lo80Days)}–{Math.round(next.hi80Days)} 天，中位约 {Math.round(next.medianDays)} 天。
-        </p>
+        <p class="fineprint">{tr(<>下一轮（按现在的设置）：已知修正 ×{formatNumber(next.knownMult, 3)}，后验预测 80% 在 {Math.round(next.lo80Days)}–{Math.round(next.hi80Days)} 天，中位约 {Math.round(next.medianDays)} 天。</>, <>Next cycle (current settings): known multiplier ×{formatNumber(next.knownMult, 3)}; 80% posterior predictive {Math.round(next.lo80Days)}–{Math.round(next.hi80Days)} days, median about {Math.round(next.medianDays)} days.</>)}</p>
       )}
     </div>
   );
@@ -88,19 +87,19 @@ export function FleetPlanControl({ fleetId, fleet, minVerify, quarantineLeft = 0
   return (
     <div class="ctl ds-plan">
       <DraftSlider
-        label="复制份额" value={Math.round(fleet.share * 100)} min={0} max={100} step={1} format={(v) => `${v}%`}
+        label={tr('复制份额', 'Copying share')} value={Math.round(fleet.share * 100)} min={0} max={100} step={1} format={(v) => `${v}%`}
         toAction={(v) => ({ type: 'setFleetPlan', fleet: fleetId, share: v / 100, verify: fleet.verify })}
-        endLabels={['全做产品', '全部再复制']}
-        hint="每轮产出里留给再复制的比例，其余当产品（造薄膜、芯片厂、发电）。全复制长得最快，但没有产品。下一轮开始时锁定。"
+        endLabels={[tr('全做产品', 'All products'), tr('全部再复制', 'All copying')]}
+        hint={tr('每轮产出里留给再复制的比例，其余当产品（造薄膜、芯片厂、发电）。全复制长得最快，但没有产品。下一轮开始时锁定。', 'The share of each cycle’s output kept for more copying; the rest becomes products (film, chip plant, power). All copying grows fastest but yields no products. Locked in when the next cycle starts.')}
       />
       <div class="ds-plan__verify">
-        <span class="ds-plan__label">验证档</span>
+        <span class="ds-plan__label">{tr('验证档', 'Verification')}</span>
         <SegmentedControl
-          size="sm" label="验证档" value={String(fleet.verify)} disabled={false}
+          size="sm" label={tr('验证档', 'Verification')} value={String(fleet.verify)} disabled={false}
           options={VERIFY_NAMES.map((n, i) => ({ value: String(i), label: n, disabled: i < minVerify }))}
           onChange={(v) => send(fleet.share, Number(v))}
         />
-        <p class="fineprint">{VERIFY_DETAILS[fleet.verify]}{minVerify > 0 ? '条约或观察员规定了最低档。' : ''}{quarantineLeft > 0 ? `隔离复检还有 ${quarantineLeft} 轮：这几轮强制全检。` : ''}</p>
+        <p class="fineprint">{VERIFY_DETAILS[fleet.verify]}{minVerify > 0 ? tr('条约或观察员规定了最低档。', 'The treaty or observers set a minimum level.') : ''}{quarantineLeft > 0 ? tr(`隔离复检还有 ${quarantineLeft} 轮：这几轮强制全检。`, `Quarantine and recheck lasts ${quarantineLeft} more cycles with full inspection forced.`) : ''}</p>
       </div>
       {act.error && <ActionError message={act.error} />}
     </div>
@@ -154,9 +153,7 @@ export function ShipForm({ label, buttonLabel, startKg, quote, toAction, now, ex
     <div class="ctl ds-ship">
       <Slider label={label} value={shown} min={0} max={top} step={EXPONENT_STEP} format={() => formatMass(kgShown)}
         onInput={(v) => { setExp(v); act.clear(); }} onChange={(v) => setExp(v)} />
-      <p class="fineprint num">
-        约 {formatUsd(qq.costUsd)}{qq.departDay !== undefined ? ` · 出发 ${formatGameDate(qq.departDay)}` : ''} · 到达 {formatGameDate(qq.arriveDay)}（{Math.max(0, Math.round(qq.arriveDay - now))} 天后）
-        {qq.maxKg !== null ? ` · 这条航线最多还能排 ${formatMass(qq.maxKg)}` : ''}
+      <p class="fineprint num">{tr(<>约 {formatUsd(qq.costUsd)}{qq.departDay !== undefined ? tr(` · 出发 ${formatGameDate(qq.departDay)}`, ` · departs ${formatGameDate(qq.departDay)}`) : ''} · 到达 {formatGameDate(qq.arriveDay)}（{Math.max(0, Math.round(qq.arriveDay - now))} 天后）{qq.maxKg !== null ? tr(` · 这条航线最多还能排 ${formatMass(qq.maxKg)}`, ` · this route can take ${formatMass(qq.maxKg)} more`) : ''}</>, <>About {formatUsd(qq.costUsd)}{qq.departDay !== undefined ? tr(` · 出发 ${formatGameDate(qq.departDay)}`, ` · departs ${formatGameDate(qq.departDay)}`) : ''} · arrives {formatGameDate(qq.arriveDay)} (in {Math.max(0, Math.round(qq.arriveDay - now))} days){qq.maxKg !== null ? tr(` · 这条航线最多还能排 ${formatMass(qq.maxKg)}`, ` · this route can take ${formatMass(qq.maxKg)} more`) : ''}</>)}
       </p>
       {extra}
       {qq.blocked && <Hint>{qq.blocked}</Hint>}
@@ -204,7 +201,7 @@ export function SplitSliders({ label, items, toAction, detail }: {
       />
       {locked.length > 0 && (
         <ul class="plain-list ds-locked">
-          {locked.map((x) => <li><strong>{x.label}：</strong>{x.lockedReason}</li>)}
+          {locked.map((x) => <li><strong>{x.label}{tr('：', ': ')}</strong>{x.lockedReason}</li>)}
         </ul>
       )}
     </div>
@@ -222,27 +219,23 @@ export function DelegationCard({ d }: { d: DeepSpaceDelegationView }) {
   return (
     <div class="ctl ds-deleg">
       <div class="deleg__head">
-        <span class="deleg__name">深空作业的自主档</span>
-        <span class="deleg__now num">{d.autonomy === 0 ? '自己管' : `${AUTONOMY_NAMES[d.autonomy]} · 占 ${formatSlots(d.slots)} 格`}</span>
+        <span class="deleg__name">{tr('深空作业的自主档', 'Autonomy of deep space operations')}</span>
+        <span class="deleg__now num">{d.autonomy === 0 ? tr('自己管', 'Self-run') : tr(`${AUTONOMY_NAMES[d.autonomy]} · 占 ${formatSlots(d.slots)} 格`, `${AUTONOMY_NAMES[d.autonomy]} · ${formatSlots(d.slots)} slots`)}</span>
       </div>
-      <div class="deleg__opts" role="group" aria-label="深空作业的自主程度">
+      <div class="deleg__opts" role="group" aria-label={tr('深空作业的自主程度', 'How autonomous deep space operations are')}>
         {[0, 1, 2, 3].map((a) => (
           <button type="button" class={`deleg__opt${a === d.autonomy ? ' is-on' : ''}`} aria-pressed={a === d.autonomy} disabled={locked && a > 0}
             onClick={() => { if (a !== d.autonomy) act.run({ type: 'setDelegation', domain: 'deepSpace', autonomy: a as 0 | 1 | 2 | 3 }); }}>
             <span class="deleg__opt-name">{AUTONOMY_NAMES[a]}</span>
-            <span class="deleg__opt-slots num">{formatSlots(d.slotsByAutonomy[a])} 格</span>
-            <span class="deleg__opt-slots num">一轮 ×{formatNumber(d.cycleMultByAutonomy[a], 2)}</span>
+            <span class="deleg__opt-slots num">{tr(<>{formatSlots(d.slotsByAutonomy[a])} 格</>, <>{tr('', `${formatSlots(d.slotsByAutonomy[a])} slots`)}</>)}</span>
+            <span class="deleg__opt-slots num">{tr(<>一轮 ×{formatNumber(d.cycleMultByAutonomy[a], 2)}</>, <>Cycle ×{formatNumber(d.cycleMultByAutonomy[a], 2)}</>)}</span>
           </button>
         ))}
       </div>
-      <p class="fineprint">
-        自主档越低每轮越慢（不委托慢到 ×{formatNumber(d.cycleMultByAutonomy[0], 2)}），越高越占监督格、看不住的风险越大；舰队的档在每一轮开始时锁定，中途降档要到下一轮才少占。
-        深空规模负荷 ×{formatNumber(d.load, 2)}（深空质量 {formatMass(d.opsKg)}）。
-        {d.locked > d.autonomy ? `现在有一轮按 ${AUTONOMY_NAMES[d.locked]} 锁着，占格也按它算。` : ''}
-        {exposureDeltaAt3 !== null && d.autonomy < 3 ? `委托到“完全自主”会让看不住占比 ${exposureDeltaAt3 >= 0 ? '+' : ''}${formatPct(exposureDeltaAt3, { decimals: 1 })}。` : ''}
+      <p class="fineprint">{tr(<>自主档越低每轮越慢（不委托慢到 ×{formatNumber(d.cycleMultByAutonomy[0], 2)}），越高越占监督格、看不住的风险越大；舰队的档在每一轮开始时锁定，中途降档要到下一轮才少占。深空规模负荷 ×{formatNumber(d.load, 2)}（深空质量 {formatMass(d.opsKg)}）。{d.locked > d.autonomy ? tr(`现在有一轮按 ${AUTONOMY_NAMES[d.locked]} 锁着，占格也按它算。`, `A cycle is running locked at “${AUTONOMY_NAMES[d.locked]}”, and slots are counted at that level. `) : ''}{exposureDeltaAt3 !== null && d.autonomy < 3 ? tr(`委托到“完全自主”会让看不住占比 ${exposureDeltaAt3 >= 0 ? '+' : ''}${formatPct(exposureDeltaAt3, { decimals: 1 })}。`, `Moving to “Full autonomy” changes the unsupervised share by ${exposureDeltaAt3 >= 0 ? '+' : ''}${formatPct(exposureDeltaAt3, { decimals: 1 })}.`) : ''}</>, <>Lower autonomy means slower cycles (not delegated: ×{formatNumber(d.cycleMultByAutonomy[0], 2)}); higher autonomy takes more oversight slots and leaves more unsupervised. The fleet’s level is locked at the start of each cycle, so lowering it frees slots only from the next one. Deep space load ×{formatNumber(d.load, 2)} (mass in deep space {formatMass(d.opsKg)}). {d.locked > d.autonomy ? tr(`现在有一轮按 ${AUTONOMY_NAMES[d.locked]} 锁着，占格也按它算。`, `A cycle is running locked at “${AUTONOMY_NAMES[d.locked]}”, and slots are counted at that level. `) : ''}{exposureDeltaAt3 !== null && d.autonomy < 3 ? tr(`委托到“完全自主”会让看不住占比 ${exposureDeltaAt3 >= 0 ? '+' : ''}${formatPct(exposureDeltaAt3, { decimals: 1 })}。`, `Moving to “Full autonomy” changes the unsupervised share by ${exposureDeltaAt3 >= 0 ? '+' : ''}${formatPct(exposureDeltaAt3, { decimals: 1 })}.`) : ''}</>)}
       </p>
-      {d.stalled && <Hint>深空作业事故停工中：调度员暂时不替它操作。</Hint>}
-      {locked && <p class="fineprint">{d.lockedReason}。</p>}
+      {d.stalled && <Hint>{tr('深空作业事故停工中：调度员暂时不替它操作。', 'Deep space operations are stopped after an incident: the dispatcher is not running them for now.')}</Hint>}
+      {locked && <p class="fineprint">{d.lockedReason}{tr('。', '.')}</p>}
       {act.error && <ActionError message={act.error} />}
     </div>
   );

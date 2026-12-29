@@ -24,6 +24,7 @@ import { OptimusTab } from './OptimusTab';
 import { MoonTab } from './MoonTab';
 import { DeepSpaceTab } from './DeepSpaceTab';
 import { selectDeepSpaceBadge } from '../../sim/selectors';
+import { t as tr } from '../i18n/lang';
 import { EndingScreen, RunModeBar, useRunView } from './EndingScreen';   // M5 H5b：结局画面与旁观条
 import { RevealPage } from '../reveal/RevealPage';                      // M5 H5b：揭晓页
 
@@ -40,21 +41,21 @@ interface TabSpec {
 }
 
 export const GAME_TABS: TabSpec[] = [
-  { value: 'company', label: '公司', title: '公司' },
-  { value: 'launch', label: '发射', title: '发射' },
-  { value: 'build', label: '建造', title: '建造' },
-  { value: 'optimus', label: '机器人', title: 'Optimus' },
-  { value: 'research', label: '研究', title: '研究' },
-  { value: 'moon', label: '月面', title: '月面' },
-  { value: 'deepspace', label: '深空', title: '深空', minPhase: 4 },
-  { value: 'world', label: '世界', title: '世界' },
-  { value: 'data', label: '数据', title: '数据', later: ['瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', '历史曲线与年终预测题的记录'] },
+  { value: 'company', get label() { return tr('公司', 'Company'); }, get title() { return tr('公司', 'Company'); } },
+  { value: 'launch', get label() { return tr('发射', 'Launch'); }, get title() { return tr('发射', 'Launch'); } },
+  { value: 'build', get label() { return tr('建造', 'Build'); }, get title() { return tr('建造', 'Build'); } },
+  { value: 'optimus', get label() { return tr('机器人', 'Robots'); }, title: 'Optimus' },
+  { value: 'research', get label() { return tr('研究', 'Research'); }, get title() { return tr('研究', 'Research'); } },
+  { value: 'moon', get label() { return tr('月面', 'Moon'); }, get title() { return tr('月面', 'Moon'); } },
+  { value: 'deepspace', get label() { return tr('深空', 'Space'); }, get title() { return tr('深空', 'Deep space'); }, minPhase: 4 },
+  { value: 'world', get label() { return tr('世界', 'World'); }, get title() { return tr('世界', 'World'); } },
+  { value: 'data', get label() { return tr('数据', 'Data'); }, get title() { return tr('数据', 'Data'); }, get later() { return [tr('瓶颈分析：资金、芯片、电力、发射、人手里最紧的一环', 'Bottlenecks: the tightest of money, chips, power, launch and labor'), tr('历史曲线与年终预测题的记录', 'History charts and the year-end forecast record')]; } },
 ];
 
 function LaterNote({ items }: { items: string[] }) {
   return (
     <div class="later">
-      <div class="game__panel-head"><span class="chip chip--neutral">M3 起可用</span></div>
+      <div class="game__panel-head"><span class="chip chip--neutral">{tr('M3 起可用', 'Available from M3')}</span></div>
       <ul class="plain-list">{items.map((i) => <li>{i}</li>)}</ul>
     </div>
   );
@@ -119,7 +120,7 @@ export function GameShell({ tab }: { tab: GameTab }) {
 
   return (
     <div class="game">
-      <header class="game__status" aria-label="状态栏">
+      <header class="game__status" aria-label={tr('状态栏', 'Status bar')}>
         <StatusBar onMenu={() => setMenuOpen(true)} />
         <PhaseProgress />
         <RunModeBar />
@@ -137,9 +138,9 @@ export function GameShell({ tab }: { tab: GameTab }) {
         </TabPanel>
       </div>
 
-      <nav class="game__tabbar" aria-label="游戏页签">
+      <nav class="game__tabbar" aria-label={tr('游戏页签', 'Game tabs')}>
         <Tabs
-          variant="bottom" idPrefix="game" label="游戏页签" active={spec.value}
+          variant="bottom" idPrefix="game" label={tr('游戏页签', 'Game tabs')} active={spec.value}
           tabs={barTabs.map((t) => ({ value: t.value, label: t.label, badge: t.value === 'deepspace' && deep ? deep.bottleneckLabel || undefined : undefined }))}
           onChange={(v) => navigate(`/game/${v}`)}
         />

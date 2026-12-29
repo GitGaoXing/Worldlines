@@ -20,6 +20,7 @@ import type { PublicWorldEvent, SignalPanelResult } from '../../forecast/signalP
 import type { SignalReading } from '../../sim/signals';
 import { readingCountsOf, readingPrefixKeys, timelineOf, type SignalToWorker, type SignalWorkerReply } from './signalWorkerCore';
 import { freezePanelInput } from '../meta/panelFreeze';
+import { t as tr } from '../i18n/lang';
 
 /** Worker 的最小接口（测试里用假的）。 */
 export interface SignalWorkerLike {
@@ -32,7 +33,7 @@ export interface SignalWorkerLike {
 /** 最多缓存几份结果（含部分结果）。 */
 export const SIGNAL_CACHE_MAX = 16;
 
-export const NO_WORKER_MESSAGE = '这个浏览器开不了后台线程（Web Worker）。信号面板的推断很慢，不放在主线程上算，以免卡住游戏。';
+export const noWorkerMessage = (): string => tr('这个浏览器开不了后台线程（Web Worker）。信号面板的推断很慢，不放在主线程上算，以免卡住游戏。', 'This browser cannot run background threads (Web Workers). The signal panel’s inference is slow and is not run on the main thread, so that the game does not freeze.');
 
 export interface SignalPanelShown {
   result: SignalPanelResult;
@@ -79,8 +80,8 @@ export interface SignalPanelSnapshot {
 /** 面板停更时界面上的一句说明（没停更为 null）。 */
 export function panelFrozenNote(snap: Pick<SignalPanelSnapshot, 'frozenWeek'>): string | null {
   if (snap.frozenWeek === null || snap.frozenWeek === undefined) return null;
-  return '研发自动化、通用人工智能、认知工作过半都已公开：面板停止更新，下面是最后一次的结果。'
-    + '之后的推断看舰队页复制周期的公开后验。';
+  return tr('研发自动化、通用人工智能、认知工作过半都已公开：面板停止更新，下面是最后一次的结果。', 'Automated R&D, AGI and half of cognitive work are all public: the panel has stopped updating and shows its last result. ')
+    + tr('之后的推断看舰队页复制周期的公开后验。', 'From here on, see the public posterior of the replication cycle on the fleet page.');
 }
 
 /** 一份面板结果（侧缓存的回调参数）。 */
@@ -128,7 +129,7 @@ function lastKey(w: Want): string {
 
 function workerErrorText(ev: unknown): string {
   const m = ev && typeof ev === 'object' && 'message' in ev ? (ev as { message: unknown }).message : null;
-  return typeof m === 'string' && m ? `后台线程出错：${m}` : '后台线程出错';
+  return typeof m === 'string' && m ? tr(`后台线程出错：${m}`, `Background thread error: ${m}`) : tr('后台线程出错', 'Background thread error');
 }
 
 export class SignalPanelClient {
@@ -163,7 +164,7 @@ export class SignalPanelClient {
       try {
         worker = this.ensureWorker();
       } catch (e) {
-        reject(e instanceof Error ? e : new Error(NO_WORKER_MESSAGE));
+        reject(e instanceof Error ? e : new Error(noWorkerMessage()));
         return;
       }
       const id = this.nextId++;
@@ -240,7 +241,7 @@ export class SignalPanelClient {
       worker = this.ensureWorker();
     } catch (e) {
       this.job = null;
-      this.error = e instanceof Error && e.message ? e.message : NO_WORKER_MESSAGE;
+      this.error = e instanceof Error && e.message ? e.message : noWorkerMessage();
       return;
     }
     const id = this.nextId++;
@@ -250,7 +251,7 @@ export class SignalPanelClient {
       worker.postMessage({ type: 'posterior', id, seed: w.seed, readings: w.readings, events: w.events });
     } catch (e) {
       this.cancel();
-      this.error = `后台线程收不到读数：${e instanceof Error ? e.message : String(e)}`;
+      this.error = tr(`后台线程收不到读数：${e instanceof Error ? e.message : String(e)}`, `The background thread is not receiving readings: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -300,7 +301,7 @@ export class SignalPanelClient {
     const job = this.job;
     if (!job || !msg || msg.id !== job.id || msg.type === 'answer') return;
     if (msg.type === 'error') {
-      this.fail(`信号面板算不出来：${msg.message}`);
+      this.fail(tr(`信号面板算不出来：${msg.message}`, `The signal panel could not be computed: ${msg.message}`));
       return;
     }
     const key = job.keys[msg.items ?? msg.count];
@@ -362,8 +363,8 @@ export class SignalPanelClient {
 }
 
 function createSignalWorker(): SignalWorkerLike {
-  if (typeof Worker === 'undefined') throw new Error(NO_WORKER_MESSAGE);
-  return new Worker(new URL('./signalWorker.ts', import.meta.url), { type: 'module', name: '信号面板' }) as unknown as SignalWorkerLike;
+  if (typeof Worker === 'undefined') throw new Error(noWorkerMessage());
+  return new Worker(new URL('./signalWorker.ts', import.meta.url), { type: 'module', name: tr('信号面板', 'Signal panel') }) as unknown as SignalWorkerLike;
 }
 
 let shared: SignalPanelClient | null = null;

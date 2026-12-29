@@ -21,9 +21,11 @@ import { freezePanelInput } from '../meta/panelFreeze';
 import { answerInputAtDay } from '../meta/panelSync';
 import { answersForCalibration, revealedSummary, summaryForReveal } from '../meta/runMeta';
 import { priorAnswererTag } from '../forecast/priorAnswerer';
+import { t as tr } from '../i18n/lang';
 
 /** 揭晓页顶上的声明（CLAUDE.md 硬规则 6）。 */
 export const REVEAL_DISCLAIMER = '这是游戏里一条抽出来的世界线：推演给的是情景分布，不是预测，也不构成任何投资建议。';
+export const REVEAL_DISCLAIMER_EN = 'This is one world line drawn inside the game. The projection gives a scenario distribution, not a forecast, and is not investment advice.';
 
 /** 比较截止时刻的容差（小数年）。 */
 const T_EPS = 1e-9;

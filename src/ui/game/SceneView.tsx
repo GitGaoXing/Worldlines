@@ -8,6 +8,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { selectScene, type SceneView as SceneData } from '../../sim/selectors';
 import { formatNumber, formatPower } from '../format';
 import { useGame } from './session';
+import { t as tr } from '../i18n/lang';
 
 /** 动画帧率上限，帧/秒。 */
 const SCENE_FPS = 8;
@@ -199,18 +200,18 @@ export function SceneView() {
   useEffect(() => { redrawRef.current(); });
 
   const label = scene
-    ? `场景：地球；Starlink ${formatNumber(scene.starlinkSatellites)} 颗；算力卫星 ${formatNumber(Math.round(scene.orbitalSatellites))} 颗，${formatPower(scene.orbitalW)}；`
-      + `${scene.spsW > 0 ? `太阳能发电卫星 ${formatPower(scene.spsW)}；` : ''}地面机房 ${scene.groundSites.length} 座，${formatPower(scene.groundW)}`
-    : '场景';
+    ? tr(`场景：地球；Starlink ${formatNumber(scene.starlinkSatellites)} 颗；算力卫星 ${formatNumber(Math.round(scene.orbitalSatellites))} 颗，${formatPower(scene.orbitalW)}；`, `Scene: Earth; ${formatNumber(scene.starlinkSatellites)} Starlink satellites; ${formatNumber(Math.round(scene.orbitalSatellites))} compute satellites, ${formatPower(scene.orbitalW)}; `)
+      + tr(`${scene.spsW > 0 ? tr(`太阳能发电卫星 ${formatPower(scene.spsW)}；`, `solar power satellites ${formatPower(scene.spsW)}; `) : ''}地面机房 ${scene.groundSites.length} 座，${formatPower(scene.groundW)}`, `${scene.spsW > 0 ? tr(`太阳能发电卫星 ${formatPower(scene.spsW)}；`, `solar power satellites ${formatPower(scene.spsW)}; `) : ''}${scene.groundSites.length} ground data centers, ${formatPower(scene.groundW)}`)
+    : tr('场景', 'Scene');
   return (
     <section class="game__scene" aria-label={label}>
       <canvas ref={canvasRef} class="game__scene-canvas" aria-hidden="true" />
       {scene && (
         <p class="game__scene-note num" aria-hidden="true">
-          <span>地面 {formatPower(scene.groundW)}</span>
-          <span>在轨 {formatNumber(Math.round(scene.orbitalSatellites))} 颗 · {formatPower(scene.orbitalW)}</span>
+          <span>{tr(<>地面 {formatPower(scene.groundW)}</>, <>Ground {formatPower(scene.groundW)}</>)}</span>
+          <span>{tr(<>在轨 {formatNumber(Math.round(scene.orbitalSatellites))} 颗 · {formatPower(scene.orbitalW)}</>, <>In orbit {formatNumber(Math.round(scene.orbitalSatellites))} · {formatPower(scene.orbitalW)}</>)}</span>
           {scene.spsW > 0 && <span>SPS {formatPower(scene.spsW)}</span>}
-          {scene.standDown && <span class="is-warn">停飞中</span>}
+          {scene.standDown && <span class="is-warn">{tr('停飞中', 'Grounded')}</span>}
         </p>
       )}
     </section>

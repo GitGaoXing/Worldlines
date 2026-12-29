@@ -10,12 +10,13 @@ import { rebalanceShares } from './shares';
 import { formatPct } from '../format';
 import { gameStore, useGameMeta } from './session';
 import type { Speed } from './store';
+import { t as tr } from '../i18n/lang';
 
 // ---- 流速档（M5 H5b：×64）
 
 /** 流速档的标签：暂停、×1、×4、×16、×64。 */
 export function speedLabel(sp: Speed): string {
-  return sp === 0 ? '暂停' : `×${sp}`;
+  return sp === 0 ? tr('暂停', 'Pause') : `×${sp}`;
 }
 
 /** 分段控件的选项。 */
@@ -160,7 +161,7 @@ export function ConfirmAction({ label, question, confirmLabel, action, variant =
           <p class="confirm__q">{question}</p>
           <div class="confirm__btns">
             <button type="button" class={`btn btn--${variant === 'secondary' ? 'primary' : variant} btn--sm`} onClick={go}>{confirmLabel}</button>
-            <button type="button" class="btn btn--secondary btn--sm" onClick={() => setAsking(false)}>取消</button>
+            <button type="button" class="btn btn--secondary btn--sm" onClick={() => setAsking(false)}>{tr('取消', 'Cancel')}</button>
           </div>
         </div>
       )}
