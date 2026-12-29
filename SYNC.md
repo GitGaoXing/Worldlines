@@ -22,6 +22,13 @@
 
 ## 2. 找
 
+先跑 `npm run sync:watch -- --write-state`。它从 [Singularity Index](https://singularity-index.org/) 的开放接口扫一份清单（`src/data/watchlist.ts`），列出上次以来哪些公开指标有更新，并算四大云厂商资本开支的同比（第 4 节寒冬判定的线索）。
+
+- 它只是线索。那个网站是汇总站，可能滞后或有错：读数照旧到原始来源核实，不能引它当来源。
+- 它不代替下表。没列出更新，不等于没有新数据。
+- 退出码 2 是没取到：在周报「异常」里写一句，照下表手动查，不影响合并。
+- 它的合成指数不用，理由见 `sync/drafts/singularity-index.md`。
+
 按可观测量逐项找窗口里新公开的数据。“前沿”指 Anthropic、OpenAI、Google 三家里最高的那个，三家都要看。
 
 | 可观测量 | 去哪找 | 注意 |
@@ -153,12 +160,12 @@ npm run sync:report -- --write-state
 
 1. 写周报 `sync/YYYY-Www.md`（格式见第 8 节）。
 2. `npm test`、`npm run typecheck`、`npm run build` 都要过。
-3. 提交（包括 `sync/state.json`；提交信息用英文，例如 `Reality sync 2027-W02`），推本分支，开 PR：
+3. 提交（包括 `sync/state.json` 和 `sync/watch.json`；提交信息用英文，例如 `Reality sync 2027-W02`），推本分支，开 PR：
    - 标题“现实同步 YYYY-Www”；
    - 正文写周报的「结论」、读数带来的移动、修订带来的移动、警报、要用户决定的事。
 4. 自动合并（2026-12-28 用户定）。下面几条都满足，就合并本次的同步 PR；有一条不满足就不合并，在 PR 和最后的回复里写明是哪一条：
    - 第 2 步的三项都通过，`sync:report` 退出码 0，「警报」是“无”（只有运行环境变化那一条提醒时也可以）；
-   - 改动只有 `src/data/observations.ts`（`READINGS`、`REAL_EVENTS`、`REALITY_SYNCED_THROUGH` 和说明文字）、`sync/state.json` 和本周的周报。`ANCHORS`、先验、方程、观测模型和检验阈值的改动都算模型修订，走单独的 PR；
+   - 改动只有 `src/data/observations.ts`（`READINGS`、`REAL_EVENTS`、`REALITY_SYNCED_THROUGH` 和说明文字）、`sync/state.json`、`sync/watch.json` 和本周的周报。`ANCHORS`、先验、方程、观测模型和检验阈值的改动都算模型修订，走单独的 PR；
    - 分支包含最新的 main，与 main 没有冲突。有冲突先把 main 合进分支，重跑第 6 节和第 2 步。
 
    用合并提交，不用 squash，并核对要合并的就是验收过的那个提交：`gh api -X PUT repos/{owner}/{repo}/pulls/{n}/merge -f merge_method=merge -f sha=<验收过的提交>`。被拒绝就停下说明，不绕过。合并会自动部署网站，看一眼部署成功没有，失败就在回复里写明。
@@ -228,6 +235,7 @@ npm run sync:report -- --write-state
 
 - 已经做了（提交 3ec121f）：时间跨度的来源扩大到 METR 单篇评估和系统卡里引用的 METR 测量（第 2 节）。下面是还没做的调研。
 - 目标：2027 年前沿能力不只靠 Epoch ECI 一条序列，尤其要用近期新出的 benchmark 和新指标。
+- 查过一部分（2026-12-29，`sync/drafts/singularity-index.md` 第 3 节）：Singularity Index 列的能力指标里没有合格的，多数已在 Epoch 能力指数的成分里。三家系统卡、METR 单篇评估、实验室内部指数还没查。
 - 要做的：
   1. 调研候选。要求：
      - 覆盖三家前沿实验室的最新模型，持续更新；
@@ -251,4 +259,5 @@ npm run sync:report -- --write-state
 **3. 起点的 ECI 前沿改用 174.70（用户 2026-12-28 定）**
 
 - 用 Claude Opus 5.6（2026-12-21，区间 169.98–180.18，Epoch 表 12-28 版），不用邀请制的 GPT-Ada（177.25）。
+- Epoch 12-29 又重算过，同一款变成 175.79（171.18–181.27）。修订时先问用户用哪一版。
 - 按第 5 节当模型修订做：`ECI_FRONTIER_START` 和它的区间、`ANCHORS` 里对应的条目、由它推出的 2026 年翻倍时间，以及文档里引用 172.9 的地方。Epoch 重算过旧模型的分数，对照用的旧值要取同一版的表。游戏层的 Grok 差距不动。
