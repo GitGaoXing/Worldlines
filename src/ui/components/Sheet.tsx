@@ -4,6 +4,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { useId } from '../charts/scale';
+import { t } from '../i18n/lang';
 
 export interface SheetProps {
   open: boolean;
@@ -46,7 +47,7 @@ export function Sheet({ open, title, onClose, actions, children, dismissible = t
         <header class="sheet__head">
           <h2 class="sheet__title" id={`${id}-title`}>{title}</h2>
           {dismissible && (
-            <button type="button" class="icon-btn" aria-label="关闭" onClick={onClose}>
+            <button type="button" class="icon-btn" aria-label={t('关闭', 'Close')} onClick={onClose}>
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                 <path d="M4 4l10 10M14 4L4 14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
               </svg>

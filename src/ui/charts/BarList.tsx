@@ -4,6 +4,7 @@ import type { BarItem } from './types';
 import { ChartState } from './ChartState';
 import { formatSigned } from '../format';
 import { Tag } from '../components/Tag';
+import { t as tr } from '../i18n/lang';
 
 export interface BarListProps {
   items: BarItem[];
@@ -63,7 +64,7 @@ export function BarList(props: BarListProps) {
                 />
               </span>
               <span class="barlist__value num">
-                <span class="sr-only">{poleLabels ? (neg ? poleLabels[0] : poleLabels[1]) + '，' : ''}</span>
+                <span class="sr-only">{poleLabels ? (neg ? poleLabels[0] : poleLabels[1]) + tr('，', ', ') : ''}</span>
                 {format(it.value)}
               </span>
             </li>
@@ -71,7 +72,10 @@ export function BarList(props: BarListProps) {
         })}
       </ul>
       {limit && sorted.length > limit && (
-        <figcaption class="barlist__more">另有 {sorted.length - limit} 个参数的相关绝对值更小，未列出</figcaption>
+        <figcaption class="barlist__more">{tr(
+          `另有 ${sorted.length - limit} 个参数的相关绝对值更小，未列出`,
+          `${sorted.length - limit} more parameters with weaker correlations are not listed`,
+        )}</figcaption>
       )}
     </figure>
   );

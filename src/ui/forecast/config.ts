@@ -1,6 +1,8 @@
 // config.ts — 推演报告页的界面设置：跑多少条、种子、终点选项、个人面板的示例构成。
 // 这些是界面上的选择，不是模型参数；模型的数一律从 src/data 读。
 
+import { t } from '../i18n/lang';
+import { PRESETS_EN } from '../i18n/en';
 import { CATS, MODEL_PROTOTYPE, MODEL_VERSION, PRIORS, T_END } from '../../data/priors';
 
 /**
@@ -26,7 +28,10 @@ export const DEFAULT_HORIZON = T_END;
 export const PREVIEW_FRACTIONS: readonly number[] = [0.1, 0.4];
 
 /** 模型版本的说法。 */
-export const MODEL_LABEL = `世界模型 ${MODEL_VERSION}（src/sim/world.ts，对应原型 ${MODEL_PROTOTYPE}）`;
+export const modelLabel = (): string => t(
+  `世界模型 ${MODEL_VERSION}（src/sim/world.ts，对应原型 ${MODEL_PROTOTYPE}）`,
+  `World model ${MODEL_VERSION} (src/sim/world.ts, matching the prototype ${MODEL_PROTOTYPE})`,
+);
 
 /** 模型版本加先验表与六类工作设定的指纹（FNV-1a 32 位）：版本或数字一变，缓存就作废。 */
 export function modelFingerprint(): string {
@@ -45,3 +50,5 @@ export const MIX_PRESETS: readonly MixPreset[] = [
   { id: 'clinical', label: '示例：持证的现场服务', weights: { inPersonRelational: 40, licensedAccountable: 35, physUnstructured: 25 } },
   { id: 'factory', label: '示例：工厂与仓储', weights: { physStructured: 65, physUnstructured: 20, remoteRoutine: 15 } },
 ];
+
+export const presetLabel = (p: MixPreset): string => t(p.label, PRESETS_EN[p.id] ?? p.label);

@@ -6,6 +6,7 @@ import type { CdfPoint } from './types';
 import { ChartState } from './ChartState';
 import { clampTo, clipByT, linear, tickAnchor, useId, useWidth, yearTicks } from './scale';
 import { formatPct, formatYearMonth, formatYearTick } from '../format';
+import { t as tr } from '../i18n/lang';
 
 export interface CdfChartProps {
   /** 累积分布上的点，按 t 升序或乱序均可；p 应单调不减。 */
@@ -71,13 +72,15 @@ export function CdfChart({ points: raw, prior: priorRaw, domain, label, height =
 
   const readT = hoverT ?? (Number.isFinite(median) ? median : null);
   const readP = readT === null ? NaN : cdfAt(points, readT);
+  const priorNote = (v: string) => tr(`（先验 ${v}）`, ` (prior ${v})`);
   const readout =
     readT === null
-      ? `到推演终点仍不到一半的世界线发生`
+      ? tr('到推演终点仍不到一半的世界线发生', 'Fewer than half of worldlines get there before the forecast ends')
       : hoverT === null
-        ? `中位 ${formatYearMonth(readT)}：一半的世界线已发生` +
-          (priorPts ? `（先验 ${Number.isFinite(priorMedian) ? formatYearMonth(priorMedian) : '终点之后'}）` : '')
-        : `到 ${formatYearMonth(readT)}：${formatPct(readP)} 的世界线已发生` + (priorPts ? `（先验 ${formatPct(cdfAt(priorPts, readT))}）` : '');
+        ? tr(`中位 ${formatYearMonth(readT)}：一半的世界线已发生`, `Median ${formatYearMonth(readT)}: reached in half of worldlines`) +
+          (priorPts ? priorNote(Number.isFinite(priorMedian) ? formatYearMonth(priorMedian) : tr('终点之后', 'after the end')) : '')
+        : tr(`到 ${formatYearMonth(readT)}：${formatPct(readP)} 的世界线已发生`, `By ${formatYearMonth(readT)}: reached in ${formatPct(readP)} of worldlines`) +
+          (priorPts ? priorNote(formatPct(cdfAt(priorPts, readT))) : '');
 
   const toT = (clientX: number, el: Element) => {
     const rect = el.getBoundingClientRect();
@@ -87,13 +90,13 @@ export function CdfChart({ points: raw, prior: priorRaw, domain, label, height =
   };
 
   const summary =
-    `${label}的累积分布。` +
-    (Number.isFinite(median) ? `中位 ${formatYearMonth(median)}。` : '') +
+    tr(`${label}的累积分布。`, `Cumulative distribution of ${label}. `) +
+    (Number.isFinite(median) ? tr(`中位 ${formatYearMonth(median)}。`, `Median ${formatYearMonth(median)}. `) : '') +
     [0.1, 0.9].map((q) => {
       const t = cdfInverse(points, q);
-      return Number.isFinite(t) ? `${formatPct(q)} 的世界线在 ${formatYearMonth(t)} 前发生。` : '';
+      return Number.isFinite(t) ? tr(`${formatPct(q)} 的世界线在 ${formatYearMonth(t)} 前发生。`, `Reached in ${formatPct(q)} of worldlines by ${formatYearMonth(t)}. `) : '';
     }).join('') +
-    (end && end.p < 1 ? `到图上最后一个时刻共 ${formatPct(end.p)}。` : '');
+    (end && end.p < 1 ? tr(`到图上最后一个时刻共 ${formatPct(end.p)}。`, `${formatPct(end.p)} by the last date on the chart.`) : '');
 
   return (
     <div class="cdf" ref={ref}>

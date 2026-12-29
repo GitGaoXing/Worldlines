@@ -4,12 +4,13 @@
 import type { SignpostKind } from './labels';
 import type { SignpostData, Tri } from './types';
 import { formatHours, formatNumber, formatPct } from '../format';
+import { t as tr } from '../i18n/lang';
 
 export function formatSignpost(kind: SignpostKind, v: number): string {
   switch (kind) {
-    case 'days': return `${Math.round(v)} 天`;
+    case 'days': return tr(`${Math.round(v)} 天`, `${Math.round(v)} days`);
     case 'hours': return formatHours(v);
-    case 'oomPerYear': return `${v.toFixed(2)} 量级/年`;
+    case 'oomPerYear': return tr(`${v.toFixed(2)} 量级/年`, `${v.toFixed(2)} OOM/year`);
     case 'gw': return `${formatNumber(v)} GW`;
     case 'share': return formatPct(v);
   }
@@ -17,7 +18,7 @@ export function formatSignpost(kind: SignpostKind, v: number): string {
 
 /** 只写数，不写单位（区间的前半段用）。 */
 function bare(kind: SignpostKind, v: number): string {
-  return formatSignpost(kind, v).replace(/\s*(天|h|量级\/年|GW)$/, '');
+  return formatSignpost(kind, v).replace(/\s*(天|days|h|量级\/年|OOM\/year|GW)$/, '');
 }
 
 export function SignpostList({ data }: { data: SignpostData }) {
@@ -60,7 +61,8 @@ export function SignpostList({ data }: { data: SignpostData }) {
           </section>
         );
       })}
-      <p class="fineprint">粗体是中位数，后面是四分位区间（一半世界线落在其中）。{data.rows.some((r) => r.kind === 'hours') ? '时间跨度的小条用对数刻度。' : ''}</p>
+      <p class="fineprint">{tr('粗体是中位数，后面是四分位区间（一半世界线落在其中）。', 'Bold is the median, followed by the interquartile range (half of worldlines fall inside). OOM = orders of magnitude. ')}
+        {data.rows.some((r) => r.kind === 'hours') ? tr('时间跨度的小条用对数刻度。', 'The time horizon strips use a log scale.') : ''}</p>
     </div>
   );
 }

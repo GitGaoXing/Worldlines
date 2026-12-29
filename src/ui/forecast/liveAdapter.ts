@@ -1,4 +1,4 @@
-// liveAdapter.ts — 把实时推演的 Ensemble / EnsembleSummary / PersonalView 转成图表组件的输入。纯函数，没有 DOM。
+// liveAdapter.ts — 把实时推演的 Ensemble / EnsembleSummary / PersonalView 转成图表组件的输入。没有 DOM；名称按当前页面的语言取，其余只看输入。
 //
 // 口径：
 // - summary 里“落在未发生那部分质量里”的分位数是 NaN；图表行里换成 +∞（画成越过右边界的箭头，文字写“之后”）。
@@ -11,7 +11,8 @@ import { weightedQuantiles, weightedShare } from '../../forecast/stats';
 import { BY_YEAR_MILESTONES } from '../../forecast/montecarlo';
 import type { MilestoneKey } from '../../sim/world';
 import type { BandPoint, BandSeries, BarItem, CdfPoint, IntervalRow, ProbRow, SeriesRole } from '../charts/types';
-import { SENS_LABELS, SENS_ORDER, SIGNPOST_GROUP_LABELS, SIGNPOST_OBSERVABLES, milestoneInfo, paramInfo } from './labels';
+import { SENS_ORDER, SIGNPOST_OBSERVABLES, milestoneInfo, paramInfo, sensLabel, signpostGroupLabel, signpostText } from './labels';
+import { t as tr } from '../i18n/lang';
 import type { SensitivitySet, SignpostData, Tri } from './types';
 
 const inf = (x: number): number => (x === x ? x : Infinity);
@@ -63,7 +64,7 @@ export function byYearTable(s: EnsembleSummary): { years: number[]; rows: ProbRo
 export function sensitivitySets(s: EnsembleSummary): SensitivitySet[] {
   return SENS_ORDER.filter((k) => s.sensitivity[k]).map((k) => ({
     key: k,
-    label: SENS_LABELS[k] ?? milestoneInfo(k).short,
+    label: sensLabel(k),
     items: s.sensitivity[k].filter(([, v]) => Number.isFinite(v)).map(([pk, v]): BarItem => {
       const p = paramInfo(pk);
       return { key: pk, label: p.label, sublabel: p.symbol, value: v, tier: p.tier ?? undefined };
@@ -82,9 +83,9 @@ export function sensitivityRanking(s: EnsembleSummary): string[] {
 export function signpostData(s: EnsembleSummary): SignpostData {
   const groupKeys = Object.keys(s.signposts);
   return {
-    groups: groupKeys.map((g) => ({ key: g, label: SIGNPOST_GROUP_LABELS[g] ?? g, share: s.signposts[g].share })),
+    groups: groupKeys.map((g) => ({ key: g, label: signpostGroupLabel(g), share: s.signposts[g].share })),
     rows: SIGNPOST_OBSERVABLES.map((o) => ({
-      key: o.key, label: o.label, kind: o.kind, hint: o.hint,
+      key: o.key, ...signpostText(o), kind: o.kind,
       values: groupKeys.map((g): Tri | null => {
         const v = (s.signposts[g] as unknown as Record<string, unknown>)[o.key];
         if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) return null;
@@ -159,17 +160,17 @@ export function groupTable(e: Ensemble, weights: ArrayLike<number> | null): Grou
     const [q1, q2] = weightedQuantiles(v, weights, [1 / 3, 2 / 3]);
     const sym = paramInfo('v').symbol;
     groups.push(
-      { label: `${sym} 最高的三分之一`, pick: (i) => v[i] > q2 },
-      { label: `${sym} 居中的三分之一`, pick: (i) => v[i] > q1 && v[i] <= q2 },
-      { label: `${sym} 最低的三分之一`, pick: (i) => v[i] <= q1 },
+      { label: tr(`${sym} 最高的三分之一`, `Highest third of ${sym}`), pick: (i) => v[i] > q2 },
+      { label: tr(`${sym} 居中的三分之一`, `Middle third of ${sym}`), pick: (i) => v[i] > q1 && v[i] <= q2 },
+      { label: tr(`${sym} 最低的三分之一`, `Lowest third of ${sym}`), pick: (i) => v[i] <= q1 },
     );
   }
   const stall = P.stall;
   if (stall) {
-    groups.push({ label: '撞墙情景发生', pick: (i) => stall[i] > 1 }, { label: '撞墙情景没发生', pick: (i) => !(stall[i] > 1) });
+    groups.push({ label: tr('撞墙情景发生', 'Wall scenario happens'), pick: (i) => stall[i] > 1 }, { label: tr('撞墙情景没发生', 'No wall scenario'), pick: (i) => !(stall[i] > 1) });
   }
   const winter = P.winter, gov = P.gov;
-  if (winter && gov) groups.push({ label: '寒冬和监管减速都没发生', pick: (i) => winter[i] === 0 && gov[i] === 0 });
+  if (winter && gov) groups.push({ label: tr('寒冬和监管减速都没发生', 'No winter and no regulatory slowdown'), pick: (i) => winter[i] === 0 && gov[i] === 0 });
   const rows = groups.map((g): GroupRow => {
     const gw = new Float64Array(n);
     for (let i = 0; i < n; i++) gw[i] = g.pick(i) ? (weights ? weights[i] : 1) : 0;

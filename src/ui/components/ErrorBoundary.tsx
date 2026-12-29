@@ -4,15 +4,16 @@
 
 import { Component, type ComponentChildren } from 'preact';
 import { Card } from './Basics';
+import { t } from '../i18n/lang';
 
 /** 说明卡本身（样例页也用它）。 */
 export function ErrorNotice({ message, onReload }: { message: string; onReload: () => void }) {
   return (
     <div class="error-notice" role="alert">
-      <Card title="这一页显示时出错了" level={2} tone="warn">
-        <p class="body-text">游戏进度每 10 秒自动保存一次，不受影响。刷新页面，然后在游戏的开局页点“继续”。</p>
-        <p class="fineprint error-notice__detail">错误信息：{message}</p>
-        <button type="button" class="btn btn--primary" onClick={onReload}>刷新页面</button>
+      <Card title={t('这一页显示时出错了', 'Something went wrong while showing this page')} level={2} tone="warn">
+        <p class="body-text">{t('游戏进度每 10 秒自动保存一次，不受影响。刷新页面，然后在游戏的开局页点“继续”。', 'Reload the page to run the forecast again. Your settings are saved in this browser and are not affected.')}</p>
+        <p class="fineprint error-notice__detail">{t('错误信息：', 'Error message: ')}{message}</p>
+        <button type="button" class="btn btn--primary" onClick={onReload}>{t('刷新页面', 'Reload')}</button>
       </Card>
     </div>
   );

@@ -1,9 +1,11 @@
-// format.ts — 界面上所有数字的格式化。纯函数，无 DOM，结果与运行环境的区域设置无关。
+// format.ts — 界面上所有数字的格式化。无 DOM，结果与运行环境的区域设置无关，只看当前页面的语言（i18n/lang.ts，默认中文）。
 //
 // 约定：
 // - 负号一律用 U+2212（−），与正文里的减号一致，数字列也能对齐。
 // - 有效数字默认 3 位，末尾的 0 去掉（1.50M → 1.5M）。
 // - 数值和单位之间留一个空格（12 万、40 h、1.2 GW）；k/M/G… 这类前缀紧贴数字（1.23M）。
+
+import { getLang, t as tr } from './i18n/lang';
 
 const MINUS = '−';
 
@@ -88,10 +90,30 @@ const CN_UNITS: readonly [number, string][] = [
   [1e4, '万'],
 ];
 
+/** 英文数量单位。 */
+const EN_UNITS: readonly [number, string][] = [
+  [1e12, 'trillion'],
+  [1e9, 'billion'],
+  [1e6, 'million'],
+];
+
+const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+const plural = (text: string, unit: string): string => `${text} ${unit}${text === '1' ? '' : 's'}`;
+
 /** 一个中文单位里的数值：≥100 不留小数，≥10 留 1 位，否则 2 位；去掉末尾的 0。 */
 function cnScaled(scaled: number): string {
   const d = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
   return fixedTrim(scaled, d);
+}
+
+/** 英文：把 abs 拆成「数值 + 单位」，一百万以下不用单位；舍入后进位到下一级（999.9995 million → 1 billion）。 */
+function enSplit(abs: number): { text: string; unit: string } | null {
+  for (let i = 0; i < EN_UNITS.length; i++) {
+    const [base, unit] = EN_UNITS[i];
+    if (abs >= base * 0.9995) return { text: cnScaled(abs / base), unit };
+  }
+  return null;
 }
 
 /** 把 abs 拆成「数值 + 中文单位」；舍入后进位到下一级单位（9,999.6 万 → 1 亿）。 */
@@ -116,19 +138,24 @@ export function formatCount(n: number): string {
   if (!Number.isFinite(n)) return formatNonFinite(n);
   const abs = Math.abs(n);
   if (abs >= 1e16) return formatSci(n);
-  const cn = cnSplit(abs);
+  const cn = getLang() === 'en' ? enSplit(abs) : cnSplit(abs);
   if (!cn) return sign(n) + fixedTrim(abs, abs < 10 ? 1 : 0);
   return `${sign(n)}${cn.text} ${cn.unit}`;
 }
 
 /**
  * 金额（美元），按中文读者的习惯：9,500 美元、3.2 万美元、1,500 亿美元、1.2 万亿美元。
- * 到 1 万万亿（1e16）以上，中文单位已经不好读，改用大数规则：12P 美元、1.23e21 美元。
+ * 英文写成 $150 billion。到 1 万万亿（1e16）以上，中文单位已经不好读，改用大数规则：12P 美元、1.23e21 美元。
  */
 export function formatUsd(x: number, opts: { unit?: boolean } = {}): string {
-  const suffix = opts.unit === false ? '' : '美元';
   if (!Number.isFinite(x)) return formatNonFinite(x);
   const abs = Math.abs(x);
+  if (getLang() === 'en') {
+    const u = abs >= 1e16 ? null : enSplit(abs);
+    const body = abs >= 1e16 ? formatBig(abs) : u ? `${u.text} ${u.unit}` : fixedTrim(abs, abs < 100 ? 2 : 0);
+    return `${sign(x)}${opts.unit === false ? '' : '$'}${body}`;
+  }
+  const suffix = opts.unit === false ? '' : '美元';
   if (abs >= 1e16) return `${formatBig(x)}${suffix ? ' ' + suffix : ''}`;
   const cn = cnSplit(abs);
   if (!cn) return `${sign(x)}${fixedTrim(abs, abs < 100 ? 2 : 0)}${suffix ? ' ' + suffix : ''}`;
@@ -192,21 +219,22 @@ export function yearMonth(t: number): { year: number; month: number } {
 export function formatIsoDate(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return iso;
+  if (getLang() === 'en') return `${EN_MONTHS[Number(m[2]) - 1] ?? m[2]} ${Number(m[3])}, ${m[1]}`;
   return `${m[1]} 年 ${Number(m[2])} 月 ${Number(m[3])} 日`;
 }
 
-/** 小数年 → “2032 年 4 月”。 */
+/** 小数年 → “2032 年 4 月”；英文 “Apr 2032”。 */
 export function formatYearMonth(t: number): string {
   if (!Number.isFinite(t)) return '—';
   const { year, month } = yearMonth(t);
-  return `${year} 年 ${month} 月`;
+  return tr(`${year} 年 ${month} 月`, `${EN_MONTHS[month - 1]} ${year}`);
 }
 
-/** 小数年的紧凑形式，用于坐标轴读数和表格：2032.3 → “2032/4”。 */
+/** 小数年的紧凑形式，用于坐标轴读数和表格：2032.3 → “2032/4”；英文写 “Apr 2032”（2032/4 英文读者容易读成比值）。 */
 export function formatYearCompact(t: number): string {
   if (!Number.isFinite(t)) return '—';
   const { year, month } = yearMonth(t);
-  return `${year}/${month}`;
+  return tr(`${year}/${month}`, `${EN_MONTHS[month - 1]} ${year}`);
 }
 
 /** 坐标轴的年份刻度：2032 → “2032”；short 时 → “’32”（同一世纪内的窄屏刻度）。 */
@@ -222,6 +250,14 @@ export function formatDuration(years: number): string {
   const neg = years < 0 ? MINUS : '';
   const y = Math.abs(years);
   const days = y * 365.25;
+  if (getLang() === 'en') {
+    if (days < 14) return neg + plural(String(Math.max(0, Math.round(days))), 'day');
+    if (days < 60) return neg + plural(String(Math.round(days / 7)), 'week');
+    const mo = Math.round(y * 12);
+    if (mo < 12) return neg + plural(String(mo), 'month');
+    if (y < 2) return neg + plural('1', 'year') + (mo > 12 ? ` ${plural(String(mo - 12), 'month')}` : '');
+    return neg + plural(fixedTrim(y, y < 10 ? 1 : 0), 'year');
+  }
   if (days < 14) return `${neg}${Math.max(0, Math.round(days))} 天`;
   if (days < 60) return `${neg}${Math.round(days / 7)} 周`;
   const months = Math.round(y * 12);
@@ -252,6 +288,11 @@ export function formatHours(h: number): string {
 /** 把工时折成人力：约 1 人周、约 7.4 人月、约 4.5 人年。 */
 export function formatPersonTime(h: number): string {
   if (!Number.isFinite(h) || h <= 0) return '—';
+  if (getLang() === 'en') {
+    const [n, unit] = h < HOURS_PER_PERSON_MONTH * 0.95 ? [h / HOURS_PER_PERSON_WEEK, 'person-week']
+      : h < HOURS_PER_PERSON_YEAR ? [h / HOURS_PER_PERSON_MONTH, 'person-month'] : [h / HOURS_PER_PERSON_YEAR, 'person-year'];
+    return `about ${plural(fixedTrim(n, n >= 10 ? 0 : 1), unit)}`;
+  }
   if (h < HOURS_PER_PERSON_MONTH * 0.95) return `约 ${fixedTrim(h / HOURS_PER_PERSON_WEEK, h < 10 * HOURS_PER_PERSON_WEEK ? 1 : 0)} 人周`;
   if (h < HOURS_PER_PERSON_YEAR) return `约 ${fixedTrim(h / HOURS_PER_PERSON_MONTH, 1)} 人月`;
   const py = h / HOURS_PER_PERSON_YEAR;
@@ -260,7 +301,7 @@ export function formatPersonTime(h: number): string {
 
 /** 时间跨度读数加人力折算：“9,000 h（约 4.5 人年）”。 */
 export function formatHoursWithWork(h: number): string {
-  return `${formatHours(h)}（${formatPersonTime(h)}）`;
+  return tr(`${formatHours(h)}（${formatPersonTime(h)}）`, `${formatHours(h)} (${formatPersonTime(h)})`);
 }
 
 // ============================================================================

@@ -4,6 +4,7 @@
 import type { ProbRow } from './types';
 import { ChartState } from './ChartState';
 import { formatPct } from '../format';
+import { t as tr } from '../i18n/lang';
 
 export interface ProbTableProps {
   years: number[];
@@ -25,7 +26,7 @@ function cellStyle(p: number | null) {
   return { background: `color-mix(in oklab, var(--seq-strong) ${pct}%, var(--surface-1))` };
 }
 
-export function ProbTable({ years, rows, caption, rowHeader = '里程碑', selectedKey, onSelect, loading, emptyText }: ProbTableProps) {
+export function ProbTable({ years, rows, caption, rowHeader = tr('里程碑', 'Milestone'), selectedKey, onSelect, loading, emptyText }: ProbTableProps) {
   if (loading || rows.length === 0) return <ChartState loading={loading} emptyText={emptyText} height={200} />;
   return (
     <div class="prob-table-wrap" tabIndex={0} role="region" aria-label={caption}>

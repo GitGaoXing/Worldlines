@@ -91,3 +91,5 @@
 /* 网格子项默认 min-width: auto，会被按像素宽度画出的 svg 或长按钮撑宽；一律允许收缩。 */
 .card > *, .beliefs > *, .obs > *, .personal > *, .obs__group > *, .report__header > *, .run-panel > * { min-width: 0; }
 .preset-row .btn { white-space: normal; text-align: left; line-height: 1.3; padding-top: 6px; padding-bottom: 6px; }
+/* 英文的等级名称比中文长，单独占一行 */
+.tier-list:lang(en) li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
