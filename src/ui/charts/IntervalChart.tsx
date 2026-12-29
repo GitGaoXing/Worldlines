@@ -6,6 +6,7 @@ import { ChartState } from './ChartState';
 import { clampTo, linear, tickAnchor, useWidth, yearTicks, type Scale } from './scale';
 import { formatPct, formatYearCompact, formatYearMonth, formatYearTick } from '../format';
 import { Tag } from '../components/Tag';
+import { t as tr } from '../i18n/lang';
 
 export interface IntervalChartProps {
   rows: IntervalRow[];
@@ -27,11 +28,11 @@ const BAR_H = 22;
 /** reached 低于这个值才注明“仍未发生”（0.5% 以下不提，避免噪声）。 */
 const UNREACHED_NOTE_MIN = 0.005;
 /** 分位数落在“到终点仍未发生”那部分时是 +∞，文字写“之后”。 */
-const yc = (v: number): string => (v === Infinity ? '之后' : formatYearCompact(v));
-const ym = (v: number): string => (v === Infinity ? '推演终点之后' : formatYearMonth(v));
+const yc = (v: number): string => (v === Infinity ? tr('之后', 'later') : formatYearCompact(v));
+const ym = (v: number): string => (v === Infinity ? tr('推演终点之后', 'after the forecast ends') : formatYearMonth(v));
 
 export function IntervalChart(props: IntervalChartProps) {
-  const { rows, domain, horizonLabel = '推演终点', selectedKey, onSelect, title, showTier, loading, emptyText } = props;
+  const { rows, domain, horizonLabel = tr('推演终点', 'the end of the forecast'), selectedKey, onSelect, title, showTier, loading, emptyText } = props;
   const [ref, width] = useWidth<HTMLDivElement>();
 
   const x = linear(domain, [PAD_X, Math.max(PAD_X + 1, width - PAD_X)]);
@@ -84,9 +85,15 @@ function IntervalRowView({ row: r, x, ticks, width, domain, selected, onSelect, 
   const unreached = 1 - r.reached;
   const mid = BAR_H / 2;
   const medianIn = r.p50 >= d0 && r.p50 <= d1;
+  const unreachedText = tr(
+    `${formatPct(unreached)} 的世界线到 ${horizonLabel}仍未发生`,
+    `Not reached by ${horizonLabel} in ${formatPct(unreached)} of worldlines`,
+  );
   const label =
-    `${r.label}：中位 ${ym(r.p50)}，80% 区间 ${ym(r.p10)} 至 ${ym(r.p90)}` +
-    (unreached >= UNREACHED_NOTE_MIN ? `；${formatPct(unreached)} 的世界线到 ${horizonLabel}仍未发生` : '');
+    tr(
+      `${r.label}：中位 ${ym(r.p50)}，80% 区间 ${ym(r.p10)} 至 ${ym(r.p90)}`,
+      `${r.label}: median ${ym(r.p50)}, 80% interval ${ym(r.p10)} to ${ym(r.p90)}`,
+    ) + (unreached >= UNREACHED_NOTE_MIN ? tr('；', '. ') + unreachedText : '');
 
   const body = (
     <>
@@ -109,14 +116,16 @@ function IntervalRowView({ row: r, x, ticks, width, domain, selected, onSelect, 
         {medianIn && <rect x={x(r.p50) - 2} y={mid - 9} width={4} height={18} rx={2} class="ivl-median" />}
       </svg>
       {unreached >= UNREACHED_NOTE_MIN && (
-        <span class="ivl-row__note">{formatPct(unreached)} 的世界线到 {horizonLabel}仍未发生</span>
+        <span class="ivl-row__note">{unreachedText}</span>
       )}
       {selected && (
         <span class="ivl-row__detail">
           {r.sublabel && <span class="ivl-row__sub">{r.sublabel}</span>}
           <span class="ivl-row__q num">
-            中位 {ym(r.p50)} · 一半世界线在 {yc(r.p25)}–{yc(r.p75)} · 八成在{' '}
-            {yc(r.p10)}–{yc(r.p90)}
+            {tr(
+              `中位 ${ym(r.p50)} · 一半世界线在 ${yc(r.p25)}–${yc(r.p75)} · 八成在 ${yc(r.p10)}–${yc(r.p90)}`,
+              `Median ${ym(r.p50)} · half of worldlines ${yc(r.p25)} – ${yc(r.p75)} · 80% ${yc(r.p10)} – ${yc(r.p90)}`,
+            )}
           </span>
         </span>
       )}
@@ -144,15 +153,15 @@ function IntervalLegend() {
     <div class="chart-legend" aria-hidden="true">
       <span class="chart-legend__item">
         <svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" class="ivl-whisker" /></svg>
-        八成世界线（p10–p90）
+        {tr('八成世界线（p10–p90）', '80% of worldlines (p10–p90)')}
       </span>
       <span class="chart-legend__item">
         <svg width="18" height="10"><rect x="1" y="0" width="16" height="10" rx="3" class="ivl-box" /></svg>
-        一半世界线
+        {tr('一半世界线', 'Half of worldlines')}
       </span>
       <span class="chart-legend__item">
         <svg width="6" height="14"><rect x="1" y="0" width="4" height="14" rx="2" class="ivl-median" /></svg>
-        中位
+        {tr('中位', 'Median')}
       </span>
     </div>
   );

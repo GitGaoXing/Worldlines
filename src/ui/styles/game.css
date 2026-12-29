@@ -153,6 +153,7 @@
   padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm);
 }
 .vrow:last-child { border-bottom: 0; }
+.vrow:lang(en) { grid-template-columns: minmax(7.5em, 1fr) minmax(0, auto); }
 .vrow__label { color: var(--text-2); min-width: 0; }
 .vrow__value { text-align: right; font-weight: var(--fw-medium); color: var(--text-1); min-width: 0; overflow-wrap: anywhere; }
 .vrow__detail { display: block; font-size: var(--fs-xs); font-weight: var(--fw-regular); color: var(--text-2); }

@@ -137,6 +137,9 @@
   justify-content: center; min-height: var(--tabbar-h); padding: 0 2px;
   font-size: var(--fs-sm, 13px); flex-direction: column; gap: 4px;
 }
+/* 英文页签长短不一：按文字宽度分，九个页签在 390 px 下也放得下 */
+.tabs--bottom:lang(en) { grid-auto-columns: auto; justify-content: space-between; }
+.tabs--bottom:lang(en) .tabs__item { font-size: 11.5px; padding: 0 1px; }
 .tabs--bottom .tabs__item::before {
   content: ""; width: 20px; height: 3px; border-radius: 3px; background: transparent;
   transition: background var(--dur-fast) var(--ease);

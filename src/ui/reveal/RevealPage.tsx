@@ -18,6 +18,8 @@ import { metaSession, useMeta } from '../meta/metaSession';
 import { runKeyOf, summaryForReveal } from '../meta/runMeta';
 import { buildRevealModel, type RevealModel } from './revealModel';
 import { RevealView, type RevealStatus } from './RevealView';
+import { getLang, t as tr } from '../i18n/lang';
+import { txView } from '../i18n/simText';
 
 /** 把这一局写进跨局存档（已经写过就什么都不做）。 */
 function recordReveal(m: RevealModel): void {
@@ -47,7 +49,7 @@ export function RevealPage() {
   const cacheData = useMemo(() => (s ? cache.read(runKey) : null), [s, runKey, cacheVer]);
   const m = useMemo(
     () => (s ? buildRevealModel({ s, meta, runKey, cache: cacheData, prior, panelLate }) : null),
-    [s, meta, runKey, cacheData, prior, panelLate],
+    [s, meta, runKey, cacheData, prior, panelLate, getLang()],
   );
   const panelTodo = m ? m.needPanel.filter((r) => !panelFailed.current.has(r.q.id)) : [];
 
@@ -105,13 +107,13 @@ export function RevealPage() {
   }, [m, priorSettled, panelTodo.length]);
 
   if (!s || !m) {
-    return <div class="reveal"><div class="reveal__inner"><p class="body-text">这一局还没有结局，不能揭晓。</p></div></div>;
+    return <div class="reveal"><div class="reveal__inner"><p class="body-text">{tr('这一局还没有结局，不能揭晓。', 'This run has no ending yet and cannot be revealed.')}</p></div></div>;
   }
 
   const status: RevealStatus = {
     prior: priorState.st, priorProgress: priorState.progress, priorError: priorState.error, panelLeft: panelTodo.length, panelError,
   };
-  const buy = (id: CatalogId) => setBuyError(metaSession().buy(id) ? metaSession().saveError() : '洞见不够，或者已经解锁过了。');
+  const buy = (id: CatalogId) => setBuyError(metaSession().buy(id) ? metaSession().saveError() : tr('洞见不够，或者已经解锁过了。', 'Not enough insight, or already unlocked.'));
   const nextRun = () => {
     if (!confirmNext) { setConfirmNext(true); return; }
     recordReveal(m);   // 等不及参照算完：按已有的参照写（已经写过就不动）
@@ -125,16 +127,14 @@ export function RevealPage() {
   const footer = (
     <div class="reveal__footer">
       <button type="button" class={`btn ${confirmNext ? 'btn--danger' : 'btn--primary'}`} onClick={nextRun}>
-        {confirmNext ? '再点一次：删除这一局的存档，回到开局页' : '开始下一局'}
+        {confirmNext ? tr('再点一次：删除这一局的存档，回到开局页', 'Tap again: delete this run’s save and return to the start page') : tr('开始下一局', 'Start the next run')}
       </button>
       {confirmNext && (
-        <p class="fineprint">
-          这一局的存档与年度检查点会删除；揭晓记录、洞见和每道题第一次的作答留在跨局存档里。
-          {pending ? '参照答题者还没算完，现在离开就按已经算出来的参照记校准分。' : ''}
+        <p class="fineprint">{tr(<>这一局的存档与年度检查点会删除；揭晓记录、洞见和每道题第一次的作答留在跨局存档里。{pending ? tr('参照答题者还没算完，现在离开就按已经算出来的参照记校准分。', 'The reference answerers are not finished; if you leave now, calibration is scored against those already computed.') : ''}</>, <>This run’s save and yearly checkpoints will be deleted. The reveal record, insight and first answers stay in the cross-run save. {pending ? tr('参照答题者还没算完，现在离开就按已经算出来的参照记校准分。', 'The reference answerers are not finished; if you leave now, calibration is scored against those already computed.') : ''}</>)}
         </p>
       )}
     </div>
   );
 
-  return <RevealView m={m} meta={meta} status={status} kToday={kardashevToday(s)} onBuy={buy} buyError={buyError} footer={footer} />;
+  return <RevealView m={txView(m)} meta={meta} status={status} kToday={kardashevToday(s)} onBuy={buy} buyError={buyError} footer={footer} />;
 }

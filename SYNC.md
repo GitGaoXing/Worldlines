@@ -52,7 +52,7 @@
   - 95% 区间 `ci95`（或 `logSd`、`sd`、`logitSd`）；
   - `source`：原文链接；
   - `asOf`：数据日期；
-  - `label`：中文说明；
+  - `label`：中文说明，`labelEn`：同一句的英文（英文界面显示它，缺了 `tests/i18n.test.ts` 会失败）；
   - `note`：口径，并写明“已读原文（YYYY-MM-DD）”。
 - id 写成 `<来源>-<量>-<YYYY-MM-DD>`，全小写，例如 `metr-horizon-2027-02-10`。
 - 来源没给区间时，借同一来源最近一条有区间读数的相对宽度，并在 note 写明借自哪条。做法同 `HYPOTHETICAL_READINGS` 里的 200 天。
@@ -76,7 +76,7 @@
 
 事件似然已接进推演模式（`src/forecast/events.ts`）。
 
-- **怎么录：** 现实里发生的事件追加到 `observations.ts` 的 `REAL_EVENTS`。每种至多一件，日期不早于 2027-01-01，不晚于 `REALITY_SYNCED_THROUGH`。
+- **怎么录：** 现实里发生的事件追加到 `observations.ts` 的 `REAL_EVENTS`。每种至多一件，日期不早于 2027-01-01，不晚于 `REALITY_SYNCED_THROUGH`。`label` 和 `labelEn` 都要写。
 - **没录的种类：** 按“截至同步日未发生”进似然。
 - **观测模型：** 每种事件的滞后、时间误差和 ε 都在 `observations.ts`，说明见 `WORLD_MODEL.md`「校准与回测」。
 
@@ -153,7 +153,7 @@ npm run sync:report -- --write-state
 
 1. 写周报 `sync/YYYY-Www.md`（格式见第 8 节）。
 2. `npm test`、`npm run typecheck`、`npm run build` 都要过。
-3. 提交（包括 `sync/state.json`），推本分支，开 PR：
+3. 提交（包括 `sync/state.json`；提交信息用英文，例如 `Reality sync 2027-W02`），推本分支，开 PR：
    - 标题“现实同步 YYYY-Www”；
    - 正文写周报的「结论」、读数带来的移动、修订带来的移动、警报、要用户决定的事。
 4. 自动合并（2026-12-28 用户定）。下面几条都满足，就合并本次的同步 PR；有一条不满足就不合并，在 PR 和最后的回复里写明是哪一条：

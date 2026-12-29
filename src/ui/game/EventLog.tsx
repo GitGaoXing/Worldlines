@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { selectEventLog } from '../../sim/selectors';
 import type { LogEntry, LogTone } from '../../sim/events';
 import { gameStore, useGame } from './session';
+import { t as tr } from '../i18n/lang';
 
 type ShownEntry = LogEntry & { dateText: string };
 
@@ -12,7 +13,7 @@ export const TOAST_MS = 4500;
 /** 日志列表最多显示几条。 */
 const LOG_LIMIT = 50;
 
-const TONE_LABELS: Readonly<Record<LogTone, string>> = { good: '好消息', bad: '坏消息', info: '' };
+const TONE_LABELS: Readonly<Record<LogTone, string>> = { get good() { return tr('好消息', 'Good news'); }, get bad() { return tr('坏消息', 'Bad news'); }, info: '' };
 
 const selectLog = (s: Parameters<typeof selectEventLog>[0]) => selectEventLog(s, LOG_LIMIT);
 
@@ -21,14 +22,14 @@ const keyOf = (e: LogEntry): string => String(e.seq);
 export function EventLog() {
   const log = useGame(selectLog);
   if (!log) return null;
-  if (log.length === 0) return <p class="fineprint">还没有事件。时间走起来以后，完工、发射、决策的结果都记在这里。</p>;
+  if (log.length === 0) return <p class="fineprint">{tr('还没有事件。时间走起来以后，完工、发射、决策的结果都记在这里。', 'No events yet. Once time moves, completions, launches and the results of decisions are recorded here.')}</p>;
   return (
-    <ol class="event-log" aria-label="事件日志，最新的在前">
+    <ol class="event-log" aria-label={tr('事件日志，最新的在前', 'Event log, newest first')}>
       {log.map((e) => (
         <li key={e.seq} class={`event event--${e.tone}`}>
           <span class="event__date num">{e.dateText}</span>
           <span class="event__text">
-            {e.tone !== 'info' && <span class="sr-only">{TONE_LABELS[e.tone]}：</span>}
+            {e.tone !== 'info' && <span class="sr-only">{TONE_LABELS[e.tone]}{tr('：', ': ')}</span>}
             {e.text}
           </span>
         </li>
@@ -67,10 +68,10 @@ export function EventToast() {
   return (
     <div class="toast-slot" aria-live="polite">
       {toast && (
-        <button type="button" class={`toast toast--${toast.entry.tone}`} key={toast.n} onClick={() => setToast(null)} aria-label={`${TONE_LABELS[toast.entry.tone]}：${toast.entry.text}。点按收起`}>
+        <button type="button" class={`toast toast--${toast.entry.tone}`} key={toast.n} onClick={() => setToast(null)} aria-label={tr(`${TONE_LABELS[toast.entry.tone]}：${toast.entry.text}。点按收起`, `${TONE_LABELS[toast.entry.tone]}: ${toast.entry.text}. Tap to dismiss`)}>
           <span class="toast__date num">{toast.entry.dateText}</span>
           <span class="toast__text">{toast.entry.text}</span>
-          {toast.more > 0 && <span class="toast__more">另有 {toast.more} 条</span>}
+          {toast.more > 0 && <span class="toast__more">{tr(<>另有 {toast.more} 条</>, <>{toast.more} more</>)}</span>}
         </button>
       )}
     </div>

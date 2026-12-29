@@ -1,8 +1,15 @@
-// labels.ts — 推演报告里的中文名称与一句话说明。措辞取自 WORLD_MODEL.md。
+// labels.ts — 推演报告里的名称与一句话说明。中文措辞取自 WORLD_MODEL.md；英文在 i18n/en.ts，由下面的取名函数按当前语言选。
 // 参数名称从 src/data/priors.ts 的 PRIORS 只读引用，这里只补符号写法。
 
 import { CATS, PRIORS } from '../../data/priors';
+import { QUANTITY_LABELS, type Observation, type ObservationQuantity } from '../../forecast/calibrate';
+import { EVENT_KIND_LABELS } from '../../forecast/events';
+import type { RealEvent, RealEventKind } from '../../data/observations';
 import type { Tier } from '../charts/types';
+import { getLang, t } from '../i18n/lang';
+import {
+  CAT_EN, EVENT_KINDS_EN, MILESTONES_EN, PARAMS_EN, QUANTITIES_EN, SENS_LABELS_EN, SIGNPOSTS_EN, SIGNPOST_GROUPS_EN, UNITS_EN, messageEn,
+} from '../i18n/en';
 
 export type MilestoneGroup = 'core' | 'work' | 'economy' | 'space' | 'category';
 
@@ -82,7 +89,8 @@ const CATEGORY_MS: Record<string, MilestoneInfo> = Object.fromEntries(
 export const MILESTONES: Record<string, MilestoneInfo> = { ...BASE, ...CATEGORY_MS };
 
 export function milestoneInfo(key: string): MilestoneInfo {
-  return MILESTONES[key] ?? { name: key, short: key, desc: '', tier: 'C', group: 'core' };
+  const zh = MILESTONES[key] ?? { name: key, short: key, desc: '', tier: 'C', group: 'core' };
+  return getLang() === 'en' ? { ...zh, ...MILESTONES_EN[key] } : zh;
 }
 
 /**
@@ -108,13 +116,25 @@ const PRIOR_BY_KEY = new Map(PRIORS.map((p) => [p.key as string, p]));
 
 export function paramInfo(key: string): ParamInfo {
   const p = PRIOR_BY_KEY.get(key);
+  const en = getLang() === 'en' ? PARAMS_EN[key] : undefined;
   return {
-    label: p?.label ?? key,
-    symbol: PARAM_SYMBOLS[key] ?? key,
+    label: en?.label ?? p?.label ?? key,
+    symbol: en?.symbol ?? PARAM_SYMBOLS[key] ?? key,
     tier: p?.tier ?? null,
-    unit: p?.unit ?? '',
+    unit: unitText(p?.unit ?? ''),
   };
 }
+
+/** 单位的写法（先验表和观测量的单位是中文）。 */
+export const unitText = (unit: string): string => t(unit, UNITS_EN[unit] ?? unit);
+/** 六类工作的名称。 */
+export const catLabel = (c: { key: string; label: string }): string => t(c.label, CAT_EN[c.key] ?? c.label);
+export const quantityLabel = (q: ObservationQuantity): string => t(QUANTITY_LABELS[q].label, QUANTITIES_EN[q]);
+export const eventKindLabel = (k: RealEventKind): string => t(EVENT_KIND_LABELS[k] ?? k, EVENT_KINDS_EN[k] ?? k);
+/** 读数和现实事件自己的说明：英文写在数据的 labelEn 里，没写时显示中文。 */
+export const sourceLabel = (x: Observation | RealEvent): string => t(x.label, x.labelEn ?? x.label);
+/** 模型代码给出的校验错误和跳过原因。 */
+export const messageText = (zh: string): string => t(zh, messageEn(zh));
 
 /** 报告页头条的四个里程碑。 */
 export const HEADLINE_KEYS = ['AR', 'AGI', 'ROB', 'ASI'];
@@ -126,6 +146,8 @@ export const CATEGORY_KEYS = ['C0', 'C1', 'C2', 'C3', 'C4', 'C5'];
 export const SENS_ORDER = ['AR', 'COG50', 'ASI', 'PHYS50'];
 /** 敏感度切换按钮上的短名（窄屏放得下四个）。 */
 export const SENS_LABELS: Record<string, string> = { AR: '研发自动化', COG50: '认知过半', ASI: 'ASI', PHYS50: '体力过半' };
+
+export const sensLabel = (key: string): string => t(SENS_LABELS, SENS_LABELS_EN)[key] ?? milestoneInfo(key).short;
 
 /** 路标观测量的名称与读数类型。 */
 export type SignpostKind = 'days' | 'hours' | 'oomPerYear' | 'gw' | 'share';
@@ -154,3 +176,7 @@ export const SIGNPOST_GROUP_LABELS: Record<string, string> = {
   'AR 2030–2032': 'AR 在 2030–2032 年',
   'AR ≥ 2033': 'AR 在 2033 年及以后',
 };
+
+export const signpostText = (o: { key: string; label: string; hint?: string }): { label: string; hint?: string } =>
+  t({ label: o.label, hint: o.hint }, SIGNPOSTS_EN[o.key] ?? { label: o.label, hint: o.hint });
+export const signpostGroupLabel = (g: string): string => t(SIGNPOST_GROUP_LABELS, SIGNPOST_GROUPS_EN)[g] ?? g;

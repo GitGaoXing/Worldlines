@@ -7,6 +7,7 @@ import { CapitalPlanCard, CashFlowCard, EntitiesCard, FinancingCard } from './Fi
 import { NewProjectCard, ProjectsCard } from './ProjectsPanel';
 import { UnitsCard } from './UnitsPanel';
 import { OversightCard } from './OversightPanel';
+import { t as tr } from '../i18n/lang';
 
 export function CompanyTab() {
   const v = useGame(selectCompanyTab);
@@ -21,7 +22,7 @@ export function CompanyTab() {
       <CashFlowCard v={v} />
       <UnitsCard v={v} />
       <OversightCard />
-      <p class="fineprint">数都是这局游戏里的情景，不是预测，也不构成投资建议。</p>
+      <p class="fineprint">{tr('数都是这局游戏里的情景，不是预测，也不构成投资建议。', 'All figures are a scenario inside this game. They are not forecasts or investment advice.')}</p>
     </div>
   );
 }

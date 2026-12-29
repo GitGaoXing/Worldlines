@@ -14,6 +14,7 @@ import { useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import type { Action, ActionResult } from '../../sim/actions';
 import { gameStore } from './session';
+import { tx } from '../i18n/simText';
 
 export interface UseAction {
   run: (a: Action) => ActionResult;
@@ -36,7 +37,7 @@ export function useAction(): UseAction {
 }
 
 export function ActionError({ message }: { message: string }) {
-  return <p class="action-error" role="alert">{message}</p>;
+  return <p class="action-error" role="alert">{tx(message)}</p>;
 }
 
 export interface ActionButtonProps {

@@ -118,7 +118,22 @@ a { color: var(--accent-text); }
 .appbar__link { position: relative; }
 .appbar__link::after { content: ""; position: absolute; inset: -3px 0; }
 
+.appbar__right { display: flex; align-items: center; gap: var(--sp-2); }
+.appbar__lang {
+  position: relative; min-width: 44px; min-height: 38px; padding: 0 var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--r-pill); background: transparent;
+  color: var(--text-2); font-size: var(--fs-sm); font-weight: var(--fw-medium); white-space: nowrap;
+}
+.appbar__lang:hover { color: var(--text-1); }
+.appbar__lang::after { content: ""; position: absolute; inset: -3px 0; }
+.lang-note {
+  max-width: var(--col-max); margin: var(--sp-3) auto 0; padding: 0 var(--sp-4);
+  font-size: var(--fs-sm); color: var(--text-2);
+}
+
 .app__main { flex: 1; outline: none; }
+/* 英文按词换行，不从词中间断开；放不下的长词仍可断 */
+.app__main:lang(en) { overflow-wrap: break-word; }
 
 .page {
   max-width: var(--col-max); margin: 0 auto;

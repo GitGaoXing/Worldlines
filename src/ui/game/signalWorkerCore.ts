@@ -12,6 +12,7 @@
 import type { PublicWorldEvent, SignalPanelResult } from '../../forecast/signalPanel';
 import { STEPS_PER_YEAR, T0 } from '../../data/priors';
 import { ALL_SIGNAL_KINDS, EXTRA_SIGNAL_KINDS, SIGNAL_KINDS, type SignalReading } from '../../sim/signals';
+import { t as tr } from '../i18n/lang';
 
 /** 主线程 → Worker：算这一组输入的后验。events 不给（或 null）= 只用季度读数。 */
 export interface SignalPosteriorRequest {
@@ -222,7 +223,7 @@ export function readingsKey(seed: number, readings: readonly SignalReading[], ev
 
 function errorText(e: unknown): string {
   if (e instanceof Error && e.message) return e.message;
-  return typeof e === 'string' && e ? e : '未知错误';
+  return typeof e === 'string' && e ? e : tr('未知错误', 'Unknown error');
 }
 
 /**

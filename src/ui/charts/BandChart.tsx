@@ -6,6 +6,7 @@ import type { BandPoint, BandSeries, SeriesRole } from './types';
 import { ChartState } from './ChartState';
 import { clampTo, clipByT, linear, shareTicks, tickAnchor, useId, useWidth, yearTicks } from './scale';
 import { formatPct, formatYearMonth, formatYearTick } from '../format';
+import { t as tr } from '../i18n/lang';
 
 export interface BandChartProps {
   /** 一组或两组；第二组起叠在上面。role 为 prior 的系列画成灰色虚线。 */
@@ -57,15 +58,15 @@ export function BandLegend({ role = 'accent' }: { role?: SeriesRole }) {
     <div class={`chart-legend ${cls}`} aria-hidden="true">
       <span class="chart-legend__item">
         <svg width="18" height="12"><rect x="0" y="0" width="18" height="12" rx="2" class="band-80" /></svg>
-        八成世界线
+        {tr('八成世界线', '80% of worldlines')}
       </span>
       <span class="chart-legend__item">
         <svg width="18" height="12"><rect x="0" y="0" width="18" height="12" rx="2" class="band-50" /></svg>
-        一半世界线
+        {tr('一半世界线', 'Half of worldlines')}
       </span>
       <span class="chart-legend__item">
         <svg width="22" height="12"><line x1="1" x2="21" y1="6" y2="6" class="band-median" /></svg>
-        中位
+        {tr('中位', 'Median')}
       </span>
     </div>
   );
@@ -104,22 +105,31 @@ export function BandChart(props: BandChartProps) {
 
   const readT = hoverT ?? props.readAt ?? null;
   const readout = (() => {
-    if (readT === null) return compact ? '划过图表读数' : '手指划过图表，或聚焦后按左右键读数';
-    return `${formatYearMonth(readT)}：` + series.map((s) => {
+    if (readT === null) return compact
+      ? tr('划过图表读数', 'Slide to read')
+      : tr('手指划过图表，或聚焦后按左右键读数', 'Slide over the chart, or focus it and use the arrow keys');
+    return formatYearMonth(readT) + tr('：', ': ') + series.map((s) => {
       const b = bandAt(s.points, readT);
       if (!b) return '';
       const prefix = series.length > 1 ? `${s.label} ` : '';
       return compact
         ? `${prefix}${yFormat(b.p50)}`
-        : `${prefix}中位 ${yFormat(b.p50)}（八成 ${yFormat(b.p10)}–${yFormat(b.p90)}）`;
-    }).join('，');
+        : prefix + tr(
+          `中位 ${yFormat(b.p50)}（八成 ${yFormat(b.p10)}–${yFormat(b.p90)}）`,
+          `median ${yFormat(b.p50)} (80%: ${yFormat(b.p10)}–${yFormat(b.p90)})`,
+        );
+    }).join(tr('，', ', '));
   })();
 
-  const summary = `${title}。` + series.map((s) => {
+  const summary = title + tr('。', '. ') + series.map((s) => {
     const first = s.points[0], last = s.points[s.points.length - 1];
     if (!first || !last) return '';
-    return `${s.label}：中位从 ${formatYearMonth(first.t)} 的 ${yFormat(first.p50)} 到 ${formatYearMonth(last.t)} 的 ${yFormat(last.p50)}，` +
-      `终点八成区间 ${yFormat(last.p10)}–${yFormat(last.p90)}。`;
+    return tr(
+      `${s.label}：中位从 ${formatYearMonth(first.t)} 的 ${yFormat(first.p50)} 到 ${formatYearMonth(last.t)} 的 ${yFormat(last.p50)}，`
+        + `终点八成区间 ${yFormat(last.p10)}–${yFormat(last.p90)}。`,
+      `${s.label}: median from ${yFormat(first.p50)} in ${formatYearMonth(first.t)} to ${yFormat(last.p50)} in ${formatYearMonth(last.t)}, `
+        + `80% interval at the end ${yFormat(last.p10)}–${yFormat(last.p90)}. `,
+    );
   }).join('');
 
   const toT = (clientX: number, el: Element) => {

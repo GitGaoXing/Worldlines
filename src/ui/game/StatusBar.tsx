@@ -4,13 +4,14 @@
 import { SegmentedControl } from '../components/Segmented';
 import { ProgressBar } from '../components/Basics';
 import { selectDeepSpaceBadge, selectOversightBadge, selectPhase, selectStatusBar } from '../../sim/selectors';
-import { phaseName } from '../../sim/phases';
 import { formatKardashev, formatPower, formatFlops, formatPct, formatUsd } from '../format';
 import { formatCredibility, formatDaysLeft, formatGrokGap, formatPace, formatProgressPair } from './units';
 import { gameStore, useGame, useGameMeta } from './session';
 import type { Speed } from './store';
 import { OfflineReportSheet } from './OfflineReport';
 import { useSpeedOptions } from './controls';
+import { t as tr } from '../i18n/lang';
+import { phaseName, tx } from '../i18n/simText';
 
 /** 监督格数：整数不带小数，半格写 0.5。 */
 export function formatSlots(x: number): string {
@@ -28,7 +29,7 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
   if (!bar) return null;
   const blocked = bar.blockedByDecision;
   const nc = bar.nearestCommitment;
-  const sub = blocked ? '等你拍板 · 时间已停' : meta.speed === 0 ? `${phaseName(bar.phase)} · ${bar.phaseLabel} · 已暂停` : `${phaseName(bar.phase)} · ${bar.phaseLabel}`;
+  const sub = blocked ? tr('等你拍板 · 时间已停', 'Your call · stopped') : meta.speed === 0 ? tr(`${phaseName(bar.phase)} · ${bar.phaseLabel} · 已暂停`, `${phaseName(bar.phase)} · paused`) : tr(`${phaseName(bar.phase)} · ${bar.phaseLabel}`, `${phaseName(bar.phase)}: ${bar.phaseLabel}`);
 
   return (
     <>
@@ -39,43 +40,43 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
           <span class={`hud__date-sub${blocked ? ' is-blocked' : ''}`} aria-live="polite">{sub}</span>
         </div>
         <SegmentedControl
-          size="sm" label="时间流速" value={String(meta.speed)} disabled={blocked || meta.fault !== null}
+          size="sm" label={tr('时间流速', 'Time speed')} value={String(meta.speed)} disabled={blocked || meta.fault !== null}
           onChange={(v) => gameStore.setSpeed(Number(v) as Speed)}
           options={speedOpts}
         />
-        <button type="button" class="icon-btn hud__menu" aria-label="菜单：存档与读档" onClick={onMenu}>
+        <button type="button" class="icon-btn hud__menu" aria-label={tr('菜单：存档与读档', 'Menu: save and load')} onClick={onMenu}>
           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
             <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
           </svg>
         </button>
       </div>
 
-      {meta.fault && <p class="action-error" role="alert">{meta.fault}</p>}
+      {meta.fault && <p class="action-error" role="alert">{tx(meta.fault)}</p>}
       <dl class="hud__metrics">
-        <div class="hud__metric"><dt>现金</dt><dd class="num">{formatUsd(bar.cashUsd)}</dd></div>
-        <div class="hud__metric"><dt>信誉</dt><dd class="num">{formatCredibility(bar.credibility)}</dd></div>
+        <div class="hud__metric"><dt>{tr('现金', 'Cash')}</dt><dd class="num">{formatUsd(bar.cashUsd)}</dd></div>
+        <div class="hud__metric"><dt>{tr('信誉', 'Credibility')}</dt><dd class="num">{formatCredibility(bar.credibility)}</dd></div>
         <div class="hud__metric" title={formatFlops(bar.computeFlops)}>
-          <dt>算力</dt><dd class="num">{formatPower(bar.computeW)}<span class="sr-only">，{formatFlops(bar.computeFlops)}</span></dd>
+          <dt>{tr('算力', 'Compute')}</dt><dd class="num">{formatPower(bar.computeW)}<span class="sr-only">{tr('，', ', ')}{formatFlops(bar.computeFlops)}</span></dd>
         </div>
-        <div class="hud__metric"><dt>K 指数</dt><dd class="num">{formatKardashev(bar.kardashev)}</dd></div>
+        <div class="hud__metric"><dt>{tr('K 指数', 'K index')}</dt><dd class="num">{formatKardashev(bar.kardashev)}</dd></div>
       </dl>
       <dl class="hud__metrics hud__metrics--2">
-        <div class="hud__metric"><dt>Grok 对前沿</dt><dd class="num">{formatGrokGap(bar.grokGapOOM, bar.grokGapMonths)}</dd></div>
-        <div class="hud__metric" title="游戏里的时间每现实分钟走多少：随阶段和倍速变">
-          <dt>流速{meta.speed > 1 ? ` ×${meta.speed}` : ''}</dt>
-          <dd class="num">{meta.speed === 0 ? '已暂停' : formatPace(bar.baseDaysPerMinute * meta.speed)}</dd>
+        <div class="hud__metric"><dt>{tr('Grok 对前沿', 'Grok vs the frontier')}</dt><dd class="num">{formatGrokGap(bar.grokGapOOM, bar.grokGapMonths)}</dd></div>
+        <div class="hud__metric" title={tr('游戏里的时间每现实分钟走多少：随阶段和倍速变', 'How much game time passes per real minute; changes with phase and speed')}>
+          <dt>{tr(<>流速{meta.speed > 1 ? ` ×${meta.speed}` : ''}</>, <>Speed{meta.speed > 1 ? ` ×${meta.speed}` : ''}</>)}</dt>
+          <dd class="num">{meta.speed === 0 ? tr('已暂停', 'Paused') : formatPace(bar.baseDaysPerMinute * meta.speed)}</dd>
         </div>
       </dl>
       <dl class="hud__metrics hud__metrics--1">
         <div class="hud__metric hud__metric--inline">
-          <dt>{nc ? `最近承诺 · ${formatDaysLeft(nc.daysLeft)}` : '最近承诺'}</dt>
-          <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : '没有'}</dd>
+          <dt>{nc ? tr(`最近承诺 · ${formatDaysLeft(nc.daysLeft)}`, `Next promise · ${formatDaysLeft(nc.daysLeft)}`) : tr('最近承诺', 'Next promise')}</dt>
+          <dd class={nc && nc.daysLeft < 0 ? 'is-bad' : undefined}>{nc ? nc.label : tr('没有', 'None')}</dd>
         </div>
       </dl>
       {/* 瓶颈读数独占一行：三种说法都比一格宽（390 宽度下一格约 100 px），挤在一格里会被截断 */}
       <dl class="hud__metrics hud__metrics--1">
         <div class={`hud__metric hud__metric--inline${bar.bottleneck.isBinding ? ' is-binding' : ''}`}>
-          <dt>{(deep ? '地球侧' : '') + (bar.bottleneck.isBinding ? '瓶颈 · 正在卡' : bar.bottleneck.waitingLabel ? '没有资源在卡 · 门槛在等' : '最紧一环')}</dt>
+          <dt>{(deep ? tr('地球侧', 'Earth side ') : '') + (bar.bottleneck.isBinding ? tr('瓶颈 · 正在卡', 'Bottleneck · limiting') : bar.bottleneck.waitingLabel ? tr('没有资源在卡 · 门槛在等', 'Nothing limiting · threshold waiting') : tr('最紧一环', 'Tightest link'))}</dt>
           <dd>{bar.bottleneck.isBinding || !bar.bottleneck.waitingLabel ? bar.bottleneck.label : bar.bottleneck.waitingLabel}</dd>
         </div>
       </dl>
@@ -83,7 +84,7 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
       {deep && deep.bottleneckLabel && (
         <dl class="hud__metrics hud__metrics--1">
           <div class="hud__metric hud__metric--inline">
-            <dt>深空主瓶颈 · {deep.phaseName}</dt>
+            <dt>{tr(<>深空主瓶颈 · {deep.phaseName}</>, <>Deep space bottleneck · {deep.phaseName}</>)}</dt>
             <dd>{deep.bottleneckLabel}</dd>
           </div>
         </dl>
@@ -92,8 +93,8 @@ export function StatusBar({ onMenu }: { onMenu: () => void }) {
       {ov && (
         <dl class="hud__metrics hud__metrics--1">
           <div class={`hud__metric hud__metric--inline hud__oversight is-${ov.level}`}>
-            <dt>监督占用</dt>
-            <dd class="num">{formatSlots(ov.used)} / {formatSlots(ov.capacity)} 格{ov.risk > 0 && <span> · 对齐风险 {formatPct(ov.risk)}</span>}</dd>
+            <dt>{tr('监督占用', 'Oversight in use')}</dt>
+            <dd class="num">{tr(<>{formatSlots(ov.used)} / {formatSlots(ov.capacity)} 格</>, <>{formatSlots(ov.used)} / {formatSlots(ov.capacity)} slots</>)}{ov.risk > 0 && <span>{tr(<> · 对齐风险 {formatPct(ov.risk)}</>, <> · alignment risk {formatPct(ov.risk)}</>)}</span>}</dd>
           </div>
         </dl>
       )}
@@ -110,8 +111,8 @@ export function PhaseProgress() {
   return (
     <details class="phase-progress">
       <summary class="phase-progress__summary">
-        <span>{phaseName(p.current)}门槛</span>
-        <span class="phase-progress__count num">{done} / {p.thresholds.length} 达成</span>
+        <span>{tr(<>{phaseName(p.current)}门槛</>, <>{phaseName(p.current)} thresholds</>)}</span>
+        <span class="phase-progress__count num">{tr(<>{done} / {p.thresholds.length} 达成</>, <>{done} of {p.thresholds.length} met</>)}</span>
         <span class="phase-progress__mini" aria-hidden="true">
           {p.thresholds.map((t) => <span class="phase-progress__pip" style={{ '--fill': `${Math.min(1, t.target > 0 ? t.value / t.target : 0) * 100}%` }} />)}
         </span>
@@ -122,12 +123,12 @@ export function PhaseProgress() {
       <div class="phase-progress__body">
         {p.thresholds.map((t) => (
           <ProgressBar
-            label={t.done ? `${t.label}（已达成）` : t.label}
+            label={t.done ? tr(`${t.label}（已达成）`, `${t.label} (met)`) : t.label}
             value={t.target > 0 ? t.value / t.target : 0}
             valueText={formatProgressPair(t.value, t.target, t.unit)}
           />
         ))}
-        {!p.judged && <p class="fineprint">这一阶段的玩法还没做完：进度照常显示，但暂时不会进入下一阶段。</p>}
+        {!p.judged && <p class="fineprint">{tr('这一阶段的玩法还没做完：进度照常显示，但暂时不会进入下一阶段。', 'This phase is not finished yet: progress is shown as usual, but the next phase will not open for now.')}</p>}
       </div>
     </details>
   );

@@ -1,5 +1,7 @@
 // Sparkline.tsx — 页签里的小走势线（SVG，按容器宽度伸缩）。log 为真时纵轴取对数（成本这类跨量级的量）。
 
+import { t as tr } from '../i18n/lang';
+
 export interface SparklineProps {
   xs: number[];
   ys: number[];
@@ -19,7 +21,7 @@ export function Sparkline({ xs, ys, label, log, startText, endText }: SparklineP
     if (!Number.isFinite(y) || (log && !(y > 0))) continue;
     pts.push([xs[i], log ? Math.log10(y) : y]);
   }
-  if (pts.length < 2) return <p class="fineprint">走势要再过一段时间才有。</p>;
+  if (pts.length < 2) return <p class="fineprint">{tr('走势要再过一段时间才有。', 'A trend appears after some more time.')}</p>;
   const x0 = pts[0][0], x1 = pts[pts.length - 1][0];
   let y0 = Infinity, y1 = -Infinity;
   for (const [, y] of pts) { if (y < y0) y0 = y; if (y > y1) y1 = y; }

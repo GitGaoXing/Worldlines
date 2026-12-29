@@ -430,7 +430,7 @@ export const ANCHORS: readonly Observation[] = [
 /**
  * 现实同步往这里追加。AL4+ 份额（v1.4）的一条读数长这样（version 必填，且要与 AL4_ANCHOR.version 相同才进似然）：
  *   { id: 'anthropic-al4-2027-08', quantity: 'anthropicAL4Share', t: decimalYear('2027-08'), value: 0.6, logitSd: 0.5,
- *     distribution: 'logitnormal', role: 'reading', version: AL4_ANCHOR.version, label: '…', source: '…', asOf: '2027-08' }
+ *     distribution: 'logitnormal', role: 'reading', version: AL4_ANCHOR.version, label: '…', labelEn: '…', source: '…', asOf: '2027-08' }
  * 不确定度给 logitSd（logit 空间的标准差）或 ci95（份额的 95% 区间）。
  * 能力读数（v1.5.1）：已公开发布的模型不写 frontier（= 公开，t 取发布日，按发布滞后对到世界线）；来源给了未发布模型的读数和内部日期时
  * （例如 METR 用内部权限测的时间跨度）写 frontier: 'internal'，t 取内部日期。它和公开读数同一个量、同一版本，走同一条误差链。
@@ -471,6 +471,8 @@ export interface RealEvent {
   date: string;
   /** 中文说明。 */
   label: string;
+  /** 英文说明，给英文版报告页。必写（tests/i18n.test.ts 核对）。 */
+  labelEn?: string;
   /** 原文链接。 */
   source: string;
   /** 判定依据与口径，写明“已读原文（YYYY-MM-DD）”。 */
@@ -483,7 +485,7 @@ export interface RealEvent {
  * 世界线都一样，而且起点之前的现实已经由起点数据用过，与 ANCHORS 不进似然同一个道理）。
  * 寒冬结束只在寒冬开始也在这里时才算（没开始的寒冬谈不上结束）。
  * 一件长这样：
- *   { kind: 'govStart', date: '2028-03-01', label: '…', source: 'https://…', note: '…已读原文（2028-03-02）' }
+ *   { kind: 'govStart', date: '2028-03-01', label: '…', labelEn: '…', source: 'https://…', note: '…已读原文（2028-03-02）' }
  */
 export const REAL_EVENTS: readonly RealEvent[] = [];
 
@@ -679,17 +681,23 @@ export const HYPOTHETICAL_READINGS: readonly Observation[] = [
   {
     id: 'hyp-doubling-2027-110', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: METR_DOUBLING_POOLED_DAYS, ci95: METR_DOUBLING_POOLED_CI95, distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 110 天（保持 2026 年的速度：METR 合并任务集 110 天，OpenAI 内部任务约 116 天，ECI 推算约 107 天）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 110 天（保持 2026 年的速度：METR 合并任务集 110 天，OpenAI 内部任务约 116 天，ECI 推算约 107 天）',
+    labelEn: 'If the doubling time over 2027 is 110 days (the 2026 pace continues: 110 days on METR’s combined task suite, about 116 on OpenAI’s internal tasks, about 107 implied by ECI)',
+    source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
   },
   {
     id: 'hyp-doubling-2027-50', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: METR_DOUBLING_TH2_DAYS, ci95: METR_DOUBLING_TH2_CI95, distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 50 天（预训练损失的加速在半年内传到能力上；也是 TH2 子集的速度）', source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 50 天（预训练损失的加速在半年内传到能力上；也是 TH2 子集的速度）',
+    labelEn: 'If the doubling time over 2027 is 50 days (the speedup in pretraining loss reaches capabilities within half a year; also the pace on the TH2 subset)',
+    source: '假设读数，区间沿用 METR 2026-11-20', asOf: '假设',
   },
   {
     id: 'hyp-doubling-2027-200', quantity: 'horizonDoublingDays', tStart: Y2027[0], t: Y2027[1],
     value: HYP_SLOW_DAYS, ci95: [HYP_SLOW_DAYS * pooledRel[0], HYP_SLOW_DAYS * pooledRel[1]], distribution: 'lognormal', role: 'hypothetical',
-    label: '假设：2027 年全年的翻倍时间是 200 天（2026 年的加速是一次性的，回到 2019 年以来的长期平均附近）', source: '假设读数，区间按 110 天读数的相对宽度', asOf: '假设',
+    label: '假设：2027 年全年的翻倍时间是 200 天（2026 年的加速是一次性的，回到 2019 年以来的长期平均附近）',
+    labelEn: 'If the doubling time over 2027 is 200 days (the 2026 speedup was a one-off, back near the long-run average since 2019)',
+    source: '假设读数，区间按 110 天读数的相对宽度', asOf: '假设',
   },
 ];
 

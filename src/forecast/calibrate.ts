@@ -137,6 +137,8 @@ export interface Observation {
   role: ObservationRole;
   /** 中文说明。 */
   label: string;
+  /** 英文说明，给英文版报告页。READINGS 和 HYPOTHETICAL_READINGS 必写（tests/i18n.test.ts 核对），ANCHORS 不上页面，不用写。 */
+  labelEn?: string;
   source: string;
   /** 现实数字的日期 'YYYY-MM-DD' | 'YYYY-MM' | 'YYYY'；假设读数写 '假设'。 */
   asOf: string;

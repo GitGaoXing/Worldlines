@@ -21,6 +21,8 @@ import { makeRunId, nextRunIndex, questionIdentity, runKeyOf } from '../meta/run
 import { browserPanelCache } from '../meta/panelCache';
 import { startPanelSync } from '../meta/panelSync';
 import { signalPanelClient } from './signalClient';
+import { getLang, t as tr, type Lang } from '../i18n/lang';
+import { txView } from '../i18n/simText';
 
 /** 运行中两次重渲染之间的最短间隔，毫秒（每秒最多 4 次）。 */
 export const RENDER_INTERVAL_MS = 250;
@@ -108,16 +110,17 @@ export function useUiVersion(): number {
   return uiVersion;
 }
 
-interface CacheEntry { v: number; state: GameState | null; value: unknown }
+interface CacheEntry { v: number; state: GameState | null; lang: Lang; value: unknown }
 const selectorCache = new WeakMap<object, CacheEntry>();
 
-/** 用选择器读当前局。同一次刷新里结果被缓存；没开局时返回 null。 */
+/** 用选择器读当前局。同一次刷新里结果被缓存；没开局时返回 null。模拟层写的中文在英文界面上已经译好（i18n/simText.ts）。 */
 export function useGame<T>(selector: (s: GameState) => T): T | null {
   const v = useUiVersion();
   const s = gameStore.state;
+  const lang = getLang();
   let c = selectorCache.get(selector);
-  if (!c || c.v !== v || c.state !== s) {
-    c = { v, state: s, value: s ? selector(s) : null };
+  if (!c || c.v !== v || c.state !== s || c.lang !== lang) {
+    c = { v, state: s, lang, value: s ? txView(selector(s)) : null };
     selectorCache.set(selector, c);
   }
   return c.value as T | null;
@@ -132,7 +135,7 @@ let offlineReport: OfflineReport | null = null;
 /** 界面上等玩家确认的离线报告；没有为 null。 */
 export function useOfflineReport(): OfflineReport | null {
   useUiVersion();
-  return offlineReport;
+  return txView(offlineReport);
 }
 
 /** 玩家看完离线报告。 */
@@ -200,7 +203,7 @@ export function checkLoadable(s: GameState): string | null {
     selectors.selectAllViews(s);
     return null;
   } catch (e) {
-    return `存档内容不完整，读不出来（${(e as Error).message}）`;
+    return tr(`存档内容不完整，读不出来（${(e as Error).message}）`, `The save is incomplete and cannot be read (${(e as Error).message})`);
   }
 }
 
