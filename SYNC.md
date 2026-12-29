@@ -167,12 +167,14 @@ npm run sync:report -- --write-state
    - 标题“现实同步 YYYY-MM-DD”；
    - 正文写日报的「结论」、读数带来的移动、修订带来的移动、警报、要用户决定的事。
 4. 自动合并（2026-12-28 用户定）。下面几条都满足，就合并本次的同步 PR；有一条不满足就不合并，在 PR 和最后的回复里写明是哪一条：
+   - `npm run check:pr -- --sync` 退出码 0。下面关于警报、改动范围和最新 main 的几条由它判定，不靠自己读；它用 main 上的状态文件重算警报；
+   - PR 上的检查（`.github/workflows/check.yml`）全绿；
    - 第 2 步的三项都通过，`sync:report` 退出码 0，「警报」是“无”（只有运行环境变化那一条提醒时也可以）；
    - 改动只有 `src/data/observations.ts`（`READINGS`、`REAL_EVENTS`、`REALITY_SYNCED_THROUGH` 和说明文字）、`sync/state.json`、`sync/watch.json` 和本次的日报。`ANCHORS`、先验、方程、观测模型和检验阈值的改动都算模型修订，走单独的 PR；
    - 接着没合并的 PR 做的，它上次没能合并的那条原因已经解决。警报只是因为状态文件更新而不再出现的，不算解决，等用户回话；
    - 分支包含最新的 main，与 main 没有冲突。有冲突先把 main 合进分支，重跑第 6 节和第 2 步。
 
-   用合并提交，不用 squash，并核对要合并的就是验收过的那个提交：`gh api -X PUT repos/{owner}/{repo}/pulls/{n}/merge -f merge_method=merge -f sha=<验收过的提交>`。被拒绝就停下说明，不绕过。合并会自动部署网站，看一眼部署成功没有，失败就在回复里写明。
+   用合并提交，不用 squash，并核对要合并的就是验收过的那个提交：`gh api -X PUT repos/{owner}/{repo}/pulls/{n}/merge -f merge_method=merge -f sha=<验收过的提交> -f commit_title='Merge reality sync YYYY-MM-DD (#{n})' -f commit_message=''`。标题要自己写，不写的话 GitHub 会把中文的 PR 标题放进提交信息。被拒绝就停下说明，不绕过。合并会自动部署网站，部署流程的 `verify` 会核对网站已经是新版本，等它变绿再说“已上线”，失败就在回复里写明。
    「要用户决定的事」不拦合并，照样列在回复里。
 5. 最后的回复用中文。有新东西时写几句话：录了什么，分布移动了多少，有哪些要用户决定。没有新东西、PR 也合并了，只回一句。要用户决定的事只问新的，以前问过、还没回答的不重复问。
 

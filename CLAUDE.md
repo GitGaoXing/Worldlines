@@ -15,6 +15,7 @@
 - `npm run forecast -- [条数] [种子] [--json 文件]`：无头推演。
 - `npm run check:forecast`：与 `prototype/forecast_v1.json` 逐键比较。`npm run check:calibrate`：观测加权对照原型的路标分组表。
 - `npm run backtest`：2019 → 2026 回测；退出码只看观测检验。`npm run sync:drill`：回测演练（逐条读数的预测分位），`npm run sync:drill-diagnose`：演练没过的诊断（只诊断，不判定）。`npm run sync:report`：每日现实同步的报告（读数分位、读数与修订各自带来的移动），`--write-state` 更新 `sync/state.json`；流程见 `SYNC.md`。`npm run sync:watch`：扫外部公开指标哪里有更新（只当线索，不是读数）。`npm run simulate`：无头平衡模拟（自动玩家）。
+- `npm run check:pr`：提 PR 前跑。查提交信息（英文）、泄露和新依赖，并说明这个 PR 要不要用户点头；同步 PR 加 `-- --sync`。PR 上由 `.github/workflows/check.yml` 自动跑它和测试、构建、`check:forecast`。
 - `npm run dev`：开发服务器。`npm run build`：构建。
 
 ## 硬规则
