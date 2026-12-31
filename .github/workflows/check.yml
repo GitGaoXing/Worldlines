@@ -19,12 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The two slowest files run out of time when others run beside them, so each gets a machine of its own.
+        # The three slowest files run out of time when others run beside them, so each gets a machine of its own.
         run:
           - tests/m4-signals.test.ts
           - tests/game-core.test.ts
-          - --shard=1/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts
-          - --shard=2/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts
+          - tests/signals.test.ts
+          - --shard=1/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts --exclude tests/signals.test.ts
+          - --shard=2/2 --exclude tests/m4-signals.test.ts --exclude tests/game-core.test.ts --exclude tests/signals.test.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
