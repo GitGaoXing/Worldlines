@@ -449,7 +449,7 @@ export const READINGS: readonly Observation[] = [];
  * 2026-12-29：每日同步（窗口 12-28 → 12-29），没有录读数，见 sync/2026-12-29.md。
  * 2026-12-30：每日同步（窗口 12-29 → 12-30），没有录读数，见 sync/2026-12-30.md。
  */
-export const REALITY_SYNCED_THROUGH = '2026-12-30';
+export const REALITY_SYNCED_THROUGH = '2026-12-31';
 
 // ============================================================================
 // 现实事件（事件似然；推断逻辑在 forecast/events.ts）
